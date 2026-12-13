@@ -1,0 +1,26 @@
+{
+  "name": "superworker-core",
+  "version": "0.0.0",
+  "files": [
+    {
+      "path": "dist/index.d.mts",
+      "bytes": 146811,
+      "sha256": "ae119f5967cb7a393f8a4a7d3b504987349b67c3afbed1c2a4447476fd46c515"
+    },
+    {
+      "path": "dist/index.mjs",
+      "bytes": 645185,
+      "sha256": "b825a0f3d5d416eea27c824e42e7bcd9128f9f1f961f726f8d5c47216b9a19b1"
+    },
+    {
+      "path": "dist/merge-ledger.mjs",
+      "bytes": 88222,
+      "sha256": "cf6cee1a78d98b5ba919599690bd00bb8e3aa8d6482c82e1075c9ba3a18b2206"
+    },
+    {
+      "path": "package.json",
+      "bytes": 793,
+      "sha256": "50ff01db711ffb57de22c15fa78cdfb2b9a3b8e29364d11af7bba2f20702701b"
+    }
+  ]
+}
