@@ -1,4 +1,13 @@
 {
+  "superworker-pre-invocation-budget": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node hooks/pre-invocation-budget.mjs",
+        "timeout": 5
+      }
+    ]
+  },
   "superworker-stop-bridge": {
     "Stop": [
       {
