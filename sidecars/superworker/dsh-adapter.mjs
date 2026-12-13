@@ -1,4 +1,5 @@
 import http from 'node:http'
+import https from 'node:https'
 import { randomUUID } from 'node:crypto'
 
 /**
@@ -88,17 +89,20 @@ export function resolveDshWebConfig(env = process.env) {
 }
 
 /**
- * The default loopback HTTP seam: plain `node:http`, `agent: false`, one request one socket. This
- * is the line the proxy environment cannot cross — Node's HTTP client reads no proxy variable, so
- * a shell with `NODE_USE_ENV_PROXY=1` and an `https_proxy` pointing somewhere else still reaches
- * the loopback listener directly. `fetch` would not: its global dispatcher honors those variables.
+ * The default loopback HTTP(S) seam: plain `node:http` / `node:https`, `agent: false`, one request
+ * one socket. This is the line the proxy environment cannot cross — Node's HTTP(S) client reads no
+ * proxy variable, so a shell with `NODE_USE_ENV_PROXY=1` and an `https_proxy` pointing somewhere
+ * else still reaches the loopback listener directly. `fetch` would not: its global dispatcher
+ * honors those variables.
  */
 export function dshLoopbackRequest(url, init = {}) {
   const timeoutMs = init.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
   const payload = init.body === undefined ? undefined : Buffer.from(init.body, 'utf8')
+  const parsed = typeof url === 'string' ? new URL(url) : url
+  const client = parsed.protocol === 'https:' ? https : http
   return new Promise((resolve, reject) => {
-    const request = http.request(
-      url,
+    const request = client.request(
+      parsed,
       {
         method: init.method ?? 'GET',
         agent: false,

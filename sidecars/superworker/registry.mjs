@@ -1,5 +1,6 @@
+import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 /**
  * The sidecar's machine-local registries: the registered projects and the tracked sessions. Both
@@ -29,11 +30,34 @@ async function readJsonFile(file, fallback) {
   }
 }
 
+const writeQueues = new Map()
+
 async function writeJsonFile(file, value) {
-  await mkdir(dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
-  await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
-  await rename(tmp, file)
+  const previous = writeQueues.get(file) ?? Promise.resolve()
+  const current = previous.catch(() => {}).then(async () => {
+    await mkdir(dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+    await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+    await rename(tmp, file)
+  })
+  writeQueues.set(file, current)
+  try {
+    await current
+  } finally {
+    if (writeQueues.get(file) === current) writeQueues.delete(file)
+  }
+}
+
+/**
+ * Normalize a project path into its lookup key: resolve relative segments, strip trailing
+ * separators (except drive/filesystem roots), and fold case on Windows.
+ */
+export function projectKeyOf(projectPath, platform = process.platform) {
+  let normalized = resolve(projectPath)
+  while (normalized.length > 1 && /[\\/]$/.test(normalized) && !/^[a-zA-Z]:[\\/]$/.test(normalized)) {
+    normalized = normalized.slice(0, -1)
+  }
+  return platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
 export class SidecarRegistry {
@@ -48,7 +72,7 @@ export class SidecarRegistry {
     const projects = await readJsonFile(this.projectsFile, null)
     for (const entry of Array.isArray(projects?.projects) ? projects.projects : []) {
       if (entry && typeof entry.path === 'string' && typeof entry.registeredAt === 'string') {
-        this.projects.set(entry.path, entry)
+        this.projects.set(projectKeyOf(entry.path), entry)
       }
     }
     const sessions = await readJsonFile(this.sessionsFile, null)
@@ -60,15 +84,16 @@ export class SidecarRegistry {
   }
 
   registerProject(path) {
-    const existing = this.projects.get(path)
+    const key = projectKeyOf(path)
+    const existing = this.projects.get(key)
     if (existing) return existing
     const entry = { path, registeredAt: nowSeconds() }
-    this.projects.set(path, entry)
+    this.projects.set(key, entry)
     return entry
   }
 
   isRegistered(path) {
-    return this.projects.has(path)
+    return this.projects.has(projectKeyOf(path))
   }
 
   async saveProjects() {

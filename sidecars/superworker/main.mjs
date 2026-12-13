@@ -61,7 +61,7 @@ function pidAlive(pid) {
 
 async function writeDiscoveryFile(file, discovery) {
   await mkdir(dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
   await writeFile(tmp, `${JSON.stringify(discovery, null, 2)}\n`, 'utf8')
   await rename(tmp, file)
 }
@@ -205,8 +205,10 @@ async function main() {
   })
 }
 
+const normalizeForCompare = (p) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
 const invokedAsScript =
-  typeof process.argv[1] === 'string' && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  typeof process.argv[1] === 'string' &&
+  normalizeForCompare(process.argv[1]) === normalizeForCompare(fileURLToPath(import.meta.url))
 
 if (invokedAsScript) {
   main().then(

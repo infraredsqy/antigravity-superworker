@@ -1,7 +1,11 @@
 import { spawn } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
 /**
- * The default executor: the `agentapi` CLI the Antigravity host puts on a sidecar's PATH.
+ * The default executor: the `agentapi` CLI the Antigravity host puts on a sidecar's PATH or
+ * under `~/.gemini/antigravity/bin/`.
  *
  * One executor, four verbs, every result an `{ ok, ... }` answer (never a throw):
  * - `create({ project, prompt, model })` -> `{ ok, sessionId, state }`
@@ -17,9 +21,62 @@ import { spawn } from 'node:child_process'
 const SPAWN_TIMEOUT_MS = 20_000
 const CONVERSATION_ID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
 
-function runProcess(command, args, timeoutMs) {
+/**
+ * Resolve the `agentapi` CLI path: an explicit override wins, then Antigravity's installed bin
+ * directory (`~/.gemini/antigravity/bin/agentapi(.bat)`), else the bare binary name on `PATH`.
+ */
+export function resolveAgentApiBin(explicitPath, env = process.env) {
+  if (typeof explicitPath === 'string' && explicitPath.length > 0) return explicitPath
+  const home = env.HOME ?? env.USERPROFILE ?? homedir()
+  const binName = process.platform === 'win32' ? 'agentapi.bat' : 'agentapi'
+  const candidate = join(home, '.gemini', 'antigravity', 'bin', binName)
+  return existsSync(candidate) ? candidate : binName
+}
+
+/**
+ * One batch wrapper's target, read off its own text: the first live line's quoted executable, with
+ * the fixed words it carries in front of `%*` — `undefined` when the text is not that shape.
+ */
+export function batchTargetOfText(text) {
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line.length === 0 || line.startsWith('@') || line.toLowerCase().startsWith('rem ')) continue
+    const quoted = /^"([^"]+)"/.exec(line)
+    if (quoted === null) continue
+    const exe = quoted[1]
+    if (exe === undefined) continue
+    const fixed = line.slice(quoted[0].length).trim().replace(/%\*$/, '').trim()
+    return { file: exe, fixedArgs: fixed.length > 0 ? fixed.split(/\s+/) : [] }
+  }
+  return undefined
+}
+
+/**
+ * Unwrap Windows `.bat`/`.cmd` wrappers cleanly (avoiding Node's `EINVAL` on direct batch spawn and
+ * avoiding shell interpolation when the wrapper just forwards `%*` to a quoted executable).
+ */
+export function childRoadOf(command, args, platform = process.platform) {
+  if (platform !== 'win32' || !/\.(bat|cmd)$/i.test(command)) return { file: command, argv: [...args] }
+  let target
+  try {
+    target = batchTargetOfText(readFileSync(command, 'utf8'))
+  } catch {
+    target = undefined
+  }
+  if (target !== undefined) return { file: target.file, argv: [...target.fixedArgs, ...args] }
+  return {
+    file: process.env.comspec ?? 'cmd.exe',
+    argv: ['/d', '/s', '/c', [command, ...args].map((arg) => `"${arg.replaceAll('"', '""')}"`).join(' ')],
+  }
+}
+
+function runProcess(command, args, { cwd, timeoutMs } = {}) {
   return new Promise((resolvePromise) => {
-    const child = spawn(command, args, { windowsHide: true })
+    const road = childRoadOf(command, args)
+    const child = spawn(road.file, road.argv, {
+      windowsHide: true,
+      ...(typeof cwd === 'string' && cwd.length > 0 ? { cwd } : {}),
+    })
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8')
@@ -34,7 +91,7 @@ function runProcess(command, args, timeoutMs) {
     const timer = setTimeout(() => {
       timedOut = true
       child.kill()
-    }, timeoutMs)
+    }, timeoutMs ?? SPAWN_TIMEOUT_MS)
     child.on('error', (error) => {
       clearTimeout(timer)
       resolvePromise({ ok: false, code: -1, stdout, stderr, error })
@@ -52,28 +109,30 @@ function firstWords(result) {
 }
 
 export function createAgentApiExecutor(options = {}) {
-  const bin = options.agentApiPath ?? 'agentapi'
+  const bin = resolveAgentApiBin(options.agentApiPath)
   const timeoutMs = options.timeoutMs ?? SPAWN_TIMEOUT_MS
   const promptOf = (value) => (typeof value === 'string' && value.length > 0 ? value : ' ')
   return {
     name: 'agentapi',
-    async create({ prompt, model }) {
+    async create({ project, prompt, model }) {
       const args = ['new-conversation']
-      if (typeof model === 'string' && model.length > 0) args.push('--model', model)
+      if (typeof model === 'string' && model.length > 0) args.push(`--model=${model}`)
       args.push(promptOf(prompt))
-      const run = await runProcess(bin, args, timeoutMs)
+      const cwd = typeof project === 'string' && project.length > 0 ? project : undefined
+      const run = await runProcess(bin, args, { cwd, timeoutMs })
       if (!run.ok) return { ok: false, error: `agentapi_new_conversation_failed${firstWords(run)}` }
       const match = CONVERSATION_ID_PATTERN.exec(run.stdout)
       if (!match) return { ok: false, error: 'agentapi_no_conversation_id_in_output' }
-      return { ok: true, sessionId: match[0], state: 'idle' }
+      return { ok: true, sessionId: match[0], state: 'running' }
     },
     async wake({ sessionId, prompt }) {
-      const run = await runProcess(bin, ['send-message', sessionId, promptOf(prompt)], timeoutMs)
+      const run = await runProcess(bin, ['send-message', sessionId, promptOf(prompt)], { timeoutMs })
       if (!run.ok) return { ok: false, error: `agentapi_send_message_failed${firstWords(run)}` }
       return { ok: true, state: 'running' }
     },
     async status() {
-      // The CLI exposes no status word yet; the control plane's own registry state answers.
+      // `agentapi` only exposes static `get-conversation-metadata` and no live run-state verb, so
+      // `unknown` preserves the control plane's registry state.
       return { ok: true, state: 'unknown' }
     },
     async stop() {

@@ -298,3 +298,16 @@ test('the loopback seam crosses no proxy: agent:false lands on the listener with
     await fake.stop()
   }
 })
+
+test('dshLoopbackRequest selects https client for https:// URLs instead of throwing ERR_INVALID_PROTOCOL', async () => {
+  const server = net.createServer()
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address()
+  await new Promise((resolve) => server.close(resolve))
+
+  await assert.rejects(
+    () => dshLoopbackRequest(`https://127.0.0.1:${port}/api/session/list`, { method: 'POST', body: '{}' }),
+    (error) => error?.code !== 'ERR_INVALID_PROTOCOL',
+  )
+})
