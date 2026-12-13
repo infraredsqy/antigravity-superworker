@@ -7,6 +7,7 @@ Phase 3 control-plane sidecar with an inlined `superworker-core` engine.
 - `hooks/pre-invocation-budget.mjs` — `PreInvocation` budget valve: counts invocations and terminates past the limit with `terminationBehavior: "terminate"`.
 - `skills/sw-conduct-executor/SKILL.md` — Minimal executor discipline for DSH-dispatched Antigravity sessions.
 - `sidecars/superworker/` — The Phase 3 sidecar (see below).
+- `skills/sw-conduct-dispatch-dsh/SKILL.md` — Reverse handoff discipline for Antigravity sessions dispatching into DSH.
 - `scripts/sync-engine.mjs` — Rebuilds the engine package in the dsh-superworker checkout and inlines its `dist` into `sidecars/superworker/vendor/superworker-core/` with a sha256 manifest. Repeatable: same source tree, same vendor bytes.
 - `scripts/sync-install.mjs` — Mirrors this repository into the installed plugin directory; the runtime `data/` directory there is preserved.
 
@@ -27,6 +28,17 @@ fake through `SW_SIDECAR_EXECUTOR_SCRIPT`.
 
 The cross-harness contract — discovery file, session shape, request and response envelopes — is
 pinned by `dsh-superworker/packages/superworker-core/fixtures/cross-harness/`.
+
+The same control plane carries the Phase 3 reverse face: `sidecars/superworker/dsh-adapter.mjs`
+is the AG → DSH mirror of the DSH host's Antigravity adapter — the five verbs `open / wake /
+status / stop / usage` ridden straight through the local DSH web interface (`dsh web /api`, the
+unary `client-request`/`server-response` envelope on `/api/<namespace>/<method>`). Discovery is
+explicit `SW_DSH_WEB_URL` verbatim, explicit `SW_DSH_WEB_PORT` on the loopback host, else the
+shipped default `http://127.0.0.1:3080`. Every call rides plain `node:http` with `agent: false`,
+so proxy environment variables cannot hijack the loopback. The endpoints are `POST
+/dsh/sessions/create`, `POST /dsh/sessions/wake`, `GET /dsh/sessions/status`, `POST
+/dsh/sessions/stop` and `GET /dsh/usage`; they speak the pinned envelope and session shape, and a
+refused road answers `dsh_offline` / `dsh_unauthorized` / `dsh_invalid_response` / `dsh_refused`.
 
 ## Verify
 

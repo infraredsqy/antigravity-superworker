@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises'
 import { timingSafeEqual } from 'node:crypto'
 import { isAbsolute } from 'node:path'
+import { createDshAdapter, defaultDshDeps, resolveDshWebConfig } from './dsh-adapter.mjs'
 import { isSessionState, nowSeconds } from './registry.mjs'
 
 /**
@@ -8,9 +9,27 @@ import { isSessionState, nowSeconds } from './registry.mjs'
  * out. The HTTP server in `main.mjs` and the tests both drive this one place. Every answer shares
  * the `control-plane-response` envelope; every route demands the process's bearer token before
  * anything else runs.
+ *
+ * The reverse dispatch face (`/dsh/…`) rides the sidecar's own DSH adapter (`dsh-adapter.mjs`,
+ * the AG → DSH road): `POST /dsh/sessions/create` opens a DSH session on a registered project
+ * (the same registration and record-tree gates as the executor sessions), `POST /dsh/sessions/wake`,
+ * `GET /dsh/sessions/status` and `POST /dsh/sessions/stop` carry the opened session, and
+ * `GET /dsh/usage` sums one session's spend off DSH's own journal. The answers reuse the pinned
+ * envelope and the pinned session shape; a verb the DSH road refused answers 200 with the mapped
+ * error word (`dsh_offline`, `dsh_unauthorized`, `dsh_invalid_response`, `dsh_refused`) exactly
+ * the way an executor failure does. DSH sessions are not the executor registry's — the reverse
+ * face keeps its own in-memory table (id → project), so it speaks only for sessions this process
+ * minted, and the registry file stays the AG sessions' alone.
  */
 
 const REQUEST_KEYS = ['path', 'project', 'sessionId', 'prompt', 'model']
+
+/** The adapter refusal word each DSH road outcome maps to; anything unnamed is a plain refusal. */
+const DSH_ERROR_WORDS = {
+  'dsh-offline': 'dsh_offline',
+  'dsh-unauthorized': 'dsh_unauthorized',
+  'dsh-invalid-response': 'dsh_invalid_response',
+}
 
 /** Constant-time compare of the presented bearer token against the process token. */
 export function tokenMatches(expected, presented) {
@@ -44,6 +63,12 @@ export function createRequestHandler(ctx) {
   const startedAtMs = ctx.startedAtMs ?? Date.now()
   const ok = (body) => ({ status: 200, body: { ok: true, protocolVersion, ...body } })
   const fail = (status, error) => ({ status, body: { ok: false, protocolVersion, error } })
+  const dshFail = (answer) => ({ status: 200, body: { ok: false, protocolVersion, error: DSH_ERROR_WORDS[answer.code] ?? 'dsh_refused' } })
+
+  /** The AG → DSH road: the adapter from the caller when one is injected, else the machine's. */
+  const dshWeb = ctx.dsh === undefined ? resolveDshWebConfig() : undefined
+  const dsh = ctx.dsh ?? (dshWeb === null ? null : createDshAdapter(defaultDshDeps(), dshWeb))
+  const dshSessions = new Map()
 
   async function readBody(bodyText) {
     if (typeof bodyText !== 'string' || bodyText.trim().length === 0) return {}
@@ -172,6 +197,74 @@ export function createRequestHandler(ctx) {
         if (!isPost) return fail(405, 'method_not_allowed')
         setImmediate(() => ctx.shutdown())
         return ok()
+      }
+
+      case '/dsh/sessions/create': {
+        if (!isPost) return fail(405, 'method_not_allowed')
+        if (dsh === null) return { status: 200, body: { ok: false, protocolVersion, error: 'dsh_config_invalid' } }
+        const target = typeof body.path === 'string' ? body.path : null
+        if (target === null) return fail(400, 'invalid_body')
+        if (!registry.isRegistered(target)) return fail(404, 'project_not_registered')
+        const gate = await readProjectRecords(target)
+        if (!gate.ok) return { status: 200, body: { ok: false, protocolVersion, error: gate.error ?? 'project_records_unreadable' } }
+        const answer = await dsh.open({ cwd: target, prompt: body.prompt, model: body.model })
+        if (!answer.ok) return dshFail(answer)
+        const now = nowSeconds()
+        dshSessions.set(answer.sessionId, { project: target, createdAt: now })
+        return ok({ session: { id: answer.sessionId, project: target, state: 'created', createdAt: now, updatedAt: now, lastPrompt: body.prompt } })
+      }
+
+      case '/dsh/sessions/wake': {
+        if (!isPost) return fail(405, 'method_not_allowed')
+        if (dsh === null) return { status: 200, body: { ok: false, protocolVersion, error: 'dsh_config_invalid' } }
+        const tracked = typeof body.sessionId === 'string' ? dshSessions.get(body.sessionId) : undefined
+        if (!tracked) return fail(404, 'session_not_found')
+        const answer = await dsh.wake({ sessionId: body.sessionId, message: body.prompt })
+        if (!answer.ok) return dshFail(answer)
+        const session = { id: body.sessionId, project: tracked.project, state: 'running', createdAt: tracked.createdAt, updatedAt: nowSeconds() }
+        if (typeof body.prompt === 'string') session.lastPrompt = body.prompt
+        return ok({ session })
+      }
+
+      case '/dsh/sessions/status': {
+        if (!isGet) return fail(405, 'method_not_allowed')
+        if (dsh === null) return { status: 200, body: { ok: false, protocolVersion, error: 'dsh_config_invalid' } }
+        const id = parsedUrl.searchParams.get('sessionId')
+        if (typeof id !== 'string' || id.length === 0) return fail(400, 'missing_session_id')
+        const tracked = dshSessions.get(id)
+        if (!tracked) return fail(404, 'session_not_found')
+        const answer = await dsh.status({ sessionId: id })
+        if (!answer.ok) return dshFail(answer)
+        if (answer.reading.state === 'gone') return fail(404, 'session_not_found')
+        const session = {
+          id,
+          project: tracked.project,
+          state: answer.reading.running === true ? 'running' : 'idle',
+          createdAt: tracked.createdAt,
+          updatedAt: nowSeconds(),
+        }
+        return ok({ session })
+      }
+
+      case '/dsh/sessions/stop': {
+        if (!isPost) return fail(405, 'method_not_allowed')
+        if (dsh === null) return { status: 200, body: { ok: false, protocolVersion, error: 'dsh_config_invalid' } }
+        const tracked = typeof body.sessionId === 'string' ? dshSessions.get(body.sessionId) : undefined
+        if (!tracked) return fail(404, 'session_not_found')
+        const answer = await dsh.stop({ sessionId: body.sessionId })
+        if (!answer.ok) return dshFail(answer)
+        return ok({ session: { id: body.sessionId, project: tracked.project, state: 'stopped', createdAt: tracked.createdAt, updatedAt: nowSeconds() } })
+      }
+
+      case '/dsh/usage': {
+        if (!isGet) return fail(405, 'method_not_allowed')
+        if (dsh === null) return { status: 200, body: { ok: false, protocolVersion, error: 'dsh_config_invalid' } }
+        const id = parsedUrl.searchParams.get('sessionId')
+        if (typeof id !== 'string' || id.length === 0) return fail(400, 'missing_session_id')
+        if (!dshSessions.has(id)) return fail(404, 'session_not_found')
+        const answer = await dsh.usage({ sessionId: id })
+        if (!answer.ok) return dshFail(answer)
+        return ok({ usage: answer.reading })
       }
 
       default:

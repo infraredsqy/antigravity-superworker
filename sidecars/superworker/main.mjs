@@ -22,6 +22,9 @@ import { createAgentApiExecutor } from './executor-agentapi.mjs'
  * - `SW_SIDECAR_EXECUTOR_SCRIPT`               executor seam: a module exporting `createExecutor(env)` (tests)
  * - `SW_SIDECAR_STDIN_SHUTDOWN`                `1` = exit gracefully when stdin closes (tests)
  * - `SW_AGENTAPI_BIN`                          the default executor's CLI (default: `agentapi` on PATH)
+ * - `SW_DSH_WEB_URL` / `SW_DSH_WEB_PORT`       the AG → DSH road's target (the DSH web interface):
+ *                                              explicit URL verbatim, explicit loopback port, else
+ *                                              the shipped default `http://127.0.0.1:3080`
  */
 
 const PLUGIN_NAME = 'antigravity-superworker'
