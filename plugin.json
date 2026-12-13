@@ -1,0 +1,6 @@
+{
+  "name": "antigravity-superworker",
+  "displayName": "Antigravity Superworker",
+  "version": "0.1.0",
+  "description": "Minimal Stop-callback bridge and executor handoff skills for DSH-dispatched Antigravity sessions."
+}

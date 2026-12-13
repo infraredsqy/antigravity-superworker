@@ -1,0 +1,11 @@
+{
+  "superworker-stop-bridge": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node hooks/stop-bridge.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}
