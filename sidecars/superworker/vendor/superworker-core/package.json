@@ -1,0 +1,32 @@
+{
+  "name": "superworker-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The superworker engine behind the pipeline record: frozen record types, the word table and the settings chain, plus the one process entry point it ships, the sw-merge-ledger merge driver. Pure TypeScript, zero runtime dependencies.",
+  "engines": {
+    "node": ">=26"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "bin": {
+    "sw-merge-ledger": "./dist/merge-ledger.mjs"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "tsdown": "^0.23.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  }
+}

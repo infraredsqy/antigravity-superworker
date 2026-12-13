@@ -1,0 +1,10 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Superworker Sidecar",
+  "description": "Loopback control plane for the superworker engine: discovery file, health, project registration and session create/wake/status/stop.",
+  "agent_permissions": {
+    "allows_user_interactions": false
+  }
+}
