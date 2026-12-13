@@ -8,6 +8,15 @@ import { fakeAgents } from '../../dsh-superworker/tests/helpers/agents-registry.
 import { fakeContext } from '../../dsh-superworker/tests/helpers/host-context.mjs'
 import { until } from '../../dsh-superworker/tests/helpers/wait.mjs'
 
+async function waitForLong(check, what, timeoutMs = 120_000) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    if (check()) return
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  throw new Error(`did not arrive within ${timeoutMs}ms: ${what}`)
+}
+
 const SANDBOX_ROOT = 'C:\\Users\\inf_NAS\\sw-e2e-sandbox'
 
 function fsPort(root) {
@@ -89,7 +98,7 @@ async function main() {
     if (!opened.ok) process.exit(1)
 
     const n2Claim = join(realRoot, '.superworker', 'meta', 'launch', 'e2e-smoke', 'n-2', 'started')
-    await until(() => existsSync(n2Claim), 'n-2 dispatched after AG Stop hook callback', 120_000)
+    await waitForLong(() => existsSync(n2Claim), 'n-2 dispatched after AG Stop hook callback', 120_000)
     console.log('[E2E PASS] n-1 settled via AG Stop hook and n-2 was dispatched!')
   } finally {
     relayOff()
