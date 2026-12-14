@@ -366,3 +366,103 @@ test('sidecar refuses to start while the discovery file records a live process',
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('inboundDoor defaults to true and hot-toggles discovery file and external inbound routes via /api/ui/prefs', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-inbound-'))
+  const project = join(root, 'project')
+  await mkdir(project, { recursive: true })
+  const executorScript = join(root, 'executor-fake.mjs')
+  await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
+  const discoveryFile = join(root, 'runtime', 'sidecar-discovery.json')
+  const dataDir = join(root, 'data')
+
+  const sidecar = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
+    SW_SIDECAR_DATA_DIR: dataDir,
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+  })
+  const { child } = sidecar
+
+  const uiPortOf = () => {
+    const match = /\{"event":"ui-ready"[^\n]*\}/.exec(sidecar.stderr())
+    if (!match) return null
+    try {
+      return JSON.parse(match[0]).port
+    } catch {
+      return null
+    }
+  }
+
+  try {
+    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    await within(
+      (async () => {
+        while (uiPortOf() === null) await delay(20)
+        return uiPortOf()
+      })(),
+      5000,
+      'ui never became ready',
+    )
+    const uiPort = uiPortOf()
+    const discovery = JSON.parse(await readFile(discoveryFile, 'utf8'))
+    const { port, token } = discovery
+
+    // Default true: external inbound route succeeds
+    const reg1 = await request(port, token, 'POST', '/projects/register', { path: project })
+    assert.equal(reg1.status, 200)
+    assert.equal(reg1.body.ok, true)
+
+    // Toggle inboundDoor -> false via UI prefs
+    const offRes = await request(uiPort, null, 'POST', '/api/ui/prefs', { field: 'inboundDoor', value: false })
+    assert.equal(offRes.status, 200)
+    assert.equal(offRes.body.ok, true)
+    await within(
+      (async () => {
+        while (existsSync(discoveryFile)) await delay(20)
+      })(),
+      5000,
+      'discovery file was not removed when inboundDoor turned off',
+    )
+
+    // External inbound routes return 403 inbound_door_disabled
+    const regOff = await request(port, token, 'POST', '/projects/register', { path: project })
+    assert.equal(regOff.status, 403)
+    assert.equal(regOff.body.error, 'inbound_door_disabled')
+    const createOff = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'x' })
+    assert.equal(createOff.status, 403)
+    assert.equal(createOff.body.error, 'inbound_door_disabled')
+
+    // /health and /conduct/stop remain active
+    const healthOff = await request(port, token, 'GET', '/health')
+    assert.equal(healthOff.status, 200)
+    assert.equal(healthOff.body.ok, true)
+    const stopNotice = await request(port, token, 'POST', '/conduct/stop', {
+      sessionId: 'unknown-session',
+      fullyIdle: true,
+    })
+    assert.equal(stopNotice.status, 200)
+    assert.equal(stopNotice.body.ok, true)
+
+    // Toggle inboundDoor -> true via UI prefs
+    const onRes = await request(uiPort, null, 'POST', '/api/ui/prefs', { field: 'inboundDoor', value: true })
+    assert.equal(onRes.status, 200)
+    assert.equal(onRes.body.ok, true)
+    await within(
+      (async () => {
+        while (!existsSync(discoveryFile)) await delay(20)
+      })(),
+      5000,
+      'discovery file was not restored when inboundDoor turned on',
+    )
+    const reg2 = await request(port, token, 'POST', '/projects/register', { path: project })
+    assert.equal(reg2.status, 200)
+    assert.equal(reg2.body.ok, true)
+
+    await request(port, token, 'POST', '/shutdown', {})
+    await within(sidecar.exitedPromise, 5000, 'sidecar never exited')
+  } finally {
+    if (!sidecar.exited()) child.kill()
+    await rm(root, { recursive: true, force: true })
+  }
+})

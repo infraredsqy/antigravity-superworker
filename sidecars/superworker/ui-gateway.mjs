@@ -151,7 +151,7 @@ const sidecarDir = dirname(fileURLToPath(import.meta.url))
  * doors faces at call time; the preferences document itself lives in the data directory the way the
  * registries do — machine-local, never inside a workspace's records.
  */
-export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir }) {
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir, onPrefWrite }) {
   const projectsDir = agProjectsDir !== undefined
     ? agProjectsDir
     : homeDir !== undefined
@@ -307,6 +307,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         doc.fields[field] = body.value === undefined ? null : body.value
         doc.revision += 1
         await savePrefs()
+        if (typeof onPrefWrite === 'function') await onPrefWrite(field, doc.fields[field])
         return ok({ doc: doc.fields, revision: doc.revision })
       }
 

@@ -128,6 +128,7 @@ export function validConductBody(value) {
 
 export function createRequestHandler(ctx) {
   const { token, protocolVersion, registry, executor, readProjectRecords } = ctx
+  const inboundEnabledOf = typeof ctx.inboundEnabledOf === 'function' ? ctx.inboundEnabledOf : () => true
   const startedAtMs = ctx.startedAtMs ?? Date.now()
   const ok = (body) => ({ status: 200, body: { ok: true, protocolVersion, ...body } })
   const fail = (status, error) => ({ status, body: { ok: false, protocolVersion, error } })
@@ -231,6 +232,18 @@ export function createRequestHandler(ctx) {
         ...(request.host === undefined ? {} : { host: request.host }),
       })
       return answer.ok === false ? conductFail(answer) : ok({ ...answer })
+    }
+
+    if (
+      (route === '/projects/register'
+        || route === '/sessions/create'
+        || route === '/sessions/wake'
+        || route === '/sessions/status'
+        || route === '/sessions/stop'
+        || route === '/usage')
+      && !inboundEnabledOf()
+    ) {
+      return fail(403, 'inbound_door_disabled')
     }
 
     let body = {}

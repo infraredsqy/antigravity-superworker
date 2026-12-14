@@ -137,7 +137,7 @@ function serve(server, handle) {
  * The native Web UI face, shared by both roads: the page a webview renders and the page a test
  * reads are the same bytes, whichever server answers.
  */
-function uiGatewayOf(config, registry, executor, conduct) {
+function uiGatewayOf(config, registry, executor, conduct, onPrefWrite) {
   return createUiGateway({
     vendorRoot: config.vendorRoot,
     dataDir: config.dataDir,
@@ -145,7 +145,17 @@ function uiGatewayOf(config, registry, executor, conduct) {
     executor,
     conduct,
     packageRoot: PACKAGE_ROOT,
+    onPrefWrite,
   })
+}
+
+async function readInboundDoorPref(dataDir) {
+  try {
+    const parsed = JSON.parse(await readFile(join(dataDir, 'ui-prefs.json'), 'utf8'))
+    return typeof parsed?.fields?.inboundDoor === 'boolean' ? parsed.fields.inboundDoor : true
+  } catch {
+    return true
+  }
 }
 
 /**
@@ -278,12 +288,35 @@ async function main() {
     }
     process.exit(code)
   }
+  let inboundEnabled = await readInboundDoorPref(config.dataDir)
+  let discovery = null
+  let doorOps = Promise.resolve()
+  const setInboundDoor = (next) => {
+    const target = next !== false
+    inboundEnabled = target
+    const op = doorOps.then(async () => {
+      if (shuttingDown || discovery === null) return
+      if (inboundEnabled) {
+        await writeDiscoveryFile(config.discoveryFile, discovery)
+      } else {
+        try {
+          await unlink(config.discoveryFile)
+        } catch {
+          /* already removed */
+        }
+      }
+    })
+    doorOps = op.then(() => undefined, () => undefined)
+    return op
+  }
+
   const handle = createRequestHandler({
     token,
     protocolVersion: config.protocolVersion,
     registry,
     executor,
     conduct,
+    inboundEnabledOf: () => inboundEnabled,
     readProjectRecords: engine.readProjectRecords,
     startedAtMs,
     shutdown: () => shutdown(0),
@@ -296,7 +329,7 @@ async function main() {
   })
 
   const port = server.address().port
-  const discovery = {
+  discovery = {
     kind: 'superworker-sidecar',
     plugin: PLUGIN_NAME,
     protocolVersion: config.protocolVersion,
@@ -306,7 +339,9 @@ async function main() {
     token,
     startedAt: nowSeconds(),
   }
-  await writeDiscoveryFile(config.discoveryFile, discovery)
+  if (inboundEnabled) {
+    await writeDiscoveryFile(config.discoveryFile, discovery)
+  }
   process.stderr.write(`${JSON.stringify({ event: 'ready', pid: process.pid, port, discovery: config.discoveryFile })}\n`)
   await conduct.publish({ port, host: config.host, token })
 
@@ -320,7 +355,9 @@ async function main() {
   // The native Web UI: the host's road when it asks for it (`ANTIGRAVITY_SIDECAR_WEB_PORT`),
   // the zero-dependency loopback road when it cannot — the control plane above keeps its own
   // port, token and discovery file either way.
-  const gateway = uiGatewayOf(config, registry, executor, conduct)
+  const gateway = uiGatewayOf(config, registry, executor, conduct, async (field, value) => {
+    if (field === 'inboundDoor') await setInboundDoor(value !== false)
+  })
   if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
     try {
       closeUi = await startSdkUi(gateway)
