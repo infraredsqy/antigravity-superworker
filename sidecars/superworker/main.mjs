@@ -5,8 +5,10 @@ import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promis
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SidecarRegistry, nowSeconds } from './registry.mjs'
+import { createConductor } from './conductor.mjs'
 import { createRequestHandler } from './control-plane.mjs'
 import { createAgentApiExecutor } from './executor-agentapi.mjs'
+import { createUiGateway, serveUi } from './ui-gateway.mjs'
 
 /**
  * The superworker sidecar's entry: a loopback-only, per-process-token HTTP control plane. At start
@@ -26,6 +28,15 @@ import { createAgentApiExecutor } from './executor-agentapi.mjs'
  *                                              inbound door): one door file scanned alone, else a
  *                                              doors directory, else the default
  *                                              `<home>/.dsh/superworker/doors`
+ * - `SW_UI_PORT`                               the standalone UI server's port (default: random;
+ *                                              only the no-`sidecar_sdk` road listens on its own)
+ * - `SW_CONDUCT_HOST`                          the autonomous conductor's host word (`antigravity`
+ *                                              | `dsh`; default: `<dataDir>/conductor.json`'s own,
+ *                                              then `antigravity`)
+ * - `SW_CONDUCTOR_HOME_DIR`                    the engine's machine layer for conductor dispatches
+ *                                              (default: the engine's own answer)
+ * - `SW_CONDUCT_RETRY_LIMIT` / `SW_CONDUCT_BACKOFF_MS`
+ *                                              the `ERROR` recovery chain's bound and its wait
  */
 
 const PLUGIN_NAME = 'antigravity-superworker'
@@ -33,14 +44,17 @@ const PROTOCOL_VERSION = '1'
 const MAX_BODY_BYTES = 1_000_000
 const sidecarDir = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_VENDOR_ROOT = join(sidecarDir, 'vendor', 'superworker-core')
+const PACKAGE_ROOT = resolve(sidecarDir, '..', '..')
 
 export function resolveConfig(env = process.env) {
   const dataDir = env.SW_SIDECAR_DATA_DIR ?? env.PLUGIN_DATA
     ?? join(env.HOME ?? env.USERPROFILE ?? '.', '.gemini', 'config', 'plugins', PLUGIN_NAME, 'data')
   const port = env.SW_SIDECAR_PORT !== undefined ? Number(env.SW_SIDECAR_PORT) : 0
+  const uiPort = env.SW_UI_PORT !== undefined ? Number(env.SW_UI_PORT) : 0
   return {
     host: env.SW_SIDECAR_HOST ?? '127.0.0.1',
     port: Number.isInteger(port) && port >= 0 && port <= 65_535 ? port : 0,
+    uiPort: Number.isInteger(uiPort) && uiPort >= 0 && uiPort <= 65_535 ? uiPort : 0,
     token: typeof env.SW_SIDECAR_TOKEN === 'string' && env.SW_SIDECAR_TOKEN.length >= 16 ? env.SW_SIDECAR_TOKEN : null,
     protocolVersion: env.SW_SIDECAR_PROTOCOL_VERSION ?? PROTOCOL_VERSION,
     dataDir,
@@ -119,6 +133,96 @@ function serve(server, handle) {
   })
 }
 
+/**
+ * The native Web UI face, shared by both roads: the page a webview renders and the page a test
+ * reads are the same bytes, whichever server answers.
+ */
+function uiGatewayOf(config, registry, executor, conduct, onPrefWrite) {
+  return createUiGateway({
+    vendorRoot: config.vendorRoot,
+    dataDir: config.dataDir,
+    registry,
+    executor,
+    conduct,
+    packageRoot: PACKAGE_ROOT,
+    onPrefWrite,
+  })
+}
+
+async function readInboundDoorPref(dataDir) {
+  try {
+    const parsed = JSON.parse(await readFile(join(dataDir, 'ui-prefs.json'), 'utf8'))
+    return typeof parsed?.fields?.inboundDoor === 'boolean' ? parsed.fields.inboundDoor : true
+  } catch {
+    return true
+  }
+}
+
+/**
+ * The panel's own disabled-plugin list, read off the preferences document the UI face keeps in the
+ * data directory. Read on demand (a switch moves without a restart), the same reading the UI's words
+ * and doors faces make — so an autonomous dispatch runs exactly the plugin set the panel shows.
+ */
+function disabledPluginsReader(dataDir) {
+  const file = join(dataDir, 'ui-prefs.json')
+  return async () => {
+    try {
+      const parsed = JSON.parse(await readFile(file, 'utf8'))
+      const list = parsed?.fields?.disabledPlugins
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
+    }
+  }
+}
+
+/** The no-`sidecar_sdk` road: the gateway on its own loopback server, zero dependencies. */
+async function startStandaloneUi(gateway, config) {
+  const ui = await serveUi(gateway, { host: config.host, port: config.uiPort })
+  process.stderr.write(`${JSON.stringify({ event: 'ui-ready', pid: process.pid, port: ui.port, host: config.host })}\n`)
+  return async () => ui.close()
+}
+
+/** The host road: the same gateway mounted on `sidecar_sdk`, both entry pages plus the static and
+ * JSON faces. `run` resolves once the listener is ready, and the app is never closed — a close
+ * after `run` reads to the host as an early exit. */
+async function startSdkUi(gateway) {
+  const { SidecarApp, Response } = await import('sidecar_sdk')
+  const app = new SidecarApp()
+  const pageOf = (path) => async () => {
+    const answer = await gateway.handle('GET', path, new URLSearchParams(), '', undefined)
+    return new Response(answer.body, { contentType: answer.contentType, status: answer.status, headers: answer.headers })
+  }
+  for (const path of gateway.pages) app.page(path, pageOf(path))
+  for (const path of ['/theme.css', '/shell.js', '/app.js', '/app.css']) app.page(path, pageOf(path))
+  /* The SDK hands an api handler one `data` argument; its exact shape is not part of a published
+   * contract, so both spellings seen in the wild merge defensively — a flat bag of strings for the
+   * query, a nested `body` object for the JSON payload. */
+  const paramsOf = (data) => {
+    const search = new URLSearchParams()
+    const source = data !== null && typeof data === 'object'
+      ? { ...(data.query !== null && typeof data.query === 'object' ? data.query : {}), ...data }
+      : {}
+    for (const [key, value] of Object.entries(source)) {
+      if (typeof value === 'string') search.set(key, value)
+    }
+    return search
+  }
+  const bodyOf = (data) => JSON.stringify(
+    data !== null && typeof data === 'object' && data.body !== null && typeof data.body === 'object' ? data.body : (data ?? {}),
+  )
+  const jsonAnswer = (answer) => new Response(answer.body, { contentType: answer.contentType, status: answer.status })
+  for (const path of ['/api/ui/frame', '/api/ui/version', '/api/ui/workspaces', '/api/ui/prefs', '/api/ui/config', '/api/ui/health']) {
+    app.api(path, async (data) => jsonAnswer(await gateway.handle('GET', path, paramsOf(data), '', undefined)), 'GET')
+  }
+  for (const path of ['/api/ui/prefs', '/api/ui/config', '/api/ui/preset', '/api/ui/instruction', '/api/ui/spark', '/api/ui/open', '/api/ui/conduct']) {
+    app.api(path, async (data) => jsonAnswer(await gateway.handle('POST', path, new URLSearchParams(), bodyOf(data), undefined)), 'POST')
+  }
+  await app.run()
+  process.stderr.write(`${JSON.stringify({ event: 'ui-ready', pid: process.pid, via: 'sidecar_sdk' })}\n`)
+  return async () => {}
+}
+
 async function main() {
   const config = resolveConfig(process.env)
   await mkdir(config.dataDir, { recursive: true })
@@ -145,13 +249,38 @@ async function main() {
   }
   const engine = await createEngineGate(config.vendorRoot)
 
+  /* The autonomous conductor: assembled here (it is this process's own memory of what it opened),
+   * published once the control plane knows its port, and withdrawn at exit. A machine with no DSH
+   * runs its lines through it; a machine with one gets the same closure plus the attribution split
+   * in `hooks/stop-bridge.mjs`. */
+  const conduct = await createConductor({
+    vendorRoot: config.vendorRoot,
+    dataDir: config.dataDir,
+    registry,
+    executor,
+    token,
+    env: process.env,
+    disabledPluginsOf: disabledPluginsReader(config.dataDir),
+  })
+
   const startedAtMs = Date.now()
   let shuttingDown = false
+  let closeUi = async () => {}
   const server = http.createServer()
   const shutdown = async (code = 0) => {
     if (shuttingDown) return
     shuttingDown = true
     server.close()
+    try {
+      await conduct.dispose()
+    } catch {
+      /* the callback record is already withdrawn */
+    }
+    try {
+      await closeUi()
+    } catch {
+      /* the UI road is already gone */
+    }
     try {
       await unlink(config.discoveryFile)
     } catch {
@@ -159,11 +288,35 @@ async function main() {
     }
     process.exit(code)
   }
+  let inboundEnabled = await readInboundDoorPref(config.dataDir)
+  let discovery = null
+  let doorOps = Promise.resolve()
+  const setInboundDoor = (next) => {
+    const target = next !== false
+    inboundEnabled = target
+    const op = doorOps.then(async () => {
+      if (shuttingDown || discovery === null) return
+      if (inboundEnabled) {
+        await writeDiscoveryFile(config.discoveryFile, discovery)
+      } else {
+        try {
+          await unlink(config.discoveryFile)
+        } catch {
+          /* already removed */
+        }
+      }
+    })
+    doorOps = op.then(() => undefined, () => undefined)
+    return op
+  }
+
   const handle = createRequestHandler({
     token,
     protocolVersion: config.protocolVersion,
     registry,
     executor,
+    conduct,
+    inboundEnabledOf: () => inboundEnabled,
     readProjectRecords: engine.readProjectRecords,
     startedAtMs,
     shutdown: () => shutdown(0),
@@ -176,7 +329,7 @@ async function main() {
   })
 
   const port = server.address().port
-  const discovery = {
+  discovery = {
     kind: 'superworker-sidecar',
     plugin: PLUGIN_NAME,
     protocolVersion: config.protocolVersion,
@@ -186,8 +339,11 @@ async function main() {
     token,
     startedAt: nowSeconds(),
   }
-  await writeDiscoveryFile(config.discoveryFile, discovery)
+  if (inboundEnabled) {
+    await writeDiscoveryFile(config.discoveryFile, discovery)
+  }
   process.stderr.write(`${JSON.stringify({ event: 'ready', pid: process.pid, port, discovery: config.discoveryFile })}\n`)
+  await conduct.publish({ port, host: config.host, token })
 
   if (config.stdinShutdown) {
     process.stdin.resume()
@@ -195,6 +351,24 @@ async function main() {
     process.stdin.on('close', () => shutdown(0))
     process.stdin.on('error', () => {})
   }
+
+  // The native Web UI: the host's road when it asks for it (`ANTIGRAVITY_SIDECAR_WEB_PORT`),
+  // the zero-dependency loopback road when it cannot — the control plane above keeps its own
+  // port, token and discovery file either way.
+  const gateway = uiGatewayOf(config, registry, executor, conduct, async (field, value) => {
+    if (field === 'inboundDoor') await setInboundDoor(value !== false)
+  })
+  if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
+    try {
+      closeUi = await startSdkUi(gateway)
+    } catch (error) {
+      process.stderr.write(`superworker sidecar: sidecar_sdk unavailable (${error?.message ?? error}); serving the UI on the loopback road\n`)
+      closeUi = await startStandaloneUi(gateway, config)
+    }
+  } else {
+    closeUi = await startStandaloneUi(gateway, config)
+  }
+
   process.on('SIGINT', () => shutdown(0))
   process.on('SIGTERM', () => shutdown(0))
   process.on('exit', () => {

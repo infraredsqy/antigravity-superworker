@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "superworker": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/mcp/superworker-mcp.mjs"]
+    }
+  }
+}

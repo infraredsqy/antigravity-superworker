@@ -1,52 +1,50 @@
-# antigravity-superworker
+# Antigravity Superworker
 
-Antigravity plugin for the DSH ⇄ Antigravity cross-harness: the Phase 1 Stop-bridge hooks and the
-Phase 3 control-plane sidecar with an inlined `superworker-core` engine.
+Plan, run, and monitor multi-step `.superworker/` agent pipelines directly in
+Antigravity—standalone or alongside DSH.
 
-- `hooks/stop-bridge.mjs` — Pure Node 24 `Stop` hook that requires `fullyIdle === true`, reads `<workspace>/.superworker/meta/stop-callback.json`, and knocks DSH's loopback callback endpoint with `Cookie: sw_stop=<token>`. Fails open silently so offline or unrelated sessions are never blocked.
-- `hooks/pre-invocation-budget.mjs` — `PreInvocation` budget valve: counts invocations and terminates past the limit with `terminationBehavior: "terminate"`.
-- `skills/sw-conduct-executor/SKILL.md` — Minimal executor discipline for DSH-dispatched Antigravity sessions.
-- `sidecars/superworker/` — The Phase 3 sidecar (see below).
-- `skills/sw-conduct-dispatch-dsh/SKILL.md` — Reverse handoff discipline for Antigravity sessions dispatching into DSH.
-- `scripts/sync-engine.mjs` — Rebuilds the engine package in the dsh-superworker checkout and inlines its `dist` into `sidecars/superworker/vendor/superworker-core/` with a sha256 manifest. Repeatable: same source tree, same vendor bytes.
-- `scripts/sync-install.mjs` — Mirrors this repository into the installed plugin directory; the runtime `data/` directory there is preserved.
+## What's included
 
-## Sidecar control plane
+### UI panel
 
-`sidecars/superworker/main.mjs` serves a loopback-only, token-authed HTTP control plane on a
-random port. The plugin declares the sidecar to the Antigravity plugin host in
-`sidecars/superworker/sidecar.json`; it also runs standalone under plain Node, which is how the
-tests drive it. At start it writes `sidecar-discovery.json` (pid, port, host, token, protocol
-version) atomically into the plugin data directory — where the project and session registry
-persists too — and removes the file at exit; a start that finds the discovery file recording a
-live process refuses to run. Endpoints: `GET /health`, `POST /projects/register`,
-`POST /sessions/create`, `POST /sessions/wake`, `GET /sessions/status`, `POST /sessions/stop`,
-`POST /shutdown` — every request needs `Authorization: Bearer <token>`. Sessions work on
-registered projects only, and a project must hold a readable `.superworker` record tree before a
-session opens. The executor is pluggable: the default drives the `agentapi` CLI; tests inject a
-fake through `SW_SIDECAR_EXECUTOR_SCRIPT`.
+- **Superworker**: Live pipeline panel available in both the sidebar and auxiliary
+  pane to inspect DAG nodes, execution status, instructions, sparks, and settings.
 
-The cross-harness contract — discovery file, session shape, request and response envelopes — is
-pinned by `dsh-superworker/packages/superworker-core/fixtures/cross-harness/`.
+### Skills
 
-The same control plane carries the reverse face: `sidecars/superworker/dsh-adapter.mjs` is the
-AG → DSH client of the DSH host's inbound local door — the health read and the five verbs
-`open / wake / status / stop / usage`. Discovery scans `<dshHome>/superworker/doors/*.json`:
-`SW_DSH_DOOR_FILE` names one door file verbatim, `SW_DSH_DOORS_DIR` moves the directory, else
-the default is `<home>/.dsh/superworker/doors`. Each candidate is shape-checked and pid-checked,
-the latest-started live door wins, and an `ECONNREFUSED` / `401` / `403` clears the cache and
-re-reads the doors once. Every call rides plain `node:http` with `agent: false`, so proxy
-environment variables cannot hijack the loopback; the bearer token is the door file's own. The
-sidecar's endpoints are `POST /dsh/sessions/create`, `POST /dsh/sessions/wake`, `GET
-/dsh/sessions/status`, `POST /dsh/sessions/stop` and `GET /dsh/usage`; they speak the pinned
-envelope and session shape, and a refused road answers `dsh_offline` / `dsh_unauthorized` /
-`dsh_config_invalid` / `dsh_invalid_response` / `dsh_refused`.
+| Skill | Description |
+| :--- | :--- |
+| `sw-route` | Align on requirements, split work into DAG nodes, and maintain the dependency graph. |
+| `sw-conduct` | Drive a single pipeline node from preparation through execution to close or handoff. |
+| `sw-instruct` | Record a project-level constraint injected into subsequent pipeline sessions. |
+| `sw-review` | Review everything a pipeline line delivered against the routing intent and issue a pass or defect verdict. |
+| `sw-split` | Evaluate and split an oversized file along clean responsibility boundaries. |
+| `sw-test-audit` | Audit a test suite to remove noise, speed up execution, and separate slow tests. |
+| `sw-issue-scan` | Scan the codebase for untracked quality debt and record or verify issue pool entries. |
+| `sw-issue-discuss` | Inspect issue pool status, filter false positives, and settle external decisions in batches. |
+| `sw-issue-repair` | Batch and repair actionable debt from the issue pool with Fix → Review cycles. |
 
-## Verify
+### MCP server & autonomous conductor
 
-```bash
-node --test tests/*.test.mjs
-```
+- **`superworker`**: MCP tool for reading and updating `.superworker/` pipeline records.
+- **Autonomous conductor**: Automatically advances ready pipeline nodes, routes
+  stop callbacks, enforces per-session invocation budgets, and supports both
+  standalone runs in Antigravity and cross-harness runs with DSH.
 
-`SW_FIXTURES_DIR` points the contract tests at the fixtures folder (default: the sibling
-dsh-superworker checkout); `SW_CORE_DIR` points `scripts/sync-engine.mjs` at the engine package.
+## Quick start
+
+1. Open the **Superworker** panel from the sidebar or auxiliary pane.
+2. Run `/sw-route` to plan a pipeline for your workspace.
+3. Advance the line from the panel or with `/sw-conduct`.
+
+## Example prompts
+
+- *"Plan a new Superworker pipeline for this workspace with `/sw-route`."*
+- *"Check the active Superworker pipeline status and advance the next node."*
+- *"Scan this workspace for quality debt and record findings in the issue pool."*
+- *"Audit the test suite in this repository using `/sw-test-audit`."*
+
+## Documentation
+
+For internal architecture, sidecar control-plane endpoints, sync scripts, and
+tests, see [docs/architecture.md](docs/architecture.md).

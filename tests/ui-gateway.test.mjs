@@ -1,0 +1,476 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
+import { SidecarRegistry } from '../sidecars/superworker/registry.mjs'
+import { createUiGateway, serveUi } from '../sidecars/superworker/ui-gateway.mjs'
+import { THEME_STYLESHEET } from '../sidecars/superworker/ui-theme.mjs'
+
+/**
+ * The native Web UI's one protocol face: the two entry pages and the static half (the vendored
+ * standalone panel, the theme bridge, the browser shell), the JSON API (frame, version, workspaces,
+ * preferences, and the fixed record-write doors), and both startup roads — the zero-dependency
+ * loopback server and the `sidecar_sdk` fallback a plain Node environment takes.
+ */
+
+const VENDOR_ROOT = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-core', import.meta.url))
+const UI_VENDOR = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-ui', import.meta.url))
+const MAIN_SCRIPT = fileURLToPath(new URL('../sidecars/superworker/main.mjs', import.meta.url))
+
+const DEFAULT_FIXTURES_DIR = resolve('c:/Users/inf_NAS/dsh-superworker/packages/superworker-core/fixtures/cross-harness')
+const fixturesDir = process.env.SW_FIXTURES_DIR ? resolve(process.env.SW_FIXTURES_DIR) : DEFAULT_FIXTURES_DIR
+let validate = null
+if (existsSync(fixturesDir)) {
+  validate = (await import(pathToFileURL(join(fixturesDir, 'check.mjs')).href)).validate
+}
+
+/** A scripted executor standing in for `agentapi`, handed straight to the doors. */
+function fakeExecutor() {
+  const created = []
+  return {
+    created,
+    name: 'fake',
+    async create({ project, prompt, model }) {
+      created.push({ project, prompt, model })
+      return { ok: true, sessionId: `fake-${created.length}`, state: 'running' }
+    },
+    async wake() { return { ok: true, state: 'running' } },
+    async status() { return { ok: true, state: 'unknown' } },
+    async stop() { return { ok: false, error: 'stop_unsupported', supported: false } },
+  }
+}
+
+async function workspaceOf(root, name) {
+  const project = join(root, name)
+  await mkdir(project, { recursive: true })
+  const engine = open(project, { homeDir: join(root, `${name}-home`) })
+  await engine.ledger.init()
+  return { project, engine }
+}
+
+function httpGet(port, path, headers = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    http.get({ host: '127.0.0.1', port, path, agent: false, headers }, (res) => {
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => { body += chunk })
+      res.on('end', () => resolvePromise({ status: res.statusCode, headers: res.headers, body }))
+    }).on('error', rejectPromise)
+  })
+}
+
+test('the entry pages, the static half, and the theme bridge cover every token the panel consumes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-page-'))
+  const executor = fakeExecutor()
+  const gateway = createUiGateway({ vendorRoot: VENDOR_ROOT, dataDir: join(root, 'data'), registry: null, executor })
+  try {
+    for (const path of ['/', '/full']) {
+      const page = await gateway.handle('GET', path, new URLSearchParams(), '', undefined)
+      assert.equal(page.status, 200)
+      assert.match(page.contentType, /text\/html/)
+      assert.match(page.body, /<script src="\/preload\.js"><\/script>/, `${path} loads the host preload`)
+      assert.match(page.body, /<link rel="stylesheet" href="\/theme\.css">/, `${path} loads the theme bridge`)
+      assert.match(page.body, /<link rel="stylesheet" href="\/app\.css">/, `${path} loads the panel stylesheet`)
+      assert.match(page.body, /id="superworker-root"/, `${path} holds the mount point`)
+      assert.match(page.body, /var\(--background,#151517\)/, `${path} states the white-screen guard before anything loads`)
+    }
+
+    const theme = await gateway.handle('GET', '/theme.css', new URLSearchParams(), '', undefined)
+    assert.equal(theme.status, 200)
+    assert.match(theme.contentType, /text\/css/)
+    assert.equal(theme.body, THEME_STYLESHEET, 'the theme bridge is the module one spelling of the bridge')
+    assert.match(theme.body, /--dsw-alias-bg-base:\s*var\(--background,/, 'the canvas maps the host background')
+    assert.match(theme.body, /--dsw-alias-label-primary:\s*var\(--foreground,/, 'the reading ink maps the host foreground')
+
+    // Every `--dsw-*`/`--ds-*` token the vendored panel consumes is defined by the bridge — the
+    // invariant that keeps the page from coming up unstyled while the host hands its palette over.
+    const panelCss = await readFile(join(UI_VENDOR, 'superworker-ui.css'), 'utf8')
+    const consumed = new Set([...panelCss.matchAll(/var\((--[a-zA-Z0-9-]+)/g)].map((match) => match[1]).filter((token) => token.startsWith('--ds')))
+    assert.ok(consumed.size > 20, `the panel consumes a real token ladder (${consumed.size} tokens read)`)
+    const defined = new Set([...THEME_STYLESHEET.matchAll(/^\s*(--[a-z0-9-]+):/gm)].map((match) => match[1]))
+    const missing = [...consumed].filter((token) => !defined.has(token))
+    assert.deepEqual(missing, [], 'the theme bridge defines every consumed token')
+
+    const shell = await gateway.handle('GET', '/shell.js', new URLSearchParams(), '', undefined)
+    assert.equal(shell.status, 200)
+    const shellText = shell.body.toString('utf8')
+    assert.match(shellText, /mountSuperworkerPanel/, 'the shell mounts the panel from the artifact')
+    assert.match(shellText, /NO_WINDOWS/, 'the shell serves the honest empty windows face')
+
+    const preload = await gateway.handle('GET', '/preload.js', new URLSearchParams(), '', undefined)
+    assert.equal(preload.status, 200)
+    assert.match(preload.contentType, /javascript/)
+
+    // The vendored panel travels whole, ETagged; a matching If-None-Match is a 304, not a re-download.
+    const appJs = await gateway.handle('GET', '/app.js', new URLSearchParams(), '', undefined)
+    assert.equal(appJs.status, 200)
+    const artifact = await readFile(join(UI_VENDOR, 'superworker-ui.js'))
+    assert.equal(Buffer.byteLength(appJs.body), artifact.length, 'the artifact travels byte for byte')
+    assert.ok(appJs.headers.ETag, 'the artifact carries an ETag')
+    const notModified = await gateway.handle('GET', '/app.js', new URLSearchParams(), '', { 'if-none-match': appJs.headers.ETag })
+    assert.equal(notModified.status, 304)
+
+    const unknown = await gateway.handle('GET', '/api/ui/nope', new URLSearchParams(), '', undefined)
+    assert.equal(unknown.status, 404)
+    const wrongMethod = await gateway.handle('POST', '/', new URLSearchParams(), '{}', undefined)
+    assert.equal(wrongMethod.status, 405)
+    const noRoot = await gateway.handle('GET', '/api/ui/frame', new URLSearchParams(), '', undefined)
+    assert.equal(noRoot.status, 400)
+    // A seat with no root at all reads the ordinary empty frame — never a refusal, never a read off
+    // the server's own working directory.
+    const emptyRoot = await gateway.handle('GET', '/api/ui/frame', new URLSearchParams({ root: '' }), '', undefined)
+    assert.equal(JSON.parse(emptyRoot.body).ok, true)
+    assert.equal(JSON.parse(emptyRoot.body).version, 'empty')
+    assert.equal(JSON.parse(emptyRoot.body).frame.reading.state, 'records')
+    assert.deepEqual(Object.values(JSON.parse(emptyRoot.body).frame.reading.sources), ['missing', 'missing', 'missing', 'missing', 'missing'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the API face reads frames and workspaces, keeps preferences, and writes records through the doors', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-api-'))
+  const executor = fakeExecutor()
+  const dataDir = join(root, 'data')
+  const registry = new SidecarRegistry(dataDir)
+  await registry.load()
+  const gateway = createUiGateway({ vendorRoot: VENDOR_ROOT, dataDir, registry, executor })
+  const call = (method, path, bodyText = '', search = new URLSearchParams()) =>
+    gateway.handle(method, path, search, bodyText, undefined).then((answer) => ({ status: answer.status, body: JSON.parse(answer.body) }))
+  try {
+    const { project, engine } = await workspaceOf(root, 'live')
+    const node = await engine.ledger.dag.add({ title: 'panel probe' })
+    await engine.ledger.cycles.start({ id: 'demo', title: 'Demo', nodes: [node.id] })
+
+    // The frame: five records plus the session side, with the fingerprint riding along.
+    const frame = await call('GET', '/api/ui/frame', '', new URLSearchParams({ root: project }))
+    assert.equal(frame.status, 200)
+    assert.equal(frame.body.ok, true)
+    assert.equal(frame.body.frame.reading.state, 'records')
+    assert.equal(frame.body.frame.reading.sources.nodes, 'read')
+    assert.equal(frame.body.frame.reading.nodes[node.id].title, 'panel probe')
+    assert.ok(typeof frame.body.version === 'string' && frame.body.version.length > 0)
+    const version = await call('GET', '/api/ui/version', '', new URLSearchParams({ root: project }))
+    assert.equal(version.body.version, frame.body.version, 'the fingerprint is the same number on both doors')
+    if (validate) {
+      assert.deepEqual(validate(await readFile(join(fixturesDir, 'schemas', 'node-record.schema.json'), 'utf8').then(JSON.parse), frame.body.frame.reading.nodes[node.id]), [])
+    }
+
+    // Preferences: machine-local, revisioned, persisted past this gateway instance.
+    const prefsWrite = await call('POST', '/api/ui/prefs', JSON.stringify({ field: 'lastTab', value: 'nodes' }))
+    assert.equal(prefsWrite.body.ok, true)
+    assert.equal(prefsWrite.body.doc.lastTab, 'nodes')
+    assert.equal(prefsWrite.body.revision, 1)
+    const prefsRead = await call('GET', '/api/ui/prefs')
+    assert.equal(prefsRead.body.doc.lastTab, 'nodes')
+    const again = createUiGateway({ vendorRoot: VENDOR_ROOT, dataDir, registry, executor })
+    const persisted = await again.handle('GET', '/api/ui/prefs', new URLSearchParams(), '', undefined).then((answer) => JSON.parse(answer.body))
+    assert.equal(persisted.doc.lastTab, 'nodes', 'the document lives in the data directory')
+
+    // The write doors: instruction, spark, config — each reflected in the next frame.
+    const instruction = await call('POST', '/api/ui/instruction', JSON.stringify({ root: project, action: 'add', text: 'hold the line', scope: 'global' }))
+    assert.equal(instruction.body.ok, true)
+    const badScope = await call('POST', '/api/ui/instruction', JSON.stringify({ root: project, action: 'add', text: 'x', scope: 'nope' }))
+    assert.equal(badScope.body.ok, false)
+    assert.equal(badScope.body.code, 'scope-unknown')
+    const spark = await call('POST', '/api/ui/spark', JSON.stringify({ root: project, action: 'add', title: 'a parked idea' }))
+    assert.equal(spark.body.ok, true)
+    const config = await call('POST', '/api/ui/config', JSON.stringify({ root: project, layer: 'project', action: 'set', key: 'max_agents', value: '4' }))
+    assert.equal(config.body.ok, true)
+    const configRead = await call('GET', '/api/ui/config', '', new URLSearchParams({ root: project, layer: 'project' }))
+    assert.equal(configRead.body.config.entries.max_agents.value, '4')
+    const globalRead = await call('GET', '/api/ui/config', '', new URLSearchParams({ root: project, layer: 'global' }))
+    assert.equal(globalRead.body.config.ok, true)
+
+    const after = await call('GET', '/api/ui/frame', '', new URLSearchParams({ root: project }))
+    assert.equal(after.body.frame.reading.instructions.length, 1)
+    assert.equal(Object.keys(after.body.frame.reading.sparks).length, 1)
+    assert.notEqual(after.body.version, frame.body.version, 'the writes moved the fingerprint')
+
+    // The consult doors: first words verbatim, session tracked in the registry.
+    const route = await call('POST', '/api/ui/open', JSON.stringify({ root: project, kind: 'route' }))
+    assert.equal(route.body.ok, true)
+    assert.equal(route.body.session, 'fake-1')
+    const conduct = await call('POST', '/api/ui/open', JSON.stringify({ root: project, kind: 'conduct' }))
+    assert.equal(conduct.body.session, 'fake-2')
+    assert.equal(executor.created[0].prompt, '/sw-route')
+    assert.equal(executor.created[1].prompt, '/sw-conduct')
+    assert.deepEqual(executor.created.map((entry) => entry.project), [project, project])
+    const badKind = await call('POST', '/api/ui/open', JSON.stringify({ root: project, kind: 'teleport' }))
+    assert.equal(badKind.body.ok, false)
+    assert.equal(badKind.body.code, 'arg-not-allowed')
+
+    // The node door: the engine lands the claim and the note, the session joins the registry.
+    const opened = await call('POST', '/api/ui/open', JSON.stringify({ root: project, kind: 'node', cycle: 'demo', node: node.id }))
+    assert.equal(opened.body.ok, true, `the node session opens: ${opened.body.detail ?? ''}`)
+    const dispatched = await call('GET', '/api/ui/frame', '', new URLSearchParams({ root: project }))
+    assert.equal(dispatched.body.frame.sessions.claims[node.id], 'demo', 'the dispatch claim is on disk')
+    assert.match(dispatched.body.frame.sessions.notes[`${node.id}.json`], /fake-3/, 'the run note names the session')
+    assert.equal(executor.created[2].model, undefined, 'no model route is invented')
+
+    // The workspaces list: registered projects with their sessions, merged-list shape.
+    const workspaces = await call('GET', '/api/ui/workspaces')
+    assert.equal(workspaces.body.ok, true)
+    const item = workspaces.body.items.find((entry) => entry.path === project)
+    assert.ok(item, 'the workspace with a record tree is listed')
+    assert.deepEqual([...item.sessionIds].sort(), ['fake-1', 'fake-2', 'fake-3'])
+    assert.ok(item.title.length > 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the zero-dependency loopback server answers the page over a real socket, and both startup roads boot', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-sock-'))
+  const executor = fakeExecutor()
+  const gateway = createUiGateway({ vendorRoot: VENDOR_ROOT, dataDir: join(root, 'data'), registry: null, executor })
+  const ui = await serveUi(gateway, { host: '127.0.0.1', port: 0 })
+  try {
+    const page = await httpGet(ui.port, '/')
+    assert.equal(page.status, 200)
+    assert.match(page.body, /superworker-root/)
+    const health = await httpGet(ui.port, '/api/ui/health')
+    assert.equal(JSON.parse(health.body).ok, true)
+  } finally {
+    await ui.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+const FAKE_EXECUTOR_SCRIPT = `export function createExecutor() {
+  return {
+    name: 'fake',
+    async create() { return { ok: true, sessionId: 'fake-child', state: 'idle' } },
+    async wake() { return { ok: true, state: 'running' } },
+    async status() { return { ok: true, state: 'unknown' } },
+    async stop() { return { ok: false, supported: false } },
+  }
+}
+`
+
+function startSidecar(env) {
+  const child = spawn(process.execPath, [MAIN_SCRIPT], {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'ignore', 'pipe'],
+    windowsHide: true,
+  })
+  let stderr = ''
+  const events = []
+  /** One waiter per event name, resolved the moment the child's stderr carries the line; the wait
+   * is on the child's own announcement, never on a clock. */
+  const waiters = new Map()
+  const emit = (event) => {
+    if (events.some((held) => held.event === event.event)) return
+    events.push(event)
+    const waiting = waiters.get(event.event)
+    if (waiting !== undefined) {
+      for (const resolvePromise of [...waiting]) resolvePromise(event)
+      waiters.delete(event.event)
+    }
+  }
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk
+    for (const match of stderr.matchAll(/\{[^{}]*"event":[^{}]*\}/g)) {
+      try {
+        emit(JSON.parse(match[0]))
+      } catch {
+        /* a partial line keeps waiting */
+      }
+    }
+  })
+  const waitFor = (name, ms = 5000) => new Promise((resolvePromise) => {
+    const found = events.find((event) => event.event === name)
+    if (found !== undefined) {
+      resolvePromise(found)
+      return
+    }
+    const set = waiters.get(name) ?? new Set()
+    set.add(resolvePromise)
+    waiters.set(name, set)
+    const guard = setTimeout(() => {
+      if (set.delete(resolvePromise)) resolvePromise(events.find((event) => event.event === name) ?? null)
+    }, ms)
+    guard.unref?.()
+  })
+  let exited = false
+  const exitedPromise = new Promise((resolvePromise) => {
+    child.once('close', (code) => { exited = true; resolvePromise(code) })
+  })
+  return { child, events: () => events, stderr: () => stderr, exited: () => exited, exitedPromise, waitFor }
+}
+
+test('a plain Node child boots the control plane and the UI on the loopback road, and the SDK-less sidecar env falls back', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-child-'))
+  const executorScript = join(root, 'executor-fake.mjs')
+  await writeFile(executorScript, FAKE_EXECUTOR_SCRIPT, 'utf8')
+  const sidecar = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: join(root, 'runtime', 'sidecar-discovery.json'),
+    SW_SIDECAR_DATA_DIR: join(root, 'data'),
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+  })
+  try {
+    const ready = await sidecar.waitFor('ready')
+    const uiReady = await sidecar.waitFor('ui-ready')
+    assert.ok(ready, 'the control plane ready line is intact')
+    assert.ok(uiReady, 'the UI announces its own road')
+    assert.ok(Number.isInteger(uiReady.port) && uiReady.port > 0)
+
+    // The UI page is served without a token (the webview loads it bare); the control plane keeps
+    // its bearer gate — the two roads stay two.
+    const page = await httpGet(uiReady.port, '/full')
+    assert.equal(page.status, 200)
+    assert.match(page.body, /superworker-root/)
+    const frame = await httpGet(uiReady.port, `/api/ui/frame?root=${encodeURIComponent(join(root, 'nowhere'))}`)
+    assert.equal(JSON.parse(frame.body).ok, true)
+    const denied = await httpGet(ready.port, '/health')
+    assert.equal(denied.status, 401)
+
+    sidecar.child.stdin.end()
+    const code = await sidecar.exitedPromise
+    assert.equal(code, 0, 'the child exits cleanly with stdin closed')
+    assert.equal(existsSync(join(root, 'runtime', 'sidecar-discovery.json')), false)
+  } finally {
+    if (!sidecar.exited()) sidecar.child.kill()
+    await rm(root, { recursive: true, force: true })
+  }
+
+  // The sidecar env without `sidecar_sdk` on the module path: the zero-dependency fallback starts,
+  // states the fallback on its own stream, and serves the same page.
+  const fallbackRoot = await mkdtemp(join(tmpdir(), 'ag-sw-ui-fallback-'))
+  const fallbackExecutor = join(fallbackRoot, 'executor-fake.mjs')
+  await writeFile(fallbackExecutor, FAKE_EXECUTOR_SCRIPT, 'utf8')
+  const fallback = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: join(fallbackRoot, 'runtime', 'sidecar-discovery.json'),
+    SW_SIDECAR_DATA_DIR: join(fallbackRoot, 'data'),
+    SW_SIDECAR_EXECUTOR_SCRIPT: fallbackExecutor,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
+  })
+  try {
+    const seen = await fallback.waitFor('ui-ready')
+    assert.ok(seen, 'the fallback road announces itself')
+    assert.match(fallback.stderr(), /sidecar_sdk unavailable/, 'the fallback is stated, not silent')
+    const page = await httpGet(seen.port, '/')
+    assert.equal(page.status, 200)
+    fallback.child.stdin.end()
+    const code = await fallback.exitedPromise
+    assert.equal(code, 0)
+  } finally {
+    if (!fallback.exited()) fallback.child.kill()
+    await rm(fallbackRoot, { recursive: true, force: true })
+  }
+}, { timeout: 20000 })
+
+test('global config/preset endpoints accept empty root and workspaces discovers all AG projects', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-ag-projects-'))
+  const homeDir = join(root, 'home')
+  const dataDir = join(root, 'data')
+  const projectsDir = join(homeDir, '.gemini', 'config', 'projects')
+  await mkdir(projectsDir, { recursive: true })
+
+  const regProjectPath = join(root, 'ws-alpha')
+  const gitProjectPath = join(root, 'ws-beta')
+  const plainProjectPath = join(root, 'ws-gamma')
+  await Promise.all([
+    mkdir(regProjectPath, { recursive: true }),
+    mkdir(gitProjectPath, { recursive: true }),
+    mkdir(plainProjectPath, { recursive: true }),
+  ])
+
+  const registry = new SidecarRegistry(dataDir)
+  await registry.load()
+  registry.registerProject(regProjectPath)
+  registry.putSession({
+    id: 'ag-sess-1',
+    host: 'antigravity',
+    project: regProjectPath,
+    state: 'running',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  })
+
+  // Sidecar pseudo-project should be skipped; gitFolder + folderUri projects should be discovered and merged.
+  await writeFile(join(projectsDir, 'sidecar.json'), JSON.stringify({
+    id: 'sidecar-1',
+    name: 'antigravity-superworker/superworker',
+    projectResources: {},
+    sidecar: { sidecarId: 'antigravity-superworker/superworker' },
+  }), 'utf8')
+  await writeFile(join(projectsDir, 'alpha.json'), JSON.stringify({
+    id: 'alpha',
+    name: 'Alpha Workspace',
+    projectResources: {
+      resources: [{ gitFolder: { folderUri: pathToFileURL(regProjectPath).href, defaultBranch: 'main' } }],
+    },
+  }), 'utf8')
+  await writeFile(join(projectsDir, 'beta.json'), JSON.stringify({
+    id: 'beta',
+    name: 'Beta Repo',
+    projectResources: {
+      resources: [{ gitFolder: { folderUri: pathToFileURL(gitProjectPath).href, defaultBranch: 'main' } }],
+    },
+  }), 'utf8')
+  await writeFile(join(projectsDir, 'gamma.json'), JSON.stringify({
+    id: 'gamma',
+    name: 'Gamma Folder',
+    projectResources: {
+      resources: [{ folderUri: pathToFileURL(plainProjectPath).href }],
+    },
+  }), 'utf8')
+  await writeFile(join(projectsDir, 'broken.json'), '{not json', 'utf8')
+
+  const gateway = createUiGateway({
+    vendorRoot: VENDOR_ROOT,
+    dataDir,
+    registry,
+    executor: fakeExecutor(),
+    homeDir,
+  })
+  const call = (method, path, bodyText = '', search = new URLSearchParams()) =>
+    gateway.handle(method, path, search, bodyText, undefined).then((answer) => ({ status: answer.status, body: JSON.parse(answer.body) }))
+
+  try {
+    const ws = await call('GET', '/api/ui/workspaces')
+    assert.equal(ws.status, 200)
+    assert.equal(ws.body.ok, true)
+    assert.equal(ws.body.items.length, 3, 'sidecar pseudo-project is skipped and duplicate is merged')
+    const alpha = ws.body.items.find((item) => item.title === 'Alpha Workspace')
+    assert.ok(alpha, 'registered project adopts AG display name')
+    assert.deepEqual(alpha.sessionIds, ['ag-sess-1'], 'existing sessionIds are preserved on merge')
+    assert.ok(ws.body.items.some((item) => item.title === 'Beta Repo' && item.path === gitProjectPath))
+    assert.ok(ws.body.items.some((item) => item.title === 'Gamma Folder' && item.path === plainProjectPath))
+
+    const globalRead = await call('GET', '/api/ui/config', '', new URLSearchParams({ root: '', layer: 'global' }))
+    assert.equal(globalRead.status, 200)
+    assert.equal(globalRead.body.ok, true)
+    assert.equal(globalRead.body.config.ok, true)
+
+    const applyCode = await call('POST', '/api/ui/preset', JSON.stringify({ root: '', layer: 'global', action: 'apply', preset: 'code' }))
+    assert.equal(applyCode.status, 200)
+    assert.equal(applyCode.body.ok, true)
+
+    const setGlobal = await call('POST', '/api/ui/config', JSON.stringify({ root: '', layer: 'global', action: 'set', key: 'max_agents', value: '5' }))
+    assert.equal(setGlobal.status, 200)
+    assert.equal(setGlobal.body.ok, true)
+
+    const reread = await call('GET', '/api/ui/config', '', new URLSearchParams({ root: '', layer: 'global' }))
+    assert.equal(reread.body.config.presetMode, 'code')
+    assert.equal(reread.body.config.entries.max_agents.value, '5')
+
+    // Project-layer writes still reject empty root.
+    const badProjectPreset = await call('POST', '/api/ui/preset', JSON.stringify({ root: '', layer: 'project', action: 'backfill', preset: 'code' }))
+    assert.equal(badProjectPreset.status, 400)
+    const badProjectConfig = await call('POST', '/api/ui/config', JSON.stringify({ root: '', layer: 'project', action: 'set', key: 'max_agents', value: '5' }))
+    assert.equal(badProjectConfig.status, 400)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -1,0 +1,786 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { createDshAdapter } from './dsh-adapter.mjs'
+import { nowSeconds, projectKeyOf } from './registry.mjs'
+
+/**
+ * The sidecar's own Conductor: the autonomous road a machine without DSH runs one work line on.
+ *
+ * It is not a second state machine. Every fact it acts on is read off the inlined engine and the
+ * project's `.superworker/` record tree — `conductor.next` says what the next step is, `standing`
+ * says whether the cell in hand already handed its verdict in, `cycles.pause` is the line's own
+ * parked bit — and the process keeps only what no record can hold: which sessions *this process*
+ * opened, which cell each one works, how many rounds each one finished, and how many retries one
+ * cell has already spent. Losing that memory loses no pipeline state: the records still say where
+ * the line stands, and the next `advance` reads them again.
+ *
+ * The loop has two ends and one judge.
+ *
+ * - **The start.** `advance` is the engine's own one-shot word (claim the free slots, land the
+ *   material, open one session per cell); the executor handed to the engine is built here, so a
+ *   session the engine opens is registered in this table the moment it exists — at the mint, not at
+ *   the caller's return, the way the DSH relay registers one.
+ * - **The stop.** `stopNotice` is what the sidecar's `POST /conduct/stop` answers, and it judges a
+ *   knock exactly the way DSH's stop bridge judges one: `fullyIdle !== true` is the middle of a
+ *   round and is ignored with its watch kept; an unregistered session is ignored; a registered,
+ *   fully idle knock reaches the judge. The judge settles first — and only when the worker really
+ *   filed a verdict (`standing` says the claim is still in hand and a non-pending ticket is on
+ *   disk), through `handle.conductor.close`, the engine's own settle — then reads the plan
+ *   (`conductor.next`) and carries the line with `advance` when the plan asks for a step. Settling
+ *   before the read is what makes the read true: the plan is read off the record tree, so a cell
+ *   closed first is the one the next read sees as walked; reading the plan first would hand it a
+ *   cell still in hand and park the line at a leg this very knock had already closed.
+ * - **The three ways a round can end badly.** `TERMINAL_CUSTOM_HOOK` is the budget gate: terminal,
+ *   never retried, never settled — the line is paused (`cycles.pause`) and one readable line says
+ *   why. `ERROR` is the one transient word: a bounded chain of re-dispatches, each preceded by a
+ *   backoff wait, with the dead cell's claim brought down first through the engine's own retry verb
+ *   (`cycles.retry --drop`) exactly the order `relay.ts:recoverCell` walks. Every other word —
+ *   `MAX_INVOCATIONS`, `NO_TOOL_CALL`, an unknown newer word — is judged plainly and never retried.
+ *   A round that ends without closing its node is a `wait`, never a forced settle.
+ *
+ * Rework reuses the session. A cell this process already ran a full round on keeps its conversation:
+ * the re-dispatch hands the new instruction to that same session (`wake` / `send-message`) instead of
+ * paying for a new one. The one hard rule is the probe's own (roadmap B3): a session that has never
+ * run a round is empty and nothing may be sent to it — the re-dispatch opens a fresh session instead.
+ *
+ * Machine-local discovery: when this process owns at least one session it publishes
+ * `<dataDir>/conduct-stop.json` — the callback endpoint and the ownership table — atomically, and
+ * removes it when the last one leaves. That file is this side's own: it never touches the workspace's
+ * `.superworker/meta/stop-callback.json`, which is DSH's to write. `hooks/stop-bridge.mjs` reads both
+ * and routes by ownership, so the two harnesses never take one another's knocks.
+ *
+ * Host selection: one knob, the engine's own word pair. `antigravity` (the factory) opens the session
+ * through the sidecar's executor (`executor-agentapi.mjs`); `dsh` opens it through the DSH inbound
+ * door (`dsh-adapter.mjs`), the same road the reverse face already speaks. `SW_CONDUCT_HOST` wins over
+ * `<dataDir>/conductor.json` (`{ "host": "dsh" }`), and one call's own `host` wins over both.
+ */
+
+/** The two host words this knob takes; the engine's own vocabulary, not a second spelling. */
+export const CONDUCT_HOSTS = ['antigravity', 'dsh']
+
+/** The factory: a machine without DSH runs its lines on Antigravity. */
+export const CONDUCT_DEFAULT_HOST = 'antigravity'
+
+/** The one path the callback door answers. */
+export const CONDUCT_PATH = '/conduct/stop'
+
+/** The callback record this process publishes into its own data directory (never a workspace). */
+export const CONDUCT_DISCOVERY_FILE = 'conduct-stop.json'
+
+/** The record's kind word: `hooks/stop-bridge.mjs` refuses anything else. */
+export const CONDUCT_DISCOVERY_KIND = 'superworker-conduct-callback'
+
+/** The settings file one data directory may carry (`{ "host": "dsh" }`). */
+export const CONDUCT_SETTINGS_FILE = 'conductor.json'
+
+/** The budget gate's own word: terminal, never retried, never settled. */
+export const TERMINAL_CUSTOM_HOOK = 'TERMINAL_CUSTOM_HOOK'
+
+/** The one upstream reason treated as transient — the cross-harness probes' reading (roadmap B5). */
+export const RETRYABLE_TERMINATION_REASON = 'ERROR'
+
+/** The factory bound on one cell's same-model re-dispatches (DSH's `antigravityErrorRetryLimit`). */
+export const DEFAULT_RETRY_LIMIT = 2
+
+/** The factory wait ahead of each re-dispatch, kept well inside the hook's five-second knock window. */
+export const DEFAULT_BACKOFF_MS = 1_000
+
+/** Whether one word names a conductor host. */
+export function isConductHost(value) {
+  return typeof value === 'string' && CONDUCT_HOSTS.includes(value)
+}
+
+/**
+ * The host one call runs on: the call's own word, then `SW_CONDUCT_HOST`, then the data directory's
+ * settings record, then the factory. A word this build does not spell is no word at all — the next
+ * layer answers, never a guess.
+ */
+export function resolveConductHost({ env = process.env, record = null, override = null } = {}) {
+  if (isConductHost(override)) return override
+  if (isConductHost(env.SW_CONDUCT_HOST)) return env.SW_CONDUCT_HOST
+  if (record !== null && typeof record === 'object' && isConductHost(record.host)) return record.host
+  return CONDUCT_DEFAULT_HOST
+}
+
+/** Where the callback record lives: machine-local, inside the sidecar's data directory. */
+export function conductDiscoveryPath(dataDir) {
+  return join(dataDir, CONDUCT_DISCOVERY_FILE)
+}
+
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** One non-negative integer off an environment word, else the factory's answer. */
+function countOr(value, fallback) {
+  const parsed = typeof value === 'string' && value.trim().length > 0 ? Number(value) : value
+  return typeof parsed === 'number' && Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback
+}
+
+/** The factory wait: one real timer, unref'd, so a backoff in flight never holds the process up. */
+function realDelay(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref()
+  })
+}
+
+/** One cell's identity across the process's own tables: the root, the line and the node. */
+function cellKeyOf(rootKey, cycle, node) {
+  return `${rootKey}\0${typeof cycle === 'string' ? cycle : ''}\0${typeof node === 'string' ? node : ''}`
+}
+
+/**
+ * The bound on the two bookkeeping tables (`rounds`, `retriesSpent`), on the same reasoning the DSH
+ * half's per-root tables carry: a long-lived host keeps meeting new sessions, and losing the oldest
+ * seat only makes the next question more conservative (a dropped round count makes a session look
+ * empty, so a rework opens a new session instead of waking it; a dropped retry count gives one cell
+ * a fresh chain). The ownership table is deliberately *not* bounded — dropping a live seat would
+ * make its knock unrecognisable and stall the line, so its bound is the number of sessions this
+ * process actually opened, which shrinks as every notice is consumed.
+ */
+const BOOKKEEPING_CAP = 128
+
+function remember(map, key, value) {
+  map.set(key, value)
+  while (map.size > BOOKKEEPING_CAP) {
+    const oldest = map.keys().next()
+    if (oldest.done === true) break
+    map.delete(oldest.value)
+  }
+}
+
+/** The refusal shape every verb answers with when it cannot act. */
+function refused(code, detail) {
+  return { ok: false, code, ...(detail === undefined ? {} : { detail }) }
+}
+
+/**
+ * Build one sidecar Conductor.
+ *
+ * `vendorRoot` is the inlined engine package, `dataDir` where this process keeps its own discovery
+ * record, `executor` the Antigravity executor (`create / wake / status / stop`) and `token` the
+ * control plane's own bearer token — the callback door is the control plane's, so the record
+ * publishes the credential the door already demands. `dsh` is the AG → DSH adapter; absent, the
+ * machine's own door client is built (discovery is that adapter's on-demand scan).
+ *
+ * `delay` is the backoff seam: a test hands one in and counts the waits instead of sleeping them,
+ * the way DSH's relay suite swaps its recovery seat.
+ */
+export async function createConductor(options = {}) {
+  const vendorRoot = options.vendorRoot
+  if (typeof vendorRoot !== 'string' || vendorRoot.length === 0) throw new Error('createConductor needs vendorRoot')
+  const dataDir = options.dataDir
+  if (typeof dataDir !== 'string' || dataDir.length === 0) throw new Error('createConductor needs dataDir')
+  const env = options.env ?? process.env
+  const registry = options.registry
+  const executor = options.executor
+  const dsh = options.dsh ?? createDshAdapter(undefined, { env })
+  const token = options.token
+  const homeDir = options.homeDir ?? (typeof env.SW_CONDUCTOR_HOME_DIR === 'string' && env.SW_CONDUCTOR_HOME_DIR.length > 0
+    ? env.SW_CONDUCTOR_HOME_DIR
+    : undefined)
+  const pluginsDir = options.pluginsDir ?? join(vendorRoot, 'plugins')
+  const disabledPluginsOf = options.disabledPluginsOf
+  const delay = options.delay ?? realDelay
+  const retryLimit = countOr(options.retryLimit ?? env.SW_CONDUCT_RETRY_LIMIT, DEFAULT_RETRY_LIMIT)
+  const backoffMs = countOr(options.backoffMs ?? env.SW_CONDUCT_BACKOFF_MS, DEFAULT_BACKOFF_MS)
+  const log = options.log ?? ((line) => process.stderr.write(`${JSON.stringify(line)}\n`))
+
+  /** The sessions this process opened: id → the cell each one works. Process memory, never a record. */
+  const ownership = new Map()
+  /** Which session works one cell: `${root}\0${cycle}\0${node}` → `{ sessionId, host }`. */
+  const cellSessions = new Map()
+  /** How many fully idle rounds one session finished; below one the session is empty (roadmap B3). */
+  const rounds = new Map()
+  /** What one cell's recovery chain has spent; bounded by construction, per cell and per process. */
+  const retriesSpent = new Map()
+  /** What the control plane published once it was listening: `{ host, port, token }`. */
+  let door = null
+  /** One engine-touching step at a time, process-wide — a refusal in front never poisons the line. */
+  let chain = Promise.resolve()
+  /** The discovery record's writer, serialized so two dispatches never interleave its bytes. */
+  let discoveryQueue = Promise.resolve()
+  let disposed = false
+  let settingsRecord = null
+  let settingsRead = false
+  let engineModule = null
+
+  const engineOf = async () => {
+    if (engineModule === null) engineModule = await import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
+    return engineModule
+  }
+
+  async function settingsOf() {
+    if (settingsRead) return settingsRecord
+    settingsRead = true
+    try {
+      const { readFile } = await import('node:fs/promises')
+      settingsRecord = JSON.parse(await readFile(join(dataDir, CONDUCT_SETTINGS_FILE), 'utf8'))
+    } catch {
+      settingsRecord = null
+    }
+    return settingsRecord
+  }
+
+  const hostOf = async (override) => resolveConductHost({ env, record: await settingsOf(), override })
+
+  function chained(step) {
+    const mine = chain.then(step, step)
+    chain = mine.then(() => undefined, () => undefined)
+    return mine
+  }
+
+  /** One note in the sidecar's log: readable, one line, the fields a person needs to see what happened. */
+  function note(event) {
+    log({ event: 'conduct', at: nowSeconds(), pid: process.pid, ...event })
+  }
+
+  async function disabledOf() {
+    if (typeof disabledPluginsOf !== 'function') return []
+    try {
+      const list = await disabledPluginsOf()
+      return Array.isArray(list) ? list.filter((word) => typeof word === 'string' && word.length > 0) : []
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * One engine handle for one root, on one host: the executor injection is this module's whole
+   * interest in it, and it registers every session at the mint — with the cell it works, so a knock
+   * that arrives before any caller returns still has a table to land in.
+   */
+  async function handleOf(root, rootKey, host) {
+    const engine = await engineOf()
+    const disabled = await disabledOf()
+    return engine.open(root, {
+      executor: {
+        dispatch: async (request) => {
+          if (request.dryRun === true) return {}
+          const cell = cellKeyOf(rootKey, request.cycle, request.node)
+          const woken = await reuseSession(root, cell, request, host)
+          if (woken !== null) return woken
+          const opened = await openSession(root, request.prompt, request.model, host)
+          if (!opened.ok) throw new Error(opened.detail ?? opened.error ?? 'executor_failed')
+          cellSessions.set(cell, { sessionId: opened.sessionId, host })
+          await adopt(opened.sessionId, { root, cycle: request.cycle, node: request.node, host, prompt: request.prompt, model: request.model })
+          return { sessionId: opened.sessionId, host }
+        },
+      },
+      pluginsDir,
+      ...(homeDir === undefined ? {} : { homeDir }),
+      ...(disabled.length > 0 ? { disabledPlugins: disabled } : {}),
+    })
+  }
+
+  /**
+   * The rework road's one reuse rule: a cell that already ran a full round keeps its session and
+   * receives the new instruction there. A cell whose session never ran a round is empty — the probe's
+   * hard boundary — so it answers `null` and the caller opens a fresh session instead.
+   */
+  async function reuseSession(root, cell, request, host) {
+    const known = cellSessions.get(cell)
+    if (known === undefined) return null
+    if (known.host !== host) return null
+    if ((rounds.get(known.sessionId) ?? 0) < 1) return null
+    const woken = await wakeSession(known.sessionId, request.prompt, host)
+    if (!woken.ok) {
+      note({ action: 'wake-refused', session: known.sessionId, cycle: request.cycle, node: request.node, error: woken.error ?? null })
+      return null
+    }
+    await adopt(known.sessionId, { root, cycle: request.cycle, node: request.node, host, model: request.model, reused: true })
+    note({ action: 'reused', session: known.sessionId, cycle: request.cycle, node: request.node, host })
+    return { sessionId: known.sessionId, host }
+  }
+
+  /** Open one session on the chosen host; both roads answer the same `{ ok, sessionId | error }`. */
+  async function openSession(root, prompt, model, host) {
+    if (host === 'dsh') {
+      const answer = await dsh.open({ cwd: root, prompt, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
+      return answer.ok ? { ok: true, sessionId: answer.sessionId } : { ok: false, error: answer.code, detail: answer.detail }
+    }
+    if (executor === undefined) return { ok: false, error: 'executor_unavailable' }
+    const answer = await executor.create({ project: root, prompt, model })
+    return answer.ok && typeof answer.sessionId === 'string' && answer.sessionId.length > 0
+      ? { ok: true, sessionId: answer.sessionId }
+      : { ok: false, error: answer.error ?? 'executor_failed' }
+  }
+
+  /** Hand one already-running session its next instruction (the rework verb on both hosts). */
+  async function wakeSession(sessionId, prompt, host) {
+    if (host === 'dsh') {
+      const answer = await dsh.wake({ sessionId, message: prompt })
+      return answer.ok ? { ok: true } : { ok: false, error: answer.code, detail: answer.detail }
+    }
+    if (executor === undefined) return { ok: false, error: 'executor_unavailable' }
+    const answer = await executor.wake({ sessionId, prompt })
+    return answer.ok ? { ok: true } : { ok: false, error: answer.error ?? 'wake_failed' }
+  }
+
+  /** Register one session: this process's table, the sidecar registry, and the machine-local record. */
+  async function adopt(sessionId, { root, cycle, node, host, prompt, model, reused }) {
+    ownership.set(sessionId, {
+      root,
+      ...(typeof cycle === 'string' && cycle.length > 0 ? { cycle } : {}),
+      ...(typeof node === 'string' && node.length > 0 ? { node } : {}),
+      ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+      host,
+    })
+    if (!reused && registry !== undefined) {
+      const entry = registry.registerProject(root)
+      await registry.saveProjects()
+      if (host === 'antigravity') {
+        const session = {
+          id: sessionId,
+          project: root,
+          state: 'running',
+          createdAt: entry.registeredAt,
+          updatedAt: entry.registeredAt,
+          ...(typeof prompt === 'string' && prompt.length > 0 ? { lastPrompt: prompt } : {}),
+        }
+        registry.putSession(session)
+        await registry.saveSessions()
+      }
+    }
+    await publishDiscovery()
+  }
+
+  /**
+   * Publish (or withdraw) the machine-local callback record. Written only while this process owns at
+   * least one session — a record naming none would be noise the hook has to filter — and removed once
+   * the last one leaves, so a machine that stopped driving publishes nothing.
+   */
+  async function publishDiscovery() {
+    if (disposed || door === null) return
+    const file = conductDiscoveryPath(dataDir)
+    const sessions = [...ownership.keys()].sort()
+    const previous = discoveryQueue
+    const task = previous.catch(() => {}).then(async () => {
+      if (disposed) return
+      if (sessions.length === 0) {
+        try {
+          await unlink(file)
+        } catch {
+          /* already withdrawn */
+        }
+        return
+      }
+      const record = {
+        kind: CONDUCT_DISCOVERY_KIND,
+        protocolVersion: '1',
+        pid: process.pid,
+        host: door.host,
+        port: door.port,
+        path: CONDUCT_PATH,
+        auth: 'bearer',
+        token: door.token,
+        sessions,
+        startedAt: nowSeconds(),
+      }
+      await mkdir(dirname(file), { recursive: true })
+      const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+      await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+      await rename(tmp, file)
+    })
+    discoveryQueue = task
+    try {
+      await task
+    } catch (error) {
+      note({ action: 'discovery-not-written', error: messageOf(error) })
+    }
+  }
+
+  /** The engine's own reading of one cell: in hand, walked, or nothing — plus the ticket on disk. */
+  async function standingOf(handle, cycle, node) {
+    try {
+      return await handle.ledger.cycles.standing(cycle, node)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Settle the reported node when, and only when, the worker really handed a verdict in: the claim is
+   * still in hand and a non-pending ticket is on disk. `conductor.close` is the engine's own settle
+   * plus its applier steps with no session opened — the same call DSH's panel makes. Anything else
+   * (no ticket, a `pending` one, a node already walked) settles nothing.
+   */
+  async function settleVerdict(handle, cycle, node) {
+    if (typeof node !== 'string' || node.length === 0) return null
+    const standing = await standingOf(handle, cycle, node)
+    if (standing === null || standing.standing !== 'holding' || standing.signal === null) return null
+    if (standing.signal.status === 'pending') return null
+    try {
+      await handle.conductor.close({ cycle, node })
+      return standing.signal.status
+    } catch (error) {
+      note({ action: 'settle-refused', cycle, node, error: messageOf(error) })
+      return null
+    }
+  }
+
+  /** The plan read, and the step carried when it asks for one — the relay's own judge, spelled once. */
+  async function carryLine(handle, cycle, model) {
+    const plan = await handle.conductor.next({ cycle })
+    if (plan.action !== 'dispatch' && plan.action !== 'open_node') {
+      return { carried: false, plan: plan.action }
+    }
+    const receipt = await handle.conductor.advance({ cycle, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
+    const sessions = receipt.dispatches
+      .map((cell) => cell.receipt.session?.sessionId)
+      .filter((id) => typeof id === 'string' && id.length > 0)
+    return { carried: true, plan: receipt.plan.action, cycle: receipt.cycle, pinned: [...receipt.pinned], sessions }
+  }
+
+  /**
+   * One cell's bounded recovery: bring the dead session's claim down through the engine's own retry
+   * verb, wait the backoff, then hand the same cell out again — the order `relay.ts:recoverCell`
+   * walks, and the reason it is that order: a claim still on disk would answer `already_open`.
+   */
+  async function recoverCell({ root, rootKey, cycle, node, model, host, summary }) {
+    if (typeof node !== 'string' || node.length === 0) return { ok: true, action: 'wait', reason: 'no-cell' }
+    const key = cellKeyOf(rootKey, cycle, node)
+    const spent = retriesSpent.get(key) ?? 0
+    if (spent >= retryLimit) {
+      note({
+        action: 'recovery-spent',
+        cycle,
+        node,
+        attempts: spent,
+        terminationReason: RETRYABLE_TERMINATION_REASON,
+        error: summary,
+        note: 'the cell gives up on this host after a bounded chain; nothing more is opened',
+      })
+      return { ok: true, action: 'refused', reason: 'recovery-spent', plan: 'dispatch' }
+    }
+    remember(retriesSpent, key, spent + 1)
+    if (backoffMs > 0) await delay(backoffMs)
+    /* One leaf step on the process chain: the claim comes down and the cell goes out again as one
+     * act, so no other caller's `advance` can slip between the two and re-claim what this one handed
+     * out. The wait above sits *outside* the chain on purpose — a backoff holds nothing else up. */
+    return chained(async () => {
+      const handle = await handleOf(root, rootKey, host)
+      try {
+        await handle.ledger.cycles.retry(cycle, node, { drop: true })
+        const receipt = await handle.conductor.dispatch({ cycle, node, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
+        note({
+          action: 'recovered',
+          cycle,
+          node,
+          attempt: spent + 1,
+          limit: retryLimit,
+          taken: receipt.action,
+          session: receipt.session?.sessionId ?? null,
+          terminationReason: RETRYABLE_TERMINATION_REASON,
+        })
+        return { ok: true, action: 'settled', reason: 'retry', attempt: spent + 1, session: receipt.session?.sessionId ?? null }
+      } catch (error) {
+        note({ action: 'recovery-refused', cycle, node, attempt: spent + 1, error: messageOf(error) })
+        return { ok: true, action: 'refused', reason: 'retry-refused', detail: messageOf(error) }
+      }
+    })
+  }
+
+  /** Read one line's id: the caller's own word, else the engine's "line in service" reading. */
+  async function lineOf(handle, cycle) {
+    if (typeof cycle === 'string' && cycle.length > 0) return cycle
+    try {
+      const current = await handle.ledger.cycles.current()
+      return current === null ? null : String(current.id)
+    } catch {
+      return null
+    }
+  }
+
+  return {
+    /** The host a call runs on, read the one way every call reads it. */
+    host: () => hostOf(null),
+
+    /** Where this machine keeps the callback record (the hook's own reader points at the same file). */
+    discoveryFile: () => conductDiscoveryPath(dataDir),
+
+    /** The control plane's listen address and token: called once the port is known. */
+    async publish({ port, host, token: doorToken }) {
+      if (!Number.isInteger(port) || port < 1) return
+      door = { port, host: typeof host === 'string' && host.length > 0 ? host : '127.0.0.1', token: doorToken ?? token ?? '' }
+      await publishDiscovery()
+    },
+
+    /** The sessions this process owns, sorted — the ownership table the record publishes. */
+    sessions: () => [...ownership.keys()].sort(),
+
+    /** One session's cell, as the callback door reads it. */
+    ownershipOf: (sessionId) => ownership.get(sessionId),
+
+    /** Read the next step of one line: the engine's plan, nothing written. */
+    async plan({ root, cycle, host } = {}) {
+      if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
+      const chosen = await hostOf(host)
+      const rootKey = projectKeyOf(root)
+      return chained(async () => {
+        try {
+          const handle = await handleOf(root, rootKey, chosen)
+          const line = await lineOf(handle, cycle)
+          if (line === null) return { ok: true, word: 'plan', host: chosen, plan: { action: 'no_cycle' } }
+          return { ok: true, word: 'plan', host: chosen, cycle: line, plan: await handle.conductor.next({ cycle: line }) }
+        } catch (error) {
+          return refused('plan-refused', messageOf(error))
+        }
+      })
+    },
+
+    /**
+     * Carry one line one step — the start and the continue are this one word, because they are the
+     * same act: claim the free slots, land the material, open one session per cell.
+     */
+    async advance({ root, cycle, model, host } = {}) {
+      if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
+      const chosen = await hostOf(host)
+      const rootKey = projectKeyOf(root)
+      return chained(async () => {
+        try {
+          const handle = await handleOf(root, rootKey, chosen)
+          const line = await lineOf(handle, cycle)
+          if (line === null) return { ok: false, code: 'no_cycle', detail: 'no line is in service on this workspace' }
+          const receipt = await handle.conductor.advance({
+            cycle: line,
+            ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+          })
+          const sessions = receipt.dispatches
+            .map((cell) => cell.receipt.session?.sessionId)
+            .filter((id) => typeof id === 'string' && id.length > 0)
+          return {
+            ok: true,
+            word: 'advance',
+            host: chosen,
+            cycle: receipt.cycle,
+            pinned: [...receipt.pinned],
+            sessions,
+            plan: receipt.plan.action,
+          }
+        } catch (error) {
+          return refused('advance-refused', messageOf(error))
+        }
+      })
+    },
+
+    /**
+     * Hand one cell out — the panel's own door for a single node, and the rework road: `rework: true`
+     * puts the claim down first through the engine's retry verb (`cycles.retry --drop`), which is what
+     * a cell whose session died needs before it can be handed out again.
+     */
+    async dispatchCell({ root, cycle, node, model, host, rework } = {}) {
+      if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
+      if (typeof node !== 'string' || node.length === 0) return refused('invalid_node')
+      const chosen = await hostOf(host)
+      const rootKey = projectKeyOf(root)
+      return chained(async () => {
+        try {
+          const handle = await handleOf(root, rootKey, chosen)
+          const line = await lineOf(handle, cycle)
+          if (line === null) return { ok: false, code: 'no_cycle', detail: 'no line is in service on this workspace' }
+          if (rework === true) await handle.ledger.cycles.retry(line, node, { drop: true })
+          const receipt = await handle.conductor.dispatch({
+            cycle: line,
+            node,
+            ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+          })
+          return {
+            ok: true,
+            word: 'dispatch',
+            host: chosen,
+            cycle: line,
+            node: receipt.node_id,
+            action: receipt.action,
+            session: receipt.session?.sessionId ?? null,
+          }
+        } catch (error) {
+          return refused('dispatch-refused', messageOf(error))
+        }
+      })
+    },
+
+    /** Park one line: the engine's explicit pause bit — it claims and opens nothing new, its holds settle. */
+    async pause({ root, cycle } = {}) {
+      if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
+      const chosen = await hostOf(null)
+      const rootKey = projectKeyOf(root)
+      return chained(async () => {
+        try {
+          const handle = await handleOf(root, rootKey, chosen)
+          const line = await lineOf(handle, cycle)
+          if (line === null) return { ok: false, code: 'no_cycle', detail: 'no line is in service on this workspace' }
+          await handle.ledger.cycles.pause(line)
+          note({ action: 'paused', cycle: line, root })
+          return { ok: true, word: 'pause', cycle: line, host: chosen }
+        } catch (error) {
+          return refused('pause-refused', messageOf(error))
+        }
+      })
+    },
+
+    /** Take one line off pause. */
+    async resume({ root, cycle } = {}) {
+      if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
+      const chosen = await hostOf(null)
+      const rootKey = projectKeyOf(root)
+      return chained(async () => {
+        try {
+          const handle = await handleOf(root, rootKey, chosen)
+          const line = await lineOf(handle, cycle)
+          if (line === null) return { ok: false, code: 'no_cycle', detail: 'no line is in service on this workspace' }
+          await handle.ledger.cycles.resume(line)
+          return { ok: true, word: 'resume', cycle: line, host: chosen }
+        } catch (error) {
+          return refused('resume-refused', messageOf(error))
+        }
+      })
+    },
+
+    /**
+     * Judge one `Stop` knock. The two gates come first and neither is loosened: a session this process
+     * never opened is `ignored` (the strict filter), and a stop with background work still out
+     * (`fullyIdle !== true`) is `ignored` too, with the watch kept — the round's true end is the fully
+     * idle stop that follows it.
+     */
+    async stopNotice(notice = {}) {
+      const sessionId = typeof notice.sessionId === 'string' ? notice.sessionId : ''
+      if (sessionId.length === 0) return { ok: false, action: 'ignored', reason: 'bad-request' }
+      const entry = ownership.get(sessionId)
+      if (entry === undefined) {
+        note({ action: 'stop-ignored', session: sessionId, reason: 'session-not-registered' })
+        return { ok: true, action: 'ignored', reason: 'session-not-registered' }
+      }
+      if (notice.fullyIdle !== true) {
+        note({ action: 'stop-ignored', session: sessionId, cycle: entry.cycle ?? null, reason: 'not-fully-idle' })
+        return { ok: true, action: 'ignored', reason: 'not-fully-idle' }
+      }
+      /* A registered, fully idle knock is a finished round: the rework reuse rule counts it here, and
+       * nowhere else — a session that never reached this line is empty and stays unusable. */
+      remember(rounds, sessionId, (rounds.get(sessionId) ?? 0) + 1)
+      const reason = typeof notice.terminationReason === 'string' ? notice.terminationReason : ''
+      const summary = typeof notice.error === 'string' ? notice.error.slice(0, 400) : ''
+      if (reason.length > 0) {
+        note({
+          action: 'stop',
+          session: sessionId,
+          cycle: entry.cycle ?? null,
+          node: entry.node ?? null,
+          terminationReason: reason,
+          retriable: reason === RETRYABLE_TERMINATION_REASON ? 'yes' : 'no',
+          error: summary,
+        })
+      }
+      const rootKey = projectKeyOf(entry.root)
+      /* The notice is consumed unless the judge refused: `adopt` may write a fresh entry for the very
+       * same session id (a rework that reuses it), and that entry is the live watch — so the seat this
+       * knock judged is dropped by identity, never by id, and the callback record is rewritten in the
+       * same breath so the hook never routes to a session this process has let go. */
+      const consume = async () => {
+        if (ownership.get(sessionId) === entry) ownership.delete(sessionId)
+        await publishDiscovery()
+      }
+      try {
+        const handle = await handleOf(entry.root, rootKey, entry.host)
+        const cycle = await lineOf(handle, entry.cycle)
+        if (cycle === null) {
+          await consume()
+          return { ok: true, action: 'ignored', reason: 'no-line' }
+        }
+        /* 1. The budget gate is terminal: the round was cut by a gate, so nothing settles and nothing
+         *    is retried — retrying would drive the cell straight back into that gate. The line itself is
+         *    parked, which is the engine's own bit for "claims and opens nothing new", and one readable
+         *    line says what happened. */
+        if (reason === TERMINAL_CUSTOM_HOOK) {
+          await chained(async () => {
+            try {
+              await handle.ledger.cycles.pause(cycle)
+            } catch (error) {
+              note({ action: 'halt-pause-refused', cycle, error: messageOf(error) })
+            }
+          })
+          await consume()
+          note({
+            action: 'halted',
+            cycle,
+            node: entry.node ?? null,
+            session: sessionId,
+            terminationReason: reason,
+            note: 'the budget gate cut this round: the line is paused, the node is not settled, and no next leg opens',
+          })
+          return { ok: true, action: 'halted', reason: 'budget-gate', cycle, node: entry.node ?? null, plan: 'stop_pipeline' }
+        }
+        /* 2. The verdict the worker filed is the round's result: settle it, then let the plan say where
+         *    the line goes. This is the one place the sidecar settles — and only on a real ticket. The
+         *    settle and the step it earns are one chained act, so no other caller's advance can slip
+         *    between them and claim what this one just closed. */
+        const { settled, carried } = await chained(async () => {
+          const verdict = await settleVerdict(handle, cycle, entry.node)
+          const step = await carryLine(handle, cycle, entry.model ?? null)
+          return { settled: verdict, carried: step }
+        })
+        if (carried.carried) {
+          await consume()
+          if (carried.sessions.length === 0) {
+            note({ action: 'carried', cycle, session: sessionId, note: 'the plan moved and opened no session (a cell already out)' })
+            return { ok: true, action: 'wait', plan: carried.plan, cycle, settled }
+          }
+          return { ok: true, action: 'settled', plan: carried.plan, cycle, settled, sessions: carried.sessions }
+        }
+        if (carried.plan === 'stop_pipeline' || carried.plan === 'ask_user' || carried.plan === 'no_cycle') {
+          await consume()
+          note({ action: 'parked', cycle, session: sessionId, plan: carried.plan })
+          return { ok: true, action: 'settled', reason: carried.plan, plan: carried.plan, cycle, settled }
+        }
+        /* 3. The line still waits on this cell (a held cell without a verdict, a `pending` ticket, a
+         *    checkpoint gate). `ERROR` is the one word that walks the bounded recovery chain here —
+         *    and only here, because a plan that asked for a step already closed the cell. */
+        if (reason === RETRYABLE_TERMINATION_REASON) {
+          const recovered = await recoverCell({
+            root: entry.root,
+            rootKey,
+            cycle,
+            node: entry.node,
+            model: entry.model ?? null,
+            host: entry.host,
+            summary,
+          })
+          /* A refused re-dispatch keeps the watch (a later knock judges again); a spent chain is the
+           * cell's own end on this host, and nothing more arrives for that session. */
+          if (recovered.reason !== 'retry-refused') await consume()
+          return { ...recovered, cycle, plan: carried.plan, settled }
+        }
+        await consume()
+        return { ok: true, action: 'wait', plan: carried.plan, cycle, settled, reason: reason.length > 0 ? reason : 'no-verdict' }
+      } catch (error) {
+        note({ action: 'stop-failed', session: sessionId, cycle: entry.cycle ?? null, error: messageOf(error) })
+        return { ok: true, action: 'refused', reason: 'judge-failed', detail: messageOf(error) }
+      }
+    },
+
+    /** Withdraw the callback record and forget the table: the sidecar's clean stop. */
+    async dispose() {
+      if (disposed) return
+      disposed = true
+      ownership.clear()
+      cellSessions.clear()
+      rounds.clear()
+      retriesSpent.clear()
+      /* A write already queued still lands before the unlink, so the record is never resurrected by
+       * a dispatch that finished while the process was stopping. */
+      try {
+        await discoveryQueue
+      } catch {
+        /* a failed write has already been noted */
+      }
+      try {
+        await unlink(conductDiscoveryPath(dataDir))
+      } catch {
+        /* nothing was published */
+      }
+    },
+  }
+}

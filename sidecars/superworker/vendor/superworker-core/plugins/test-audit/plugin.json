@@ -1,0 +1,44 @@
+{
+  "name": "test-audit",
+  "summary": "a crossed test-suite time line inserts a node into the graph",
+  "enable_knob": "test_audit",
+  "timing": "close",
+  "action": "insert",
+  "requires": ["code"],
+  "knobs": {
+    "test_audit": {
+      "kind": "switch",
+      "default": "on",
+      "summary": "whether a crossed test-suite time line inserts a node at the close"
+    },
+    "test_seconds_limit": {
+      "kind": "number",
+      "default": 60,
+      "summary": "the default single-round verification wall clock (seconds) the next close must read below"
+    },
+    "test_audit_delete": {
+      "kind": "word",
+      "values": ["conservative", "strict"],
+      "default": "conservative",
+      "summary": "how test-audit handles gray-area tests (brittle UI/layout/snapshot or redundant cases): conservative preserves and reports them, strict deletes them"
+    },
+    "test_audit_split": {
+      "kind": "switch",
+      "default": "on",
+      "summary": "whether test-audit may split or demote slow valid tests into a slow lane when deletion and speedup cannot bring the default round-trip under the line"
+    }
+  },
+  "readings": {
+    "test_seconds": {
+      "source": "ticket",
+      "when_knob": "test_seconds_limit",
+      "ask": "the measured wall-clock seconds of the project's default single-round verification command (fast lane if split, otherwise full suite; estimating is not allowed)"
+    }
+  },
+  "metrics": {
+    "test_seconds": {
+      "line": "test_seconds_limit",
+      "method": "sw-test-audit"
+    }
+  }
+}

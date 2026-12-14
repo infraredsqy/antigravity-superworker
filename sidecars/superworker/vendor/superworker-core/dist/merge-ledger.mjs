@@ -903,9 +903,10 @@ function indexBy(items, identity) {
 *
 * A key only one side has is taken whole from that side — there is no field on the other side to compare.
 *
-* `propagateDelete` decides **what an absence means**. With it off (lines, instructions) an absence is "this side
-* never had it": the entry comes back, because neither side's engine has a command that deletes it, so reviving it
-* costs nothing. With it on (the graph: `ledger.dag.remove` is a command a person really uses) base decides:
+* `propagateDelete` decides **what an absence means**. With it off (the anonymous `by-entry` fallback) an
+* absence is "this side never had it": the entry comes back, because the generic driver cannot know whether
+* the record's owner has a delete command, so reviving it costs nothing. With it on (the graph, lines, and
+* instructions: `dag rm`, `cycle rm`, `instruction rm`) base decides:
 *
 *   base has it, one side deleted it, the other left it alone   -> deleted (not in the result)
 *   base has it, one side deleted it, the other edited it       -> a conflict (delete vs edit)
@@ -1431,8 +1432,8 @@ function isTerminal(value) {
 *   machines coloring different work into one line is two claims, not a disagreement.
 * - legacy `status` keys left by older records are dropped on merge rather than conflicting, and so are the
 *   retired `tags` keys.
-* - line entries are never deleted: neither side's engine has a command that deletes one, so an absent entry is
-*   "this side never had it" and it comes back (`propagateDelete` off).
+* - line deletions propagate: one side removing an unstarted line (`cycle rm`) while the other leaves it
+*   alone drops it, and removing vs editing it is a delete-vs-edit conflict (`propagateDelete` on).
 */
 /** The line account: the `cycles` list is walked entry by entry, the remaining fields follow the ordinary rules. */
 function mergeState(base, ours, theirs, report) {
@@ -1440,6 +1441,7 @@ function mergeState(base, ours, theirs, report) {
 		key: "cycles",
 		resolveEntry: mergeCycle,
 		indexOf: indexCycles,
+		propagateDelete: true,
 		asList: true
 	}] });
 }

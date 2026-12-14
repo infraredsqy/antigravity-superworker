@@ -4,23 +4,668 @@
   "files": [
     {
       "path": "dist/index.d.mts",
-      "bytes": 146811,
-      "sha256": "ae119f5967cb7a393f8a4a7d3b504987349b67c3afbed1c2a4447476fd46c515"
+      "bytes": 147363,
+      "sha256": "c02634fad5fe4c0b1430189546ae824b981e3910a31c329bad9bdfc755fcd26a"
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 645185,
-      "sha256": "b825a0f3d5d416eea27c824e42e7bcd9128f9f1f961f726f8d5c47216b9a19b1"
+      "bytes": 648973,
+      "sha256": "1e0bfadab93d7f84e221fbb24c61d16ae237fe038db2c52c437c0259b726615c"
     },
     {
       "path": "dist/merge-ledger.mjs",
-      "bytes": 88222,
-      "sha256": "cf6cee1a78d98b5ba919599690bd00bb8e3aa8d6482c82e1075c9ba3a18b2206"
+      "bytes": 88321,
+      "sha256": "519e3f8714cdb9a839e770adcd9ea196975dc1efa7271b2619d499579f143378"
     },
     {
       "path": "package.json",
       "bytes": 793,
       "sha256": "50ff01db711ffb57de22c15fa78cdfb2b9a3b8e29364d11af7bba2f20702701b"
+    },
+    {
+      "path": "plugins/AGENTS.md",
+      "bytes": 2023,
+      "sha256": "7adcd141f6dff1b2c1ea018b7e02a601b1d251d2be9d8f6e17ff107257af7e3f"
+    },
+    {
+      "path": "plugins/code/AGENTS.md",
+      "bytes": 1094,
+      "sha256": "7b417a7d4f99adbfe46ae735d29454d90af7842720a9d8f5329e03dec12484b2"
+    },
+    {
+      "path": "plugins/code/docs/en/code.md",
+      "bytes": 4458,
+      "sha256": "ac44c5a2e11198be45c16eefff947febd7b4cbd27316adb34d88157826d5377f"
+    },
+    {
+      "path": "plugins/code/docs/en/doc-sync.md",
+      "bytes": 1947,
+      "sha256": "6648f68520de41b1f44b3e15094c569c4cdb69eba9dcdc93c68bcb096ea46188"
+    },
+    {
+      "path": "plugins/code/docs/zh/code.md",
+      "bytes": 4080,
+      "sha256": "77a30aebef14b342aac6f33da8830d4fd0ba0484d9fb76c7851323e18a8edb56"
+    },
+    {
+      "path": "plugins/code/docs/zh/doc-sync.md",
+      "bytes": 1894,
+      "sha256": "ec9e7e06d9096c1cc3ce1ced4bb2e964b5b1e1b1b68f7d921b3e364d6942988b"
+    },
+    {
+      "path": "plugins/code/impl.mjs",
+      "bytes": 817,
+      "sha256": "f09f5b306bf5ad440a728b5a1528366967dbf11044ff19def8d8f7cc93f07919"
+    },
+    {
+      "path": "plugins/code/plugin.json",
+      "bytes": 1274,
+      "sha256": "3c74f0023d6cbbfb76ea936be0ad9e16e75341d9c6e131c77c04f511b50dcfc6"
+    },
+    {
+      "path": "plugins/file-split/AGENTS.md",
+      "bytes": 948,
+      "sha256": "e6bcdf7bb420ddcff3d308c3b7176f6fa99ed18b6a3862acbb6c6195d66fe80f"
+    },
+    {
+      "path": "plugins/file-split/docs/design.md",
+      "bytes": 6813,
+      "sha256": "1795889c7aa50453dbaa6716f9e535d44e6fba1dd9a9175913182f6494a9e9f2"
+    },
+    {
+      "path": "plugins/file-split/impl.mjs",
+      "bytes": 28064,
+      "sha256": "9df2791db0dea9b4d29a8a2253f19b4b8d71df0912957789f471fd45cac83202"
+    },
+    {
+      "path": "plugins/file-split/plugin.json",
+      "bytes": 615,
+      "sha256": "559461602518c783406bc4e2823e6ebf1b8e959355f0edb5c2ef311bbd735247"
+    },
+    {
+      "path": "plugins/file-split/skills/en/sw-split/SKILL.md",
+      "bytes": 6827,
+      "sha256": "e5f100845fb228b3ddb64366e8d1add56817a7ac96f0435ee2fb1b60d287ec46"
+    },
+    {
+      "path": "plugins/file-split/skills/en/sw-split/tools/slice.mjs",
+      "bytes": 4925,
+      "sha256": "c5fed22217c59e8ba56eba939368ae6328f017773ee1ea18b45e4ffdff9678bf"
+    },
+    {
+      "path": "plugins/file-split/skills/zh/sw-split/SKILL.md",
+      "bytes": 6039,
+      "sha256": "77bd3ff7579f63798d0ae77bfa1d712fdcba3ffe4409f365e9b8ae927f9242f7"
+    },
+    {
+      "path": "plugins/file-split/skills/zh/sw-split/tools/slice.mjs",
+      "bytes": 4831,
+      "sha256": "e49c1d2be2073804701f3ea1f9df82e00a0a19b3370afe54aeab86d5428ccab6"
+    },
+    {
+      "path": "plugins/instruction/AGENTS.md",
+      "bytes": 942,
+      "sha256": "3ac9d07b24c9ac9a603d6681a2601b5730f9791d912956e626b5b944f679f079"
+    },
+    {
+      "path": "plugins/instruction/impl.mjs",
+      "bytes": 1059,
+      "sha256": "6099fc2f1232096ced48decf6a70ae1c31e18301e24ccb753cf3768e7b3c555b"
+    },
+    {
+      "path": "plugins/instruction/plugin.json",
+      "bytes": 376,
+      "sha256": "a490868ea7bb854c6b7959fcd749bae197cb4e7d0bb07684afa096bbd90ac73a"
+    },
+    {
+      "path": "plugins/instruction/skills/en/sw-instruct/SKILL.md",
+      "bytes": 1794,
+      "sha256": "8b8f0ebe7ecded2215f3e6aaa1987756b405d0b4fb90d8fb6a9af8affcce396d"
+    },
+    {
+      "path": "plugins/instruction/skills/zh/sw-instruct/SKILL.md",
+      "bytes": 1648,
+      "sha256": "261ed8c2e7d221c268e70c7f99d491bc40786e33093d2a572178cdc99b588f22"
+    },
+    {
+      "path": "plugins/instruction/tools/commands.mjs",
+      "bytes": 27087,
+      "sha256": "7b54d6d7a20fa1d7f4f248aa23d3a5905b3bd00eb8cbb1ac3f7e23721a8e4e42"
+    },
+    {
+      "path": "plugins/instruction/tools/storage.mjs",
+      "bytes": 8315,
+      "sha256": "e19cd9965b41d4fb9aa172a18d18fe24a9930940b510f009ad830e5a754c8157"
+    },
+    {
+      "path": "plugins/issue/AGENTS.md",
+      "bytes": 1249,
+      "sha256": "4cb7026e8c2f785562ffb9ddb1750461f3fee08c91fce0207d7938b733b77848"
+    },
+    {
+      "path": "plugins/issue/impl.mjs",
+      "bytes": 21073,
+      "sha256": "f03b7393a3c203dd083ca38236ea2ebed49d61aa81f40340b55be52b453c4346"
+    },
+    {
+      "path": "plugins/issue/plugin.json",
+      "bytes": 970,
+      "sha256": "5f6ee8f5dcae885515cbfd36aa3cbd089821a7601f63a497d3a3297bb7e70ff2"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-discuss/SKILL.md",
+      "bytes": 4112,
+      "sha256": "57fd9ef6043569a5b2e693739b8c435eba09c9edc4f515bf70f14bc47ea28bcc"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-discuss/anti-patterns.md",
+      "bytes": 1460,
+      "sha256": "4e86939decb2376f1cfc3038577cdb1a99906a1cde684fa8a54611c28280151d"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-discuss/shared/superworker/talking.md",
+      "bytes": 4392,
+      "sha256": "ccb8bdab3b8cd477c157e884fc5e5e9220e46d6e151669f6a2a7b16ecad75098"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-repair/SKILL.md",
+      "bytes": 5836,
+      "sha256": "74713b1ce2c175fad861ef5b4454d0cc69f1a62114a248d0de3921fbf41053f8"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-repair/anti-patterns.md",
+      "bytes": 2334,
+      "sha256": "9defb852d246b438d919644f88bd6d5d2ad57c26666cb892891215b3100d39e6"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-repair/pool.md",
+      "bytes": 3766,
+      "sha256": "646f462ff92d5ceb6b0042f0f95b60754ab1c1c900a3a27fc3839c20e785f4eb"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-anti-patterns/execute.md",
+      "bytes": 4518,
+      "sha256": "2fc4cd4ac7807e1dcb706c6429d22cbb1fbea29ccb7d3e56798cda4633ee85d1"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-anti-patterns/review.md",
+      "bytes": 3381,
+      "sha256": "17a0c5a3d9f2eab573c694d6d0c3d5a9b51e5d9c5178a96231af073a9393f891"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-prompts/README.md",
+      "bytes": 575,
+      "sha256": "d9a4635574e7b16cd710df98a8c8030b56c598202a03dc39edccf19b0d4bcc71"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-prompts/execute.md",
+      "bytes": 5972,
+      "sha256": "daa37511183c8befe546fec253c7430c3e918093de1e2d0b04b66771c035f23a"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-prompts/fix.md",
+      "bytes": 3346,
+      "sha256": "f743fc50833701ecaed577a07785494cfde88f0d227cbc9912f46b7c11db8dc5"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-prompts/review.md",
+      "bytes": 7609,
+      "sha256": "d2daea2e18abd4809bbb10e61fe50243582e4771223cd7bcfa32edbfae1986d9"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-scan/SKILL.md",
+      "bytes": 3956,
+      "sha256": "cd14b4d953af64c3c24eeb80b272df1aff80a66349c2bf3a07055c7d43a46483"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-scan/anti-patterns.md",
+      "bytes": 2550,
+      "sha256": "978c4d12e01aa7a31e39f13274a1c78c0d2be6b233f734626d79da7f2b760292"
+    },
+    {
+      "path": "plugins/issue/skills/en/sw-issue-scan/scan.md",
+      "bytes": 3463,
+      "sha256": "24306851be672fc1b41dbd05bb561403cde53ebfe1325fb66ef6f9533c8c0a12"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-discuss/SKILL.md",
+      "bytes": 3829,
+      "sha256": "388247d4a5a4f29bb67433f3fb8a0e87cbf90efeaf30ae74a1fde5a3dfa7139f"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-discuss/anti-patterns.md",
+      "bytes": 1338,
+      "sha256": "3ca7d9aecbc6a9df25e2f56b18b16d417bd0d280199bc5c3c121253ffd59ab2e"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-discuss/shared/superworker/talking.md",
+      "bytes": 4266,
+      "sha256": "c817f68a3cc72b5b3a4993245fa3060bbf30acabdcb4b987179030c3c1406a62"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-repair/SKILL.md",
+      "bytes": 5405,
+      "sha256": "985d60366c3fe923d2c68a929139bb75d552d6ce846c29b24df9d2fc577db286"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-repair/anti-patterns.md",
+      "bytes": 2125,
+      "sha256": "08be4458f632913967f944f4f89d8be130269931490123012d8c524ca0aa90ad"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-repair/pool.md",
+      "bytes": 3467,
+      "sha256": "879a3c3464ae28d98c9e7415240122d4aa7c57e2aab6e913615e01a1c9cb7949"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-anti-patterns/execute.md",
+      "bytes": 3819,
+      "sha256": "59d052bae2c70baa72476fc798554627540032df133960a41b7427f69230059d"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-anti-patterns/review.md",
+      "bytes": 2878,
+      "sha256": "999e02b690cfbda6f4d0c9d1ff05d5164c076e78d7840e00ad79924ddd05b1f5"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-prompts/README.md",
+      "bytes": 616,
+      "sha256": "d2a10952e2c09f103b4d8bf5e0c0a4100b4ac34a7713d62bed219b5b62e637e8"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-prompts/execute.md",
+      "bytes": 4668,
+      "sha256": "e00c23b36773a1d9bbb817923b662bd6c5492e29d7c2cc42077a8b6d7d3d7485"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-prompts/fix.md",
+      "bytes": 3170,
+      "sha256": "beb10dcd8c442bc649ff6933f724748595e416aebbe2d0cb5a60303263b55367"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-prompts/review.md",
+      "bytes": 6701,
+      "sha256": "2007f52f61d9b8948e41388b3f0c1d25038328e567477735b020c44d3cd68f1c"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-scan/SKILL.md",
+      "bytes": 3562,
+      "sha256": "612a1718313425704a5cf314050a63ce93612819473c5db72e88669089732dd6"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-scan/anti-patterns.md",
+      "bytes": 2244,
+      "sha256": "d579fbacff720079f6cf624482e6d952c1813a1cbc944999f72ada8844dd8676"
+    },
+    {
+      "path": "plugins/issue/skills/zh/sw-issue-scan/scan.md",
+      "bytes": 3223,
+      "sha256": "2b5cf181703a2af08e16b972a833c0060db7c2ea5c1c304fe7b5033e9a102f0f"
+    },
+    {
+      "path": "plugins/issue/tools/commands.mjs",
+      "bytes": 40988,
+      "sha256": "7873601b629ca0b1bde5ef6ba57ce0d7e167a5027d2a74ee2dea2435b47a0a08"
+    },
+    {
+      "path": "plugins/issue/tools/storage.mjs",
+      "bytes": 9359,
+      "sha256": "83e11087fccc00452b4b2195c3d1badbb943d647f81941925a6470c0d9e066c6"
+    },
+    {
+      "path": "plugins/pipeline/AGENTS.md",
+      "bytes": 939,
+      "sha256": "8d6f09a200ab3d28dbc7cc6df72aa3f350168bf210677f8617b73eb2af59d3e6"
+    },
+    {
+      "path": "plugins/pipeline/impl.mjs",
+      "bytes": 825,
+      "sha256": "ffa3573ac4a69c903065774257dffbb3d1783a47591b6f8539562dfcdfee0e86"
+    },
+    {
+      "path": "plugins/pipeline/plugin.json",
+      "bytes": 926,
+      "sha256": "c8d4235f927d2abf697f70011ca4d18ef7aab699d53a43ca993dce6ccbe3e082"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/SKILL.md",
+      "bytes": 15292,
+      "sha256": "d6cc2fe6d1fbd689340da04d79d87737c0e58944090f6679f306f81f0760c9a9"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/anti-patterns.md",
+      "bytes": 3889,
+      "sha256": "f731620ce22add2605414f1a2b591e6d249f69ce5092a8303b77252315dfa2a4"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/docs/close-and-handoff.md",
+      "bytes": 4484,
+      "sha256": "8e5eee9ad70ab1e7760ae2c72f819bfa0868963b4070372737c39233df7d1abf"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/docs/conduct-dsh-dispatch.md",
+      "bytes": 16331,
+      "sha256": "da9b7a821e41b12b21f552d253f1de9f000058fb260ab501c8b9c5ddd163a7ca"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/docs/conduct-node-tags.md",
+      "bytes": 3962,
+      "sha256": "c63280d0b3b2840e22a3d590dd68d22589b04d8f8920b0b366367d38199d76dd"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/docs/conduct-state.md",
+      "bytes": 25404,
+      "sha256": "908b5136ec295ee25b9717bcf59bc1377c5e2110c00f58bfc859b27b333945f2"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/docs/git-and-worktree.md",
+      "bytes": 7978,
+      "sha256": "bc766d194b724033fce523895923d2c143e3400094e56649e9abaf1b96949b0b"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/docs/review-fix.md",
+      "bytes": 4463,
+      "sha256": "c168db9a11d4240881f9550dd3dc3e06fd70c42e4c02ecc3266d4360999f83cc"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/docs/startup.md",
+      "bytes": 3083,
+      "sha256": "7ee920c86521f31e0a6332ae3113294fa466ccdb1c065b0196e6af694c89687b"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/shared/superworker/subagents.md",
+      "bytes": 1442,
+      "sha256": "a84b9342719c7ebb45ee6423d6fe509a01d35d91bb71c08e620dde8d4b0fe985"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/shared/superworker/talking.md",
+      "bytes": 4392,
+      "sha256": "ccb8bdab3b8cd477c157e884fc5e5e9220e46d6e151669f6a2a7b16ecad75098"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/subagent-anti-patterns/execute.md",
+      "bytes": 4837,
+      "sha256": "89c409ea29b1eec227d06a3c8a2d9c02c6252908ad2871898ac4f25449bc82d5"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/subagent-anti-patterns/review.md",
+      "bytes": 4155,
+      "sha256": "1ab44b907122a3f44c95270a0062a6e4e0f4e1814b8ae78f9ba0d4b12bdb617e"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/subagent-prompts/execute.md",
+      "bytes": 5569,
+      "sha256": "74163cfd6e7d448891f4d01f870745b00010179a42be7e4ac522c6da6f1fd4ab"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/subagent-prompts/fix.md",
+      "bytes": 3346,
+      "sha256": "f743fc50833701ecaed577a07785494cfde88f0d227cbc9912f46b7c11db8dc5"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-conduct/subagent-prompts/review.md",
+      "bytes": 7609,
+      "sha256": "d2daea2e18abd4809bbb10e61fe50243582e4771223cd7bcfa32edbfae1986d9"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-route/SKILL.md",
+      "bytes": 18372,
+      "sha256": "d35e80f3b0e4199c2cff3191bf7712030b3d1156c5ce8f40a1ceac8e5a0ca1ec"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-route/anti-patterns.md",
+      "bytes": 6967,
+      "sha256": "9c40290e989fba8860fa58125e9dc0e008830df1ccb5c90afdf2a00543340132"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-route/docs/cycle-launch.md",
+      "bytes": 3944,
+      "sha256": "5568e75dfba3ef63f85eb7e61c3de3ad938856749ea269f97d517c0e23f6ca52"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-route/docs/node-spec.md",
+      "bytes": 7509,
+      "sha256": "c3057b67cf247bffc9fa088dc66912bfa6998f00ea33c1b9bda216ef4252ed3e"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-route/shared/superworker/philosophy.md",
+      "bytes": 4313,
+      "sha256": "2b049b185e4863d722ec01b23c5d6c533b9191d8b405f2a2d7e87cdb47b079dc"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-route/shared/superworker/subagents.md",
+      "bytes": 1442,
+      "sha256": "a84b9342719c7ebb45ee6423d6fe509a01d35d91bb71c08e620dde8d4b0fe985"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-route/shared/superworker/talking.md",
+      "bytes": 4392,
+      "sha256": "ccb8bdab3b8cd477c157e884fc5e5e9220e46d6e151669f6a2a7b16ecad75098"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/SKILL.md",
+      "bytes": 14508,
+      "sha256": "caf312f47ebd258d4722c6b55935cee8afdef370d997cd561577baa42b6eefde"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/anti-patterns.md",
+      "bytes": 3593,
+      "sha256": "9d4e3009d1dc3634ba0c2bb240eecc1fd5807bd60b64468d5e1d64d08c185448"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/docs/close-and-handoff.md",
+      "bytes": 4290,
+      "sha256": "2b0dd0acc62a113d9b3b23c46e8656ba5b3d519cffe71c741fc878598a0dae88"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dsh-dispatch.md",
+      "bytes": 14774,
+      "sha256": "84a866ab5ea6ac1f0a9cc855f5b25250eb84661b7c5854606a87d6ac344d4fa7"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/docs/conduct-node-tags.md",
+      "bytes": 3654,
+      "sha256": "1148cd2931e1ce23f070607e589ea4ac9de4991cea34d276c6e0ee6613f3a68a"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/docs/conduct-state.md",
+      "bytes": 24121,
+      "sha256": "ad79065e4bfa58df8041abdfce7e4645445bfb97623ac1ac658078b80be621f8"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/docs/git-and-worktree.md",
+      "bytes": 7374,
+      "sha256": "2a92e4818c3f45c543ab22bd988157983f13359da978381101b898e1fb0da913"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/docs/review-fix.md",
+      "bytes": 4432,
+      "sha256": "afc85b5538c3322ffff851c499317683a363b77e5089def5162ffb4ed43e96b5"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/docs/startup.md",
+      "bytes": 2965,
+      "sha256": "fda4bb8d1d683dbdd4d534fd8a139616b6aec6233d77666c16569c6faf4ef0af"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/shared/superworker/subagents.md",
+      "bytes": 1331,
+      "sha256": "ec61c45889dffac661ede3487320b5eda3b4643a7a5f095b8abc8bb67af17b7f"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/shared/superworker/talking.md",
+      "bytes": 4266,
+      "sha256": "c817f68a3cc72b5b3a4993245fa3060bbf30acabdcb4b987179030c3c1406a62"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/execute.md",
+      "bytes": 4338,
+      "sha256": "39a758e2d836ac32ed3454e6122e91224fc3d5babfa544ab9ced0cf350dd315e"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/review.md",
+      "bytes": 3729,
+      "sha256": "18991b22932505aae39cbf4cbb4fbbb5933cf3196adbff2325dbcb669e453748"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/execute.md",
+      "bytes": 5106,
+      "sha256": "c9aeac8b7a1372cedb3822a4a3e7ceaa2dda6975870e997ba87e7872461df22f"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/fix.md",
+      "bytes": 3170,
+      "sha256": "beb10dcd8c442bc649ff6933f724748595e416aebbe2d0cb5a60303263b55367"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/review.md",
+      "bytes": 6701,
+      "sha256": "2007f52f61d9b8948e41388b3f0c1d25038328e567477735b020c44d3cd68f1c"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-route/SKILL.md",
+      "bytes": 17055,
+      "sha256": "cdccb6176394243ae5d402874a20fbf30ad4f03d3c118df96353825ade1be983"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-route/anti-patterns.md",
+      "bytes": 6380,
+      "sha256": "8d9bbe205198e630dca37cf3ff4601808e67bb7a671e7f56d8df27b930b3749b"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-route/docs/cycle-launch.md",
+      "bytes": 3724,
+      "sha256": "c5afba830993ab37205e5e244e9e052e754d68fa16aa095340309e1e4a9c3908"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-route/docs/node-spec.md",
+      "bytes": 6806,
+      "sha256": "8a5d630c5953d6de16a1d6d4b09c429241fc6d025e54b66a50f155eaa132fb6e"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-route/shared/superworker/philosophy.md",
+      "bytes": 3876,
+      "sha256": "9fdc03d598fb739ce0c8c2f261078815c46812c6f14a7321de04fd298469e976"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-route/shared/superworker/subagents.md",
+      "bytes": 1331,
+      "sha256": "ec61c45889dffac661ede3487320b5eda3b4643a7a5f095b8abc8bb67af17b7f"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-route/shared/superworker/talking.md",
+      "bytes": 4266,
+      "sha256": "c817f68a3cc72b5b3a4993245fa3060bbf30acabdcb4b987179030c3c1406a62"
+    },
+    {
+      "path": "plugins/review/AGENTS.md",
+      "bytes": 757,
+      "sha256": "a25e6448440b1a48765c9eb5fd60072ea19f9623adc8e75825f6c4b7715811cb"
+    },
+    {
+      "path": "plugins/review/impl.mjs",
+      "bytes": 14863,
+      "sha256": "2f95e8755d4dec31cdd059e6413767fdf8759f34d1cdf7bdfb90b563810b736b"
+    },
+    {
+      "path": "plugins/review/plugin.json",
+      "bytes": 715,
+      "sha256": "ae4f7b46108fbe1f6dde3ac86d53e808223db120fd52ffa0d47e96e8237ccbf8"
+    },
+    {
+      "path": "plugins/review/skills/en/sw-review/SKILL.md",
+      "bytes": 4333,
+      "sha256": "86cf80c759346814809967692a7b7e4c7951ef6be762c90d70f30fcaf6fb6142"
+    },
+    {
+      "path": "plugins/review/skills/zh/sw-review/SKILL.md",
+      "bytes": 3895,
+      "sha256": "a11a01dede3fce996e24140e4d9eba7a6670197566fafa22b11e4a6886dfcead"
+    },
+    {
+      "path": "plugins/spark/AGENTS.md",
+      "bytes": 1072,
+      "sha256": "f803b7ed7f35eb54f32817e639f9666097cff9661cb6d176683ddcbd4e8dd76f"
+    },
+    {
+      "path": "plugins/spark/impl.mjs",
+      "bytes": 1099,
+      "sha256": "0cc55f72a1bd07ad708da0b453f95123f5da7bab1e994f856248f9a6a6015d17"
+    },
+    {
+      "path": "plugins/spark/plugin.json",
+      "bytes": 324,
+      "sha256": "680e4edb908590e7c571d57f13dffa909530e4b961b3e8f43e10b49a48eb5e14"
+    },
+    {
+      "path": "plugins/spark/tools/commands.mjs",
+      "bytes": 16407,
+      "sha256": "7c68ca2f73bad95cb9dbeb21e4fada417d43c83fa7d43bd313f06ae7f9b4dd30"
+    },
+    {
+      "path": "plugins/spark/tools/storage.mjs",
+      "bytes": 6100,
+      "sha256": "c93aa88540e20885d98b126a8ab19d52a97d071cb69d90934e45dca77ff9ce0f"
+    },
+    {
+      "path": "plugins/test-audit/AGENTS.md",
+      "bytes": 748,
+      "sha256": "b63d94b26eb6d82089dfe74c9071da9ae89d5557175b543b1b2a873da6c06454"
+    },
+    {
+      "path": "plugins/test-audit/docs/design.md",
+      "bytes": 4432,
+      "sha256": "79a0214f46cee8997e7e16825492d6226058ee520c5a982444cae9c8565c97db"
+    },
+    {
+      "path": "plugins/test-audit/impl.mjs",
+      "bytes": 16106,
+      "sha256": "a02c6e5d687a3f174450f7b35f79bebff05508d4587c1a3cf54b82cf89436fb0"
+    },
+    {
+      "path": "plugins/test-audit/plugin.json",
+      "bytes": 1525,
+      "sha256": "da2ffe3e55e7dfa3b2f2634e392fc7e5ac68597f1a6c324791566eac53ecb9a1"
+    },
+    {
+      "path": "plugins/test-audit/skills/en/sw-test-audit/SKILL.md",
+      "bytes": 8325,
+      "sha256": "e905bcb5f1307f3acd7025adf51e80bfab87804bb9024e0ca32a041208148379"
+    },
+    {
+      "path": "plugins/test-audit/skills/en/sw-test-audit/anti-patterns.md",
+      "bytes": 3649,
+      "sha256": "71b447c7be691a479c035767d018b85601f9d066a2b477326966426798143384"
+    },
+    {
+      "path": "plugins/test-audit/skills/en/sw-test-audit/compression-criteria.md",
+      "bytes": 4429,
+      "sha256": "bc0ba7c16f75cf424cdd6e194ccfeec0ccda6ae8f18de1a21b54ffb75e64827f"
+    },
+    {
+      "path": "plugins/test-audit/skills/en/sw-test-audit/garbage-patterns.md",
+      "bytes": 5082,
+      "sha256": "beb6da34c82906285b1252a6ce75c1fdd3b23a6776bdf22e640f2622c47502bf"
+    },
+    {
+      "path": "plugins/test-audit/skills/zh/sw-test-audit/SKILL.md",
+      "bytes": 7735,
+      "sha256": "1812021a9ec7b409938500b6887f20fca0c8fc67d41fa7eb2d310536c637d829"
+    },
+    {
+      "path": "plugins/test-audit/skills/zh/sw-test-audit/anti-patterns.md",
+      "bytes": 3531,
+      "sha256": "016ff3a56d11fec04cbed41111abaa864f57bfba7037427bbcd1bedf9c031255"
+    },
+    {
+      "path": "plugins/test-audit/skills/zh/sw-test-audit/compression-criteria.md",
+      "bytes": 4415,
+      "sha256": "e5f854836e65bc7ddb0c34814b7b6bce88cfc76832b72937eda42969ed18b798"
+    },
+    {
+      "path": "plugins/test-audit/skills/zh/sw-test-audit/garbage-patterns.md",
+      "bytes": 4927,
+      "sha256": "3c62b2856150be924b3b671e30744fdedfe9f09fa8bbbdbbf472115c463582c7"
     }
   ]
 }

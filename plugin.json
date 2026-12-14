@@ -2,5 +2,11 @@
   "name": "antigravity-superworker",
   "displayName": "Antigravity Superworker",
   "version": "0.2.0",
-  "description": "Stop-callback bridge, executor handoff skills, and a loopback control-plane sidecar with an inlined superworker-core engine for DSH ⇄ Antigravity cross-harness dispatch."
+  "logo": "assets/logo.svg",
+  "description": "Plan, run, and monitor multi-step .superworker/ agent pipelines in Antigravity, with a live pipeline panel, autonomous conductor, and DSH cross-harness support.",
+  "suggestedPrompts": [
+    "Plan a new Superworker pipeline for this workspace with /sw-route",
+    "Check the active Superworker pipeline status and advance the next node",
+    "Scan this workspace for quality debt and record findings in the issue pool"
+  ]
 }
