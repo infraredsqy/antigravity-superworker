@@ -3,5 +3,10 @@
   "displayName": "Antigravity Superworker",
   "version": "0.2.0",
   "logo": "assets/logo.svg",
-  "description": "Stop-callback bridge with ownership-based routing, executor handoff skills, an autonomous conductor that runs a line with no DSH at all, and a loopback control-plane sidecar with an inlined superworker-core engine and the native web UI panel (full-page and aux-pane entrances), for DSH ⇄ Antigravity cross-harness dispatch and DSH-free autonomous runs."
+  "description": "Plan, run, and monitor multi-step .superworker/ agent pipelines in Antigravity, with a live pipeline panel, autonomous conductor, and DSH cross-harness support.",
+  "suggestedPrompts": [
+    "Plan a new Superworker pipeline for this workspace with /sw-route",
+    "Check the active Superworker pipeline status and advance the next node",
+    "Scan this workspace for quality debt and record findings in the issue pool"
+  ]
 }
