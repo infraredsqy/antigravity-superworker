@@ -24,6 +24,12 @@ interface DispatchRequest {
    */
   readonly model?: string;
   /**
+   * Which harness opens this session (e.g. `dsh`, `antigravity`). Resolved in order: call override >
+   * node layer > cycle layer > project layer; absent when unset everywhere so the driving host uses
+   * its own default.
+   */
+  readonly host?: string;
+  /**
    * The drill switch was on for this call: the call is made and its result is reported, but no session
    * may actually be opened. Absent means off (the ordinary state).
    */
@@ -746,6 +752,8 @@ interface CyclePolicies {
   parallel?: number;
   /** The model route the sessions this line opens use, as `provider/model`. A line that states none inherits the project layer, then the call's own `--model`, the machine's `DSH_CONDUCT_MODEL` and the host's default. */
   model?: string;
+  /** The harness that opens sessions for this line (e.g. `dsh`, `antigravity`). A line that states none inherits the project layer, and unset everywhere leaves the driving host in charge. */
+  host?: string;
   /** Knobs a plugin declares and that are allowed to be declared on the line layer. */
   [key: string]: unknown;
 }
@@ -1983,13 +1991,15 @@ interface PreparedDispatch {
  */
 interface ConductorDispatchInput extends ConductorTarget {
   model?: string;
+  host?: string;
 }
 /**
  * What one advance names on the call itself: which line, and — handed down to every session it opens — the
- * model route. The line defaults to the one active line, as every verb of this namespace does.
+ * model route and optional host override. The line defaults to the one active line, as every verb of this namespace does.
  */
 interface ConductorAdvanceInput extends ConductorTarget {
   model?: string;
+  host?: string;
   /**
    * Whether this step opens sessions. `false` claims the free slots and lands their material only —
    * what a process with no opener can do, and what `close` asks for. Absent means `true`.
@@ -2052,6 +2062,7 @@ interface DispatchPreview {
   readonly prompt_text: string;
   readonly material: 'on_disk' | 'to_land';
   readonly model?: string;
+  readonly host?: string;
   readonly blocked: readonly string[];
   readonly warnings: readonly string[];
 }

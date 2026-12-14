@@ -260,14 +260,21 @@ export async function createConductor(options = {}) {
       executor: {
         dispatch: async (request) => {
           if (request.dryRun === true) return {}
+          let targetHost = host
+          if (typeof request.host === 'string' && request.host.length > 0) {
+            if (!isConductHost(request.host)) {
+              throw new Error(`unsupported conduct host "${request.host}" (this host supports ${CONDUCT_HOSTS.join(', ')})`)
+            }
+            targetHost = request.host
+          }
           const cell = cellKeyOf(rootKey, request.cycle, request.node)
-          const woken = await reuseSession(root, cell, request, host)
+          const woken = await reuseSession(root, cell, request, targetHost)
           if (woken !== null) return woken
-          const opened = await openSession(root, request.prompt, request.model, host)
+          const opened = await openSession(root, request.prompt, request.model, targetHost)
           if (!opened.ok) throw new Error(opened.detail ?? opened.error ?? 'executor_failed')
-          cellSessions.set(cell, { sessionId: opened.sessionId, host })
-          await adopt(opened.sessionId, { root, cycle: request.cycle, node: request.node, host, prompt: request.prompt, model: request.model })
-          return { sessionId: opened.sessionId, host }
+          cellSessions.set(cell, { sessionId: opened.sessionId, host: targetHost })
+          await adopt(opened.sessionId, { root, cycle: request.cycle, node: request.node, host: targetHost, prompt: request.prompt, model: request.model })
+          return { sessionId: opened.sessionId, host: targetHost }
         },
       },
       pluginsDir,
@@ -548,6 +555,7 @@ export async function createConductor(options = {}) {
           const receipt = await handle.conductor.advance({
             cycle: line,
             ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+            ...(isConductHost(host) ? { host } : {}),
           })
           const sessions = receipt.dispatches
             .map((cell) => cell.receipt.session?.sessionId)
@@ -587,6 +595,7 @@ export async function createConductor(options = {}) {
             cycle: line,
             node,
             ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+            ...(isConductHost(host) ? { host } : {}),
           })
           return {
             ok: true,

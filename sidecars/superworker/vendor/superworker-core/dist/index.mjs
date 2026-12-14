@@ -2477,6 +2477,19 @@ async function cycleModel(root, options = {}) {
 	}))["model"]?.value;
 	return typeof value === "string" && value !== "" ? value : void 0;
 }
+/**
+* Which harness opens sessions for a node or line: the node layer, then the line's `host` policy,
+* then the project's `host` setting — read off the settings chain so all three layers follow the same
+* resolution rule. Returns `undefined` when unset everywhere (the driving host stays in charge).
+*/
+async function cycleHost(root, options = {}) {
+	const value = (await resolveConfig(root, {
+		homeDir: options.homeDir,
+		cycle: options.cycle,
+		...options.node === void 0 ? {} : { node: options.node }
+	}))["host"]?.value;
+	return typeof value === "string" && value !== "" ? value : void 0;
+}
 /** One policy value on the write side: `off` / null clears the entry; the value is judged by the one gate (`parsePolicyValue`), and a value that fails it is refused. */
 function policyValueForRecord(key, value) {
 	const spec = cycleGateTable()[key];
@@ -2704,11 +2717,16 @@ function createCyclesNamespace(root, options = {}) {
 			homeDir: options.homeDir,
 			cycle: id
 		});
+		const host = await cycleHost(root, {
+			homeDir: options.homeDir,
+			cycle: id
+		});
 		return {
 			...cyclePolicy(record),
 			when_shelved: whenShelved,
 			parallel,
-			...model === void 0 ? {} : { model }
+			...model === void 0 ? {} : { model },
+			...host === void 0 ? {} : { host }
 		};
 	}
 	/** The record's one reading (see `readStateLedger`), on this tree's paths. */
@@ -3153,6 +3171,16 @@ const BUILTIN_KNOBS = {
 		default: null,
 		layers: ["cycle", "project"],
 		summary: "which model the sessions this line opens use (`provider/model`, carried whole to the opener; a call's own --model wins over it); a line that states none inherits the project layer, and unset everywhere leaves the call and the host's own default in charge"
+	},
+	host: {
+		kind: "word",
+		default: null,
+		layers: [
+			"node",
+			"cycle",
+			"project"
+		],
+		summary: "which harness opens this cell (e.g. dsh, antigravity); resolves node > cycle > project, and unset everywhere leaves the driving host in charge"
 	}
 };
 /** The merge point of the knob list: the core built-ins plus the plugin declarations. A built-in name keeps its own cell and declarations are appended after it. */
@@ -10488,6 +10516,15 @@ function createConductorNamespace(root, executor, options = {}) {
 		if (policy !== void 0) return policy;
 		return envModel();
 	}
+	/** Which harness opens this cell: call override > node > cycle > project; absent leaves the driving host in charge. */
+	async function hostOf(line, nodeId, named) {
+		if (named !== void 0 && named !== "") return named;
+		return cycleHost(root, {
+			homeDir: options.homeDir,
+			cycle: String(line.id ?? ""),
+			node: nodeId
+		});
+	}
 	/**
 	* The mechanical steps behind a plan, in one place: claim the nodes the line has free slots for, hand the
 	* cells in hand to the executor, and park a line that stopped with nothing left to run.
@@ -10598,6 +10635,7 @@ function createConductorNamespace(root, executor, options = {}) {
 				material = slot;
 			}
 			const model = await modelOf(cycle, input?.model);
+			const host = await hostOf(cycle, nodeId, input?.host);
 			const dryRun = envSpawnDryRun();
 			const request = {
 				cycle: cycleId,
@@ -10606,6 +10644,7 @@ function createConductorNamespace(root, executor, options = {}) {
 				...known.inserted_by === void 0 ? {} : { inserted_by: known.inserted_by },
 				prompt: material.prompt_text,
 				...model === void 0 ? {} : { model },
+				...host === void 0 ? {} : { host },
 				...dryRun ? { dryRun: true } : {}
 			};
 			const session = await executor.dispatch(request);
@@ -10642,6 +10681,7 @@ function createConductorNamespace(root, executor, options = {}) {
 			const blocked = await collectGates("dispatch", ctx, folders, warnings, true, assembly);
 			const prompt = launchPromptPath(paths, cycleId, nodeId);
 			const model = await modelOf(cycle, input?.model);
+			const host = await hostOf(cycle, nodeId, input?.host);
 			return {
 				action: "dispatch",
 				dry_run: true,
@@ -10652,6 +10692,7 @@ function createConductorNamespace(root, executor, options = {}) {
 				prompt_text: promptTextOf(nodeId),
 				material: cell.prompt_on_disk ? "on_disk" : "to_land",
 				...model === void 0 ? {} : { model },
+				...host === void 0 ? {} : { host },
 				blocked,
 				warnings
 			};
@@ -10807,7 +10848,10 @@ function createConductorNamespace(root, executor, options = {}) {
 	const advance = async (input) => {
 		const cycle = await resolveCycle(input?.cycle);
 		const cycleId = String(cycle.id ?? "");
-		const shared = { ...input?.model === void 0 ? {} : { model: input.model } };
+		const shared = {
+			...input?.model === void 0 ? {} : { model: input.model },
+			...input?.host === void 0 ? {} : { host: input.host }
+		};
 		return applySteps(cycleId, {
 			openSessions: input?.openSessions !== false,
 			dispatch: (nodeId) => base.dispatch({

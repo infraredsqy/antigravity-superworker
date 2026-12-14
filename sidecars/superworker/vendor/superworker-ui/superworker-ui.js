@@ -14040,12 +14040,16 @@ var SuperworkerUI = (function(exports) {
 		"config.row.split_line_threshold.caption": "A changed source file must reach this line count before a split evaluation is inserted",
 		"config.row.model.name": "Pipeline model",
 		"config.row.model.caption": "Model the sessions of this project pipelines open with; leave blank to follow DSH’s own default model",
+		"config.row.host.name": "Dispatch host",
+		"config.row.host.caption": "Default execution harness for this project (such as dsh or antigravity); leave blank to use the driving host",
 		"config.line.row.when_shelved.name": "On undelivered node",
 		"config.line.row.when_shelved.caption": "Pause the pipeline for review (stop) or shelve the node and continue (continue)",
 		"config.line.row.parallel.name": "Pipeline concurrency",
 		"config.line.row.parallel.caption": "Maximum number of nodes and sessions this pipeline runs concurrently; leave blank to inherit the project or global setting",
 		"config.line.row.model.name": "Session model",
 		"config.line.row.model.caption": "Model this pipeline sessions open with; leave blank to inherit the project setting",
+		"config.line.row.host.name": "Pipeline host",
+		"config.line.row.host.caption": "Execution harness for this pipeline (such as dsh or antigravity); leave blank to inherit the project setting",
 		"config.model.inherit": "Inherit the project setting",
 		"config.model.host-default": "Use DSH’s own default model",
 		"config.line.row.code.caption": "Whether this pipeline carries the code engineering kit; overrides project setting",
@@ -14555,12 +14559,16 @@ var SuperworkerUI = (function(exports) {
 		"config.row.split_line_threshold.caption": "改动过的源码文件达到该行数才触发拆分评估",
 		"config.row.model.name": "管线默认模型",
 		"config.row.model.caption": "本项目各管线会话使用的模型，留空则沿用 DSH 自己的默认模型",
+		"config.row.host.name": "默认执行宿主",
+		"config.row.host.caption": "本项目各管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则由当前驱动宿主负责",
 		"config.line.row.when_shelved.name": "节点未交付处理",
 		"config.line.row.when_shelved.caption": "节点未交付时，管线暂停等待（stop）或搁置后继续（continue）",
 		"config.line.row.parallel.name": "管线最大并发数",
 		"config.line.row.parallel.caption": "该管线同时执行的最大节点与会话数量，留空则继承项目或全局配置",
 		"config.line.row.model.name": "指定模型",
 		"config.line.row.model.caption": "该管线会话使用的模型，留空则继承项目配置",
+		"config.line.row.host.name": "指定宿主",
+		"config.line.row.host.caption": "该管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则继承项目配置",
 		"config.model.inherit": "继承项目配置",
 		"config.model.host-default": "跟随 DSH 默认模型",
 		"config.line.row.code.caption": "该管线是否携带代码工程套件，设置后覆盖项目配置",
@@ -15909,6 +15917,12 @@ var SuperworkerUI = (function(exports) {
 			caption: "config.row.model.caption",
 			kind: "model"
 		},
+		host: {
+			key: "host",
+			name: "config.row.host.name",
+			caption: "config.row.host.caption",
+			kind: "text"
+		},
 		max_agents: {
 			key: "max_agents",
 			name: "config.row.max_agents.name",
@@ -15999,6 +16013,7 @@ var SuperworkerUI = (function(exports) {
 	};
 	const PROJECT_COMMON_KEYS = [
 		"model",
+		"host",
 		"parallel",
 		"when_shelved",
 		"max_agents"
@@ -16012,6 +16027,7 @@ var SuperworkerUI = (function(exports) {
 	const PROJECT_SETTINGS_KEYS = ["worktree_mode", "answer"];
 	const LINE_COMMON_KEYS = [
 		"model",
+		"host",
 		"parallel",
 		"when_shelved"
 	];
@@ -16030,6 +16046,12 @@ var SuperworkerUI = (function(exports) {
 			name: "config.line.row.model.name",
 			caption: "config.line.row.model.caption",
 			kind: "model"
+		},
+		host: {
+			key: "host",
+			name: "config.line.row.host.name",
+			caption: "config.line.row.host.caption",
+			kind: "text"
 		},
 		parallel: {
 			key: "parallel",

@@ -4,13 +4,13 @@
   "files": [
     {
       "path": "dist/index.d.mts",
-      "bytes": 147363,
-      "sha256": "c02634fad5fe4c0b1430189546ae824b981e3910a31c329bad9bdfc755fcd26a"
+      "bytes": 147922,
+      "sha256": "fe5d713d0279b0421f127db12b4f0055858e6ad78fe7f6d64a03ef50e0611a00"
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 648973,
-      "sha256": "1e0bfadab93d7f84e221fbb24c61d16ae237fe038db2c52c437c0259b726615c"
+      "bytes": 650547,
+      "sha256": "365a382b947647dae6d70ea4176c41ff4f2c70a54d2086249f8b4261b4092dca"
     },
     {
       "path": "dist/merge-ledger.mjs",

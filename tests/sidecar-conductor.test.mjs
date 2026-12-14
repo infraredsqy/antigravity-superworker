@@ -802,3 +802,58 @@ test('cross-host rework skips mismatched wake and only antigravity sessions are 
   // DSH session must not be written into AG's sessions.json registry.
   assert.equal(s.registry.getSession('door-1'), undefined)
 })
+
+test('per-node and per-cycle host routing: node > cycle > project > driving host, and unsupported host refuses without fallback', async (t) => {
+  const door = await startFakeDshDoor({ pid: process.pid })
+  t.after(() => door.stop())
+  const doorFile = join(tmpdir(), `ag-sw-conduct-layer-host-${process.pid}-${Date.now()}.json`)
+  await writeFile(
+    doorFile,
+    JSON.stringify({
+      kind: 'superworker-dsh-door',
+      protocolVersion: '1',
+      pid: process.pid,
+      profile: 'web',
+      port: door.port(),
+      host: '127.0.0.1',
+      token: 'fake-door-token-0123456789abcdef',
+      startedAt: new Date().toISOString(),
+    }),
+    'utf8',
+  )
+  t.after(() => rm(doorFile, { force: true }))
+
+  const s = await sandbox(t, { env: { SW_DSH_DOOR_FILE: doorFile } })
+  const nAg = await s.engine.ledger.dag.add({ title: 'runs on ag', mode: 'auto' })
+  const nDsh = await s.engine.ledger.dag.add({ title: 'runs on dsh', mode: 'auto' })
+  const nBad = await s.engine.ledger.dag.add({ title: 'unsupported host', mode: 'auto' })
+  await s.engine.ledger.cycles.create({ id: 'mixed', title: 'Mixed hosts', nodes: [nAg.id, nDsh.id, nBad.id] })
+  await s.engine.ledger.cycles.hold('mixed', nAg.id)
+  await s.engine.ledger.cycles.hold('mixed', nDsh.id)
+  await s.engine.ledger.cycles.hold('mixed', nBad.id)
+
+  await s.engine.config.set('host', 'dsh', { node: nDsh.id })
+  await s.engine.config.set('host', 'codex', { node: nBad.id })
+
+  // nAg has no host set: uses driving default ('antigravity').
+  const agRes = await s.conduct.dispatchCell({ root: s.project, cycle: 'mixed', node: nAg.id })
+  assert.equal(agRes.ok, true)
+  assert.equal(agRes.session, 'ag-1')
+  assert.equal(s.executor.created.length, 1)
+  assert.equal(door.state.opens.length, 0)
+
+  // nDsh overrides to 'dsh' at node layer: dispatches through DSH door.
+  const dshRes = await s.conduct.dispatchCell({ root: s.project, cycle: 'mixed', node: nDsh.id })
+  assert.equal(dshRes.ok, true)
+  assert.equal(dshRes.session, 'door-1')
+  assert.equal(door.state.opens.length, 1)
+  assert.equal(s.executor.created.length, 1)
+
+  // nBad has unsupported host 'codex': refuses without falling back to AG or DSH.
+  const badRes = await s.conduct.dispatchCell({ root: s.project, cycle: 'mixed', node: nBad.id })
+  assert.equal(badRes.ok, false)
+  assert.equal(badRes.code, 'dispatch-refused')
+  assert.match(badRes.detail ?? '', /unsupported conduct host "codex"/)
+  assert.equal(s.executor.created.length, 1)
+  assert.equal(door.state.opens.length, 1)
+})
