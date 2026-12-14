@@ -20139,7 +20139,18 @@ var SuperworkerUI = (function(exports) {
 		const testAuditGated = gateOf("test-audit");
 		const testAuditOn = entries["test_audit"]?.value === "on";
 		const roundsZero = entries["node_review_rounds"]?.value === "0";
-		return import_react.createElement("div", { className: "superworker-settings-modules" }, import_react.createElement("div", { className: "superworker-settings-adv-group" }, t("settings.advanced.group.general")), import_react.createElement(CollapsibleModule, {
+		return import_react.createElement("div", { className: "superworker-settings-modules" }, import_react.createElement("div", { className: "superworker-settings-adv-group" }, t("settings.advanced.group.interop")), import_react.createElement(CollapsibleModule, {
+			id: "interop",
+			title: t("settings.interop.inbound.name"),
+			desc: t("settings.interop.inbound.desc"),
+			tag: "experimental",
+			canExpand: false,
+			rightControl: import_react.createElement(SwitchButton, {
+				checked: props.inboundDoor,
+				label: t("settings.interop.inbound.name"),
+				onClick: () => props.write(PANEL_PREF_FIELDS.inboundDoor, !props.inboundDoor)
+			})
+		}), import_react.createElement("div", { className: "superworker-settings-adv-group" }, t("settings.advanced.group.general")), import_react.createElement(CollapsibleModule, {
 			id: "core",
 			title: t("settings.core.name"),
 			desc: t("settings.core.desc"),
@@ -20228,7 +20239,6 @@ var SuperworkerUI = (function(exports) {
 			desc: t("settings.plugin.review.desc"),
 			capability: { skills: ["/sw-review"] },
 			notice: !reviewInstalled ? "settings.cap.disabled" : void 0,
-			tag: "experimental",
 			canExpand: true,
 			rightControl: import_react.createElement(SwitchButton, {
 				checked: reviewInstalled,
@@ -20363,7 +20373,6 @@ var SuperworkerUI = (function(exports) {
 			desc: t("settings.plugin.file-split.desc"),
 			capability: { skills: ["/sw-split"] },
 			notice: fileSplitGated ? "settings.cap.gated" : !fileSplitInstalled ? "settings.cap.disabled" : void 0,
-			tag: "experimental",
 			gated: fileSplitGated,
 			canExpand: true,
 			rightControl: import_react.createElement(SwitchButton, {
@@ -20387,18 +20396,7 @@ var SuperworkerUI = (function(exports) {
 			machine: props.machine,
 			min: 1,
 			disabled: fileSplitGated || !fileSplitInstalled || !fileSplitOn
-		})), import_react.createElement("div", { className: "superworker-settings-adv-group" }, t("settings.advanced.group.interop")), import_react.createElement(CollapsibleModule, {
-			id: "interop",
-			title: t("settings.interop.inbound.name"),
-			desc: t("settings.interop.inbound.desc"),
-			tag: "experimental",
-			canExpand: false,
-			rightControl: import_react.createElement(SwitchButton, {
-				checked: props.inboundDoor,
-				label: t("settings.interop.inbound.name"),
-				onClick: () => props.write(PANEL_PREF_FIELDS.inboundDoor, !props.inboundDoor)
-			})
-		}), props.machine.failure === null ? null : import_react.createElement("p", {
+		})), props.machine.failure === null ? null : import_react.createElement("p", {
 			className: "superworker-settings-msg",
 			role: "status"
 		}, failureWord(t, props.machine.failure)), import_react.createElement("div", { className: "superworker-settings-adv-footer" }, import_react.createElement("span", { className: "superworker-settings-adv-note" }, t("settings.advanced.footer")), import_react.createElement("button", {
