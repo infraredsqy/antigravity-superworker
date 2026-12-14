@@ -45,6 +45,11 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 2000
 
 /** Where the doors live under the DSH home: `<dshHome>/superworker/doors`. */
 const DOORS_DIR_SEGMENTS = ['.dsh', 'superworker', 'doors']
+const DSH_HOME_DOORS_SEGMENTS = ['superworker', 'doors']
+
+/** The contract's own door kind word and supported protocol versions. */
+const EXPECTED_DOOR_KIND = 'superworker-dsh-door'
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(['1'])
 
 /** The bearer token's floor, as the door contract demands (a fresh door writes far more). */
 const DOOR_TOKEN_MIN_LENGTH = 16
@@ -74,16 +79,19 @@ function defaultPidIsAlive(pid) {
 
 /**
  * Resolve the door discovery settings. An explicit `SW_DSH_DOOR_FILE` wins verbatim (one file,
- * scanned alone); an explicit `SW_DSH_DOORS_DIR` moves the directory; neither leaves the default
- * under the home. A blank override counts as unset; a set-but-unusable one (not a non-empty
- * string), or the absence of any home, answers `null` — the caller refuses with the setting's
- * name, never a guessed road.
+ * scanned alone); an explicit `SW_DSH_DOORS_DIR` moves the directory; an explicit `DSH_HOME`
+ * moves the DSH home (`<DSH_HOME>/superworker/doors`); none of those leaves the default under
+ * the home (`<home>/.dsh/superworker/doors`). A blank override counts as unset; a set-but-unusable
+ * one (not a non-empty string), or the absence of any home, answers `null` — the caller refuses
+ * with the setting's name, never a guessed road.
  */
 export function resolveDoorDiscoveryConfig(env = process.env) {
   const doorFile = overrideOf(env.SW_DSH_DOOR_FILE)
   if (doorFile !== null) return { doorFile }
   const doorsDir = overrideOf(env.SW_DSH_DOORS_DIR)
   if (doorsDir !== null) return { doorsDir }
+  const dshHome = overrideOf(env.DSH_HOME)
+  if (dshHome !== null) return { doorsDir: join(dshHome, ...DSH_HOME_DOORS_SEGMENTS) }
   const home = homeOf(env)
   if (home === null) return null
   return { doorsDir: join(home, ...DOORS_DIR_SEGMENTS) }
@@ -110,8 +118,10 @@ function homeOf(env) {
 export function validateDoorRecord(value, path) {
   const fail = (what) => ({ ok: false, detail: `the DSH door file at ${path} is not the contract's shape (${what})` })
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return fail('not an object')
-  if (typeof value.kind !== 'string' || value.kind.length === 0) return fail('kind is not a non-empty string')
-  if (typeof value.protocolVersion !== 'string' || !/^\d+$/.test(value.protocolVersion)) return fail('protocolVersion is not a numeric string')
+  if (value.kind !== EXPECTED_DOOR_KIND) return fail(`kind is not ${EXPECTED_DOOR_KIND}`)
+  if (typeof value.protocolVersion !== 'string' || !SUPPORTED_PROTOCOL_VERSIONS.has(value.protocolVersion)) {
+    return fail('protocolVersion is not a supported version')
+  }
   if (!Number.isInteger(value.pid) || value.pid < 1) return fail('pid is not a positive integer')
   if (typeof value.profile !== 'string' || value.profile.length === 0) return fail('profile is not a non-empty string')
   if (!Number.isInteger(value.port) || value.port < 1 || value.port > 65_535) return fail('port is out of range')
@@ -437,6 +447,10 @@ export function createDshAdapter(deps = defaultDshDeps(), options = {}) {
           return refusal('dsh-invalid-response', '/status answered no reading in its envelope')
         }
         if (reading.state === 'gone') return { ok: true, reading: { session: sessionId, state: 'gone' } }
+        if (reading.state === 'unknown') return { ok: true, reading: { session: sessionId, state: 'unknown' } }
+        if (reading.state !== 'alive') {
+          return refusal('dsh-invalid-response', `/status answered an unreadable state (${JSON.stringify(reading.state)})`)
+        }
         return { ok: true, reading: { session: sessionId, state: 'alive', running: reading.running === true } }
       })
       if (!verdict.ok && isSessionNotFound(verdict)) {

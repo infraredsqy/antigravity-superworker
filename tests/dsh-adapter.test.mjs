@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { once } from 'node:events'
+import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -86,9 +87,18 @@ test('resolveDoorDiscoveryConfig: explicit file wins, then explicit dir, then th
     { doorsDir: join('C:\\u', '.dsh', 'superworker', 'doors') },
     'USERPROFILE answers when HOME is absent',
   )
-  assert.deepEqual(resolveDoorDiscoveryConfig({ HOME: '/h', SW_DSH_DOORS_DIR: 'D:\\doors' }), { doorsDir: 'D:\\doors' })
   assert.deepEqual(
-    resolveDoorDiscoveryConfig({ HOME: '/h', SW_DSH_DOORS_DIR: 'D:\\doors', SW_DSH_DOOR_FILE: 'D:\\doors\\7.json' }),
+    resolveDoorDiscoveryConfig({ HOME: '/h', DSH_HOME: 'D:\\dsh-home' }),
+    { doorsDir: join('D:\\dsh-home', 'superworker', 'doors') },
+    'DSH_HOME overrides the default home',
+  )
+  assert.deepEqual(
+    resolveDoorDiscoveryConfig({ HOME: '/h', DSH_HOME: 'D:\\dsh-home', SW_DSH_DOORS_DIR: 'D:\\doors' }),
+    { doorsDir: 'D:\\doors' },
+    'SW_DSH_DOORS_DIR wins over DSH_HOME',
+  )
+  assert.deepEqual(
+    resolveDoorDiscoveryConfig({ HOME: '/h', DSH_HOME: 'D:\\dsh-home', SW_DSH_DOORS_DIR: 'D:\\doors', SW_DSH_DOOR_FILE: 'D:\\doors\\7.json' }),
     { doorFile: 'D:\\doors\\7.json' },
     'the explicit file wins over the explicit dir',
   )
@@ -111,7 +121,9 @@ test('validateDoorRecord: each broken field refuses by name; a sound record read
   )
   for (const [field, overrides] of [
     ['kind', { kind: '' }],
+    ['kind', { kind: 'other-door' }],
     ['protocolVersion', { protocolVersion: 'one' }],
+    ['protocolVersion', { protocolVersion: '2' }],
     ['pid', { pid: 0 }],
     ['profile', { profile: '' }],
     ['port', { port: 70_000 }],
@@ -504,4 +516,41 @@ test('dshLoopbackRequest selects https client for https:// URLs instead of throw
     () => dshLoopbackRequest(`https://127.0.0.1:${port}/open`, { method: 'POST', body: '{}' }),
     (error) => error?.code !== 'ERR_INVALID_PROTOCOL',
   )
+})
+
+test('status preserves unknown state and rejects unrecognized states instead of collapsing to alive', async () => {
+  const doorsDir = await tempDoorsDir()
+  try {
+    let customState = 'unknown'
+    const server = http.createServer((req, res) => {
+      if (req.url === '/status') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, protocolVersion: '1', reading: { session: 's1', state: customState } }))
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const port = server.address().port
+    try {
+      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port, token: TOKEN_A, startedAt: isoAt(0) }))
+      const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
+
+      const unknown = await adapter.status({ sessionId: 's1' })
+      assert.deepEqual(unknown, { ok: true, reading: { session: 's1', state: 'unknown' } })
+
+      customState = 'bogus'
+      const invalid = await adapter.status({ sessionId: 's1' })
+      assert.equal(invalid.ok, false)
+      assert.equal(invalid.code, 'dsh-invalid-response')
+    } finally {
+      server.close()
+      server.closeAllConnections()
+      await once(server, 'close')
+    }
+  } finally {
+    await rm(doorsDir, { recursive: true, force: true })
+  }
 })

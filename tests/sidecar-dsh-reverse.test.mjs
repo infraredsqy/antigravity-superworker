@@ -373,3 +373,62 @@ test('one sidecar, both directions: the DSH→AG and AG→DSH roads answer the s
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('reverse DSH status preserves unknown when the DSH door answers unknown', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-dsh-unknown-'))
+  const doorsDir = join(root, 'doors')
+  const project = join(root, 'project')
+  await mkdir(join(project, '.superworker'), { recursive: true })
+  const executorScript = join(root, 'executor-fake.mjs')
+  await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
+  const discoveryFile = join(root, 'sidecar-discovery.json')
+
+  const door = http.createServer((req, res) => {
+    let raw = ''
+    req.on('data', (chunk) => {
+      raw += chunk
+    })
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {}
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      if (req.url === '/open') {
+        res.end(JSON.stringify({ ok: true, protocolVersion: '1', sessionId: 'door-unk-1', state: 'created' }))
+        return
+      }
+      if (req.url === '/status') {
+        res.end(JSON.stringify({ ok: true, protocolVersion: '1', reading: { session: body.sessionId, state: 'unknown' } }))
+        return
+      }
+      res.end(JSON.stringify({ ok: true, protocolVersion: '1' }))
+    })
+  })
+  await new Promise((resolveListen) => door.listen(0, '127.0.0.1', resolveListen))
+  const doorPort = door.address().port
+  await layDoorFile(doorsDir, doorPort)
+
+  const sidecar = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
+    SW_SIDECAR_DATA_DIR: join(root, 'data'),
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SW_DSH_DOORS_DIR: doorsDir,
+  })
+
+  try {
+    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    const { port, token } = JSON.parse(await readFile(discoveryFile, 'utf8'))
+    await request(port, token, 'POST', '/projects/register', { path: project })
+    const created = await request(port, token, 'POST', '/dsh/sessions/create', { path: project, prompt: 'check unknown' })
+    assert.equal(created.body.ok, true)
+    const status = await request(port, token, 'GET', `/dsh/sessions/status?sessionId=${created.body.session.id}`)
+    assert.equal(status.body.ok, true)
+    assert.equal(status.body.session.state, 'unknown')
+    await request(port, token, 'POST', '/shutdown', {})
+    await within(sidecar.exitedPromise, 5000, 'sidecar never exited')
+  } finally {
+    if (!sidecar.exited()) sidecar.child.kill()
+    door.close()
+    door.closeAllConnections()
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -241,7 +241,7 @@ export function createRequestHandler(ctx) {
         const session = {
           id,
           project: tracked.project,
-          state: answer.reading.running === true ? 'running' : 'idle',
+          state: answer.reading.state === 'unknown' ? 'unknown' : answer.reading.running === true ? 'running' : 'idle',
           createdAt: tracked.createdAt,
           updatedAt: nowSeconds(),
         }
