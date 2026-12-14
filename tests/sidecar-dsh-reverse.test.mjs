@@ -8,20 +8,23 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { startFakeDshWeb } from './helpers/fake-dsh-web.mjs'
+import { startFakeDshDoor } from './helpers/fake-dsh-door.mjs'
 
 /**
  * The sidecar's reverse dispatch face (AG → DSH), driven end to end the way the host drives the
- * control plane: a real sidecar child on a real loopback port, the fake DSH web interface in the
- * fake's place (never a real `dsh web`), and the pinned cross-harness envelope and session shapes.
- * One sidecar serves both roads in the last test — the DSH → AG road through the executor
- * endpoints, the AG → DSH road through the `/dsh/…` endpoints — each against its own fake.
+ * control plane: a real sidecar child on a real loopback port, a fake DSH inbound door in the
+ * door's place (never a real `dsh web`), and the pinned cross-harness envelope and session shapes.
+ * The sidecar discovers the fake through a temporary `doors/*.json` file (`SW_DSH_DOORS_DIR`), the
+ * same per-process discovery file the real DSH host writes. One sidecar serves both roads in the
+ * last test — the DSH → AG road through the executor endpoints, the AG → DSH road through the
+ * `/dsh/…` endpoints — each against its own fake.
  */
 
 const MAIN_SCRIPT = fileURLToPath(new URL('../sidecars/superworker/main.mjs', import.meta.url))
 const DEFAULT_FIXTURES_DIR = resolve('c:/Users/inf_NAS/dsh-superworker/packages/superworker-core/fixtures/cross-harness')
 const fixturesDir = process.env.SW_FIXTURES_DIR ? resolve(process.env.SW_FIXTURES_DIR) : DEFAULT_FIXTURES_DIR
 const SECONDS_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
+const DOOR_TOKEN = 'reverse-door-token-0123456789abcdef'
 
 let validate = null
 async function schemaOf(name) {
@@ -43,6 +46,25 @@ const FAKE_EXECUTOR = `export function createExecutor() {
   }
 }
 `
+
+/** Lay the door file the real DSH host would write: one live pid (this test runner), the fake's port. */
+async function layDoorFile(doorsDir, port, startedAt = '2026-01-01T00:00:00Z') {
+  await mkdir(doorsDir, { recursive: true })
+  await writeFile(
+    join(doorsDir, `${process.pid}.json`),
+    `${JSON.stringify({
+      kind: 'superworker-dsh-door',
+      protocolVersion: '1',
+      pid: process.pid,
+      profile: 'web',
+      port,
+      host: '127.0.0.1',
+      token: DOOR_TOKEN,
+      startedAt,
+    }, null, 2)}\n`,
+    'utf8',
+  )
+}
 
 function delay(ms) {
   return new Promise((resolvePromise) => {
@@ -127,22 +149,24 @@ function request(port, token, method, path, body) {
   })
 }
 
-test('reverse DSH face: the sidecar drives a fake DSH web end to end; offline says so plainly', async (t) => {
-  const fake = await startFakeDshWeb()
+test('reverse DSH face: the sidecar drives a fake DSH door end to end; offline says so plainly', async (t) => {
+  const fake = await startFakeDshDoor({ pid: process.pid, token: DOOR_TOKEN, usageReading: { input: 20, cacheRead: 30, output: 8 } })
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-dsh-rev-'))
+  const doorsDir = join(root, 'doors')
   const project = join(root, 'project')
   await mkdir(project, { recursive: true })
   const executorScript = join(root, 'executor-fake.mjs')
   await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
   const discoveryFile = join(root, 'runtime', 'sidecar-discovery.json')
   const dataDir = join(root, 'data')
+  await layDoorFile(doorsDir, fake.port())
 
   const sidecar = startSidecar({
     SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
     SW_SIDECAR_DATA_DIR: dataDir,
     SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
     SW_SIDECAR_STDIN_SHUTDOWN: '1',
-    SW_DSH_WEB_URL: fake.url(),
+    SW_DSH_DOORS_DIR: doorsDir,
   })
 
   try {
@@ -185,24 +209,20 @@ test('reverse DSH face: the sidecar drives a fake DSH web end to end; offline sa
     assert.equal(session.lastPrompt, 'hold the next node on DSH')
     assert.match(session.createdAt, SECONDS_SHAPE)
     assert.match(session.updatedAt, SECONDS_SHAPE)
-    const fakeSession = fake.state.creates[0]
-    assert.equal(fakeSession.cwd, project, 'the workspace root arrived as the DSH session cwd')
+    const doorOpen = fake.state.opens[0]
+    assert.equal(doorOpen.cwd, project, 'the workspace root arrived as the DSH session cwd')
+    assert.equal(doorOpen.prompt, 'hold the next node on DSH')
+    assert.equal(doorOpen.model, 'deepseek/glm-5.3-flash', 'the model route rode the open verbatim')
     if (validate) {
       assert.deepEqual(validate(await schemaOf('sidecar-session'), session), [])
       assert.deepEqual(validate(await schemaOf('control-plane-response'), created.body), [])
     }
 
-    // ── the model route was selected on the DSH side before the first instruction went in ──
-    assert.deepEqual(fake.state.selects, [{ sessionId: session.id, provider: 'deepseek', model: 'glm-5.3-flash' }])
-    assert.equal(fake.state.prompts.at(-1).sessionId, session.id)
-    assert.equal(fake.state.prompts.at(-1).mode, 'queue')
-
-    // ── a bare model word refuses by name and never reaches DSH ──
+    // ── a bare model word refuses by name and never reaches the door ──
     const bare = await request(port, token, 'POST', '/dsh/sessions/create', { path: project, prompt: 'x', model: 'just-a-model' })
     assert.equal(bare.body.ok, false)
     assert.equal(bare.body.error, 'dsh_refused')
-    const createsBefore = fake.state.creates.length
-    assert.equal(fake.state.creates.length, createsBefore, 'the refused create opened no DSH session')
+    assert.equal(fake.state.opens.length, 1, 'the refused create opened no DSH session')
 
     // ── wake / status / stop ride the reverse face with the pinned shapes ──
     fake.setRunning(session.id, true)
@@ -210,6 +230,7 @@ test('reverse DSH face: the sidecar drives a fake DSH web end to end; offline sa
     assert.equal(wake.body.ok, true)
     assert.equal(wake.body.session.state, 'running')
     assert.equal(wake.body.session.lastPrompt, 'rework the node')
+    assert.deepEqual(fake.state.wakes, [{ sessionId: session.id, message: 'rework the node' }])
     const status = await request(port, token, 'GET', `/dsh/sessions/status?sessionId=${session.id}`)
     assert.equal(status.body.ok, true)
     assert.equal(status.body.session.state, 'running')
@@ -219,13 +240,9 @@ test('reverse DSH face: the sidecar drives a fake DSH web end to end; offline sa
     const stop = await request(port, token, 'POST', '/dsh/sessions/stop', { sessionId: session.id })
     assert.equal(stop.body.ok, true)
     assert.equal(stop.body.session.state, 'stopped')
-    assert.deepEqual(fake.state.cancels, [session.id])
+    assert.deepEqual(fake.state.stops, [{ sessionId: session.id }])
 
     // ── usage reads DSH's own journal through the reverse face ──
-    fake.setJournal(session.id, [
-      { seq: 0, type: 'assistant/message', usage: { inputTokens: 12, outputTokens: 5, cacheReadTokens: 30 } },
-      { seq: 1, type: 'assistant/message', usage: { inputTokens: 8, outputTokens: 3 } },
-    ])
     const usage = await request(port, token, 'GET', `/dsh/usage?sessionId=${session.id}`)
     assert.equal(usage.body.ok, true)
     assert.deepEqual(usage.body.usage, { session: session.id, input: 20, cacheRead: 30, output: 8 })
@@ -237,7 +254,7 @@ test('reverse DSH face: the sidecar drives a fake DSH web end to end; offline sa
     }
 
     // ── sessions this sidecar process did not mint are not speakable ──
-    const stranger = await request(port, token, 'GET', '/dsh/sessions/status?sessionId=dsh-never')
+    const stranger = await request(port, token, 'GET', '/dsh/sessions/status?sessionId=door-never')
     assert.equal(stranger.status, 404)
     assert.equal(stranger.body.error, 'session_not_found')
     const missingQuery = await request(port, token, 'GET', '/dsh/sessions/status')
@@ -258,7 +275,7 @@ test('reverse DSH face: the sidecar drives a fake DSH web end to end; offline sa
     await rm(root, { recursive: true, force: true })
   }
 
-  // ── the offline road: a dead DSH address answers the mapped word, not a hang ──
+  // ── the offline road: a dead door address answers the mapped word, not a hang ──
   const free = await new Promise((resolveFree) => {
     const probe = net.createServer()
     probe.listen(0, '127.0.0.1')
@@ -269,11 +286,12 @@ test('reverse DSH face: the sidecar drives a fake DSH web end to end; offline sa
   })
   const offlineRoot = await mkdtemp(join(tmpdir(), 'ag-sw-dsh-off-'))
   try {
+    await layDoorFile(join(offlineRoot, 'doors'), free)
     const offlineSidecar = startSidecar({
       SW_SIDECAR_DISCOVERY_FILE: join(offlineRoot, 'sidecar-discovery.json'),
       SW_SIDECAR_DATA_DIR: join(offlineRoot, 'data'),
       SW_SIDECAR_STDIN_SHUTDOWN: '1',
-      SW_DSH_WEB_URL: `http://127.0.0.1:${free}`,
+      SW_DSH_DOORS_DIR: join(offlineRoot, 'doors'),
     })
     await within(offlineSidecar.ready, 5000, 'offline sidecar never became ready')
     const offlineDiscovery = JSON.parse(await readFile(join(offlineRoot, 'sidecar-discovery.json'), 'utf8'))
@@ -298,20 +316,21 @@ test('reverse DSH face: the sidecar drives a fake DSH web end to end; offline sa
 })
 
 test('one sidecar, both directions: the DSH→AG and AG→DSH roads answer the same pinned shapes', async (t) => {
-  const fake = await startFakeDshWeb()
+  const fake = await startFakeDshDoor({ pid: process.pid, token: DOOR_TOKEN })
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-both-'))
   const project = join(root, 'project')
   await mkdir(join(project, '.superworker'), { recursive: true })
   const executorScript = join(root, 'executor-fake.mjs')
   await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
   const discoveryFile = join(root, 'sidecar-discovery.json')
+  await layDoorFile(join(root, 'doors'), fake.port())
 
   const sidecar = startSidecar({
     SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
     SW_SIDECAR_DATA_DIR: join(root, 'data'),
     SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
     SW_SIDECAR_STDIN_SHUTDOWN: '1',
-    SW_DSH_WEB_URL: fake.url(),
+    SW_DSH_DOORS_DIR: join(root, 'doors'),
   })
 
   try {

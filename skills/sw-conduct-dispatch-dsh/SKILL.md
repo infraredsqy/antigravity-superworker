@@ -19,9 +19,10 @@ the sidecar's reverse face (loopback, `Authorization: Bearer <token>` from
    instruction; `GET /dsh/sessions/status?sessionId=…` probes it; `POST /dsh/sessions/stop`
    `{"sessionId"}` cancels the active turn; `GET /dsh/usage?sessionId=…` sums its token spend.
    Only sessions this sidecar process minted are speakable (`session_not_found` otherwise).
-4. **Read the error words**: `dsh_offline` (DSH web not running — check `dsh web`),
-   `dsh_unauthorized` (the deployment refused the sidecar), `dsh_invalid_response`,
-   `dsh_refused`. Do not retry blindly; surface the word.
+4. **Read the error words**: `dsh_offline` (no live DSH door found — is `dsh web` running with
+   its superworker inbound door on?), `dsh_unauthorized` (the door refused the token),
+   `dsh_config_invalid`, `dsh_invalid_response`, `dsh_refused`. Do not retry blindly; surface
+   the word.
 5. **Close the handoff**: write the `.superworker/` handoff record for the node as the dispatch
    prompt instructs, so the conductor can settle and advance the line. DSH's own relay picks the
    result up through the record tree — never re-dispatch a cell another harness already holds.

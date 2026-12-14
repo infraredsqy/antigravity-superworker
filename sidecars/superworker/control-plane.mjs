@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises'
 import { timingSafeEqual } from 'node:crypto'
 import { isAbsolute } from 'node:path'
-import { createDshAdapter, defaultDshDeps, resolveDshWebConfig } from './dsh-adapter.mjs'
+import { createDshAdapter } from './dsh-adapter.mjs'
 import { isSessionState, nowSeconds } from './registry.mjs'
 
 /**
@@ -14,9 +14,13 @@ import { isSessionState, nowSeconds } from './registry.mjs'
  * the AG → DSH road): `POST /dsh/sessions/create` opens a DSH session on a registered project
  * (the same registration and record-tree gates as the executor sessions), `POST /dsh/sessions/wake`,
  * `GET /dsh/sessions/status` and `POST /dsh/sessions/stop` carry the opened session, and
- * `GET /dsh/usage` sums one session's spend off DSH's own journal. The answers reuse the pinned
+ * `GET /dsh/usage` reads one session's spend off DSH's own journal. The road runs through the
+ * DSH host's inbound local door — the adapter discovers it on demand by scanning the doors
+ * directory (`SW_DSH_DOOR_FILE` / `SW_DSH_DOORS_DIR` override for tests), so no address is
+ * configured here and no DSH-internal credential is ever read. The answers reuse the pinned
  * envelope and the pinned session shape; a verb the DSH road refused answers 200 with the mapped
- * error word (`dsh_offline`, `dsh_unauthorized`, `dsh_invalid_response`, `dsh_refused`) exactly
+ * error word (`dsh_offline`, `dsh_unauthorized`, `dsh_config_invalid`, `dsh_invalid_response`,
+ * `dsh_refused`) exactly
  * the way an executor failure does. DSH sessions are not the executor registry's — the reverse
  * face keeps its own in-memory table (id → project), so it speaks only for sessions this process
  * minted, and the registry file stays the AG sessions' alone.
@@ -28,6 +32,7 @@ const REQUEST_KEYS = ['path', 'project', 'sessionId', 'prompt', 'model']
 const DSH_ERROR_WORDS = {
   'dsh-offline': 'dsh_offline',
   'dsh-unauthorized': 'dsh_unauthorized',
+  'dsh-config-invalid': 'dsh_config_invalid',
   'dsh-invalid-response': 'dsh_invalid_response',
 }
 
@@ -65,9 +70,9 @@ export function createRequestHandler(ctx) {
   const fail = (status, error) => ({ status, body: { ok: false, protocolVersion, error } })
   const dshFail = (answer) => ({ status: 200, body: { ok: false, protocolVersion, error: DSH_ERROR_WORDS[answer.code] ?? 'dsh_refused' } })
 
-  /** The AG → DSH road: the adapter from the caller when one is injected, else the machine's. */
-  const dshWeb = ctx.dsh === undefined ? resolveDshWebConfig() : undefined
-  const dsh = ctx.dsh ?? (dshWeb === null ? null : createDshAdapter(defaultDshDeps(), dshWeb))
+  /** The AG → DSH road: the adapter from the caller when one is injected, else the machine's
+   * door client — discovery is the adapter's own on-demand scan, so nothing is resolved here. */
+  const dsh = ctx.dsh ?? createDshAdapter()
   const dshSessions = new Map()
 
   async function readBody(bodyText) {
@@ -201,7 +206,6 @@ export function createRequestHandler(ctx) {
 
       case '/dsh/sessions/create': {
         if (!isPost) return fail(405, 'method_not_allowed')
-        if (dsh === null) return { status: 200, body: { ok: false, protocolVersion, error: 'dsh_config_invalid' } }
         const target = typeof body.path === 'string' ? body.path : null
         if (target === null) return fail(400, 'invalid_body')
         if (!registry.isRegistered(target)) return fail(404, 'project_not_registered')
@@ -216,7 +220,6 @@ export function createRequestHandler(ctx) {
 
       case '/dsh/sessions/wake': {
         if (!isPost) return fail(405, 'method_not_allowed')
-        if (dsh === null) return { status: 200, body: { ok: false, protocolVersion, error: 'dsh_config_invalid' } }
         const tracked = typeof body.sessionId === 'string' ? dshSessions.get(body.sessionId) : undefined
         if (!tracked) return fail(404, 'session_not_found')
         const answer = await dsh.wake({ sessionId: body.sessionId, message: body.prompt })
@@ -228,7 +231,6 @@ export function createRequestHandler(ctx) {
 
       case '/dsh/sessions/status': {
         if (!isGet) return fail(405, 'method_not_allowed')
-        if (dsh === null) return { status: 200, body: { ok: false, protocolVersion, error: 'dsh_config_invalid' } }
         const id = parsedUrl.searchParams.get('sessionId')
         if (typeof id !== 'string' || id.length === 0) return fail(400, 'missing_session_id')
         const tracked = dshSessions.get(id)
@@ -248,7 +250,6 @@ export function createRequestHandler(ctx) {
 
       case '/dsh/sessions/stop': {
         if (!isPost) return fail(405, 'method_not_allowed')
-        if (dsh === null) return { status: 200, body: { ok: false, protocolVersion, error: 'dsh_config_invalid' } }
         const tracked = typeof body.sessionId === 'string' ? dshSessions.get(body.sessionId) : undefined
         if (!tracked) return fail(404, 'session_not_found')
         const answer = await dsh.stop({ sessionId: body.sessionId })
@@ -258,7 +259,6 @@ export function createRequestHandler(ctx) {
 
       case '/dsh/usage': {
         if (!isGet) return fail(405, 'method_not_allowed')
-        if (dsh === null) return { status: 200, body: { ok: false, protocolVersion, error: 'dsh_config_invalid' } }
         const id = parsedUrl.searchParams.get('sessionId')
         if (typeof id !== 'string' || id.length === 0) return fail(400, 'missing_session_id')
         if (!dshSessions.has(id)) return fail(404, 'session_not_found')

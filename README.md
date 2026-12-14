@@ -29,16 +29,18 @@ fake through `SW_SIDECAR_EXECUTOR_SCRIPT`.
 The cross-harness contract — discovery file, session shape, request and response envelopes — is
 pinned by `dsh-superworker/packages/superworker-core/fixtures/cross-harness/`.
 
-The same control plane carries the Phase 3 reverse face: `sidecars/superworker/dsh-adapter.mjs`
-is the AG → DSH mirror of the DSH host's Antigravity adapter — the five verbs `open / wake /
-status / stop / usage` ridden straight through the local DSH web interface (`dsh web /api`, the
-unary `client-request`/`server-response` envelope on `/api/<namespace>/<method>`). Discovery is
-explicit `SW_DSH_WEB_URL` verbatim, explicit `SW_DSH_WEB_PORT` on the loopback host, else the
-shipped default `http://127.0.0.1:3080`. Every call rides plain `node:http` with `agent: false`,
-so proxy environment variables cannot hijack the loopback. The endpoints are `POST
-/dsh/sessions/create`, `POST /dsh/sessions/wake`, `GET /dsh/sessions/status`, `POST
-/dsh/sessions/stop` and `GET /dsh/usage`; they speak the pinned envelope and session shape, and a
-refused road answers `dsh_offline` / `dsh_unauthorized` / `dsh_invalid_response` / `dsh_refused`.
+The same control plane carries the reverse face: `sidecars/superworker/dsh-adapter.mjs` is the
+AG → DSH client of the DSH host's inbound local door — the health read and the five verbs
+`open / wake / status / stop / usage`. Discovery scans `<dshHome>/superworker/doors/*.json`:
+`SW_DSH_DOOR_FILE` names one door file verbatim, `SW_DSH_DOORS_DIR` moves the directory, else
+the default is `<home>/.dsh/superworker/doors`. Each candidate is shape-checked and pid-checked,
+the latest-started live door wins, and an `ECONNREFUSED` / `401` / `403` clears the cache and
+re-reads the doors once. Every call rides plain `node:http` with `agent: false`, so proxy
+environment variables cannot hijack the loopback; the bearer token is the door file's own. The
+sidecar's endpoints are `POST /dsh/sessions/create`, `POST /dsh/sessions/wake`, `GET
+/dsh/sessions/status`, `POST /dsh/sessions/stop` and `GET /dsh/usage`; they speak the pinned
+envelope and session shape, and a refused road answers `dsh_offline` / `dsh_unauthorized` /
+`dsh_config_invalid` / `dsh_invalid_response` / `dsh_refused`.
 
 ## Verify
 
