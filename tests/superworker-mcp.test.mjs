@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
+const MCP_ENTRY = join(REPO_ROOT, 'mcp', 'superworker-mcp.mjs')
+
+function startMcpClient(env = {}) {
+  const child = spawn(process.execPath, [MCP_ENTRY], {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  })
+
+  const pending = new Map()
+  let stderr = ''
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (chunk) => { stderr += chunk })
+
+  const rl = createInterface({ input: child.stdout, crlfDelay: Infinity })
+  rl.on('line', (line) => {
+    if (!line.trim()) return
+    const msg = JSON.parse(line)
+    const entry = pending.get(msg.id)
+    if (entry) {
+      pending.delete(msg.id)
+      entry.resolve(msg)
+    }
+  })
+
+  let nextId = 1
+  function request(method, params = {}) {
+    const id = nextId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        reject(new Error(`Timed out waiting for response to ${method} (id=${id}). stderr: ${stderr}`))
+      }, 10000)
+      pending.set(id, {
+        resolve: (msg) => {
+          clearTimeout(timer)
+          resolve(msg)
+        },
+      })
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+    })
+  }
+
+  function notify(method, params = {}) {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+  }
+
+  async function close() {
+    rl.close()
+    child.stdin.end()
+    await new Promise((resolve) => {
+      child.once('close', resolve)
+      setTimeout(() => {
+        child.kill()
+        resolve()
+      }, 2000)
+    })
+  }
+
+  return { request, notify, close, getStderr: () => stderr }
+}
+
+test('superworker stdio MCP server handles handshake, help, cwd validation, workspace init/dag list, and error exit codes', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'ag-sw-mcp-home-'))
+  const workspace = await mkdtemp(join(tmpdir(), 'ag-sw-mcp-ws-'))
+  const client = startMcpClient({ HOME: home, USERPROFILE: home })
+
+  try {
+    // 1. Handshake & tools/list
+    const initResp = await client.request('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'test-client', version: '1.0.0' },
+    })
+    assert.equal(initResp.result.protocolVersion, '2025-03-26')
+    assert.equal(initResp.result.serverInfo.name, 'antigravity-superworker')
+
+    client.notify('notifications/initialized')
+
+    const pingResp = await client.request('ping')
+    assert.deepEqual(pingResp.result, {})
+
+    const listResp = await client.request('tools/list')
+    assert.equal(listResp.result.tools.length, 1)
+    const tool = listResp.result.tools[0]
+    assert.equal(tool.name, 'superworker')
+    assert.ok(tool.description.length > 0 && tool.description.length <= 450)
+    assert.deepEqual(Object.keys(tool.inputSchema.properties), ['word', 'args', 'help', 'cwd'])
+    assert.equal(tool.inputSchema.additionalProperties, false)
+
+    // 2. Help index without cwd
+    const helpResp = await client.request('tools/call', {
+      name: 'superworker',
+      arguments: { help: true },
+    })
+    assert.notEqual(helpResp.result.isError, true)
+    assert.match(helpResp.result.content[0].text, /dag/i)
+
+    // 3. Exact command help page (`dag list --help`) without cwd
+    const dagHelpResp = await client.request('tools/call', {
+      name: 'superworker',
+      arguments: { word: 'dag', args: ['list'], help: true },
+    })
+    assert.notEqual(dagHelpResp.result.isError, true)
+    assert.match(dagHelpResp.result.content[0].text, /dag list/i)
+
+    // 4. Workspace-scoped command rejects missing or relative cwd
+    const missingCwdResp = await client.request('tools/call', {
+      name: 'superworker',
+      arguments: { word: 'dag', args: ['list'] },
+    })
+    assert.equal(missingCwdResp.result.isError, true)
+    assert.match(missingCwdResp.result.content[0].text, /cwd.*absolute/i)
+
+    const relativeCwdResp = await client.request('tools/call', {
+      name: 'superworker',
+      arguments: { word: 'dag', args: ['list'], cwd: 'relative/path' },
+    })
+    assert.equal(relativeCwdResp.result.isError, true)
+    assert.match(relativeCwdResp.result.content[0].text, /cwd.*absolute/i)
+
+    // 5. Workspace init & dag list with absolute cwd
+    const initWsResp = await client.request('tools/call', {
+      name: 'superworker',
+      arguments: { word: 'init', args: [], cwd: workspace },
+    })
+    assert.notEqual(initWsResp.result.isError, true, initWsResp.result.content[0].text)
+    assert.ok(existsSync(join(workspace, '.superworker')), '.superworker directory should be created')
+
+    const dagListResp = await client.request('tools/call', {
+      name: 'superworker',
+      arguments: { word: 'dag', args: ['list'], cwd: workspace },
+    })
+    assert.notEqual(dagListResp.result.isError, true, dagListResp.result.content[0].text)
+
+    // 6. Invalid subcommand returns isError: true with exit code
+    const badCmdResp = await client.request('tools/call', {
+      name: 'superworker',
+      arguments: { word: 'dag', args: ['nonexistent-verb'], cwd: workspace },
+    })
+    assert.equal(badCmdResp.result.isError, true)
+    assert.match(badCmdResp.result.content[0].text, /\(exit code \d+\)/)
+
+    assert.equal(client.getStderr(), '')
+  } finally {
+    await client.close()
+    await rm(home, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
