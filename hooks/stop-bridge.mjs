@@ -203,7 +203,7 @@ export async function handleStopPayload(payload, options = {}) {
   const body = {
     sessionId: payload.conversationId,
     fullyIdle: true,
-    ...(typeof payload.terminationReason === 'string' ? { terminationReason: payload.terminationReason } : {}),
+    ...(typeof payload.terminationReason === 'string' && payload.terminationReason.length > 0 ? { terminationReason: payload.terminationReason } : {}),
     ...(typeof payload.error === 'string' && payload.error.length > 0 ? { error: payload.error } : {}),
   }
 

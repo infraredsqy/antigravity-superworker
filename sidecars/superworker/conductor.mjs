@@ -284,6 +284,7 @@ export async function createConductor(options = {}) {
   async function reuseSession(root, cell, request, host) {
     const known = cellSessions.get(cell)
     if (known === undefined) return null
+    if (known.host !== host) return null
     if ((rounds.get(known.sessionId) ?? 0) < 1) return null
     const woken = await wakeSession(known.sessionId, request.prompt, host)
     if (!woken.ok) {
@@ -330,17 +331,19 @@ export async function createConductor(options = {}) {
     })
     if (!reused && registry !== undefined) {
       const entry = registry.registerProject(root)
-      const session = {
-        id: sessionId,
-        project: root,
-        state: 'running',
-        createdAt: entry.registeredAt,
-        updatedAt: entry.registeredAt,
-        ...(typeof prompt === 'string' && prompt.length > 0 ? { lastPrompt: prompt } : {}),
-      }
-      registry.putSession(session)
       await registry.saveProjects()
-      await registry.saveSessions()
+      if (host === 'antigravity') {
+        const session = {
+          id: sessionId,
+          project: root,
+          state: 'running',
+          createdAt: entry.registeredAt,
+          updatedAt: entry.registeredAt,
+          ...(typeof prompt === 'string' && prompt.length > 0 ? { lastPrompt: prompt } : {}),
+        }
+        registry.putSession(session)
+        await registry.saveSessions()
+      }
     }
     await publishDiscovery()
   }

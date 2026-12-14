@@ -64,6 +64,33 @@
     return { ok: false, code: 'tool-refused', detail: textOf(error) }
   }
 
+  function postOutcome(path, payload) {
+    return request(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then(function (answer) {
+      if (answer.status === 200 && answer.body && typeof answer.body === 'object') {
+        if (answer.body.ok === true) return answer.body
+        if (answer.body.ok === false) {
+          var code = typeof answer.body.code === 'string' && answer.body.code.length > 0 ? answer.body.code : 'tool-refused'
+          var detail = typeof answer.body.detail === 'string'
+            ? answer.body.detail
+            : (typeof answer.body.error === 'string' ? answer.body.error : undefined)
+          return detail !== undefined ? { ok: false, code: code, detail: detail } : { ok: false, code: code }
+        }
+      }
+      var errDetail = answer.body && typeof answer.body.error === 'string' ? answer.body.error : 'transport-failed'
+      return { ok: false, code: 'tool-refused', detail: errDetail }
+    }, refusedOutcome)
+  }
+
+  function openDoor(payload) {
+    return postOutcome('/api/ui/open', payload).then(function (answer) {
+      return answer.ok === true ? { ok: true, text: '', session: answer.session } : answer
+    })
+  }
+
   /* ---- the port: every reading the panel draws, every write it makes ---- */
 
   function fetchFrame(workspaceRoot) {
@@ -128,16 +155,16 @@
       })
     },
     say: function (_sessionId, workspaceRoot, text, scope, cycle) {
-      return post('/api/ui/instruction', { root: workspaceRoot, action: 'add', text: text, scope: scope, cycle: cycle }).catch(refusedOutcome)
+      return postOutcome('/api/ui/instruction', { root: workspaceRoot, action: 'add', text: text, scope: scope, cycle: cycle })
     },
     write: function (verb, _sessionId, workspaceRoot, id) {
-      return post('/api/ui/instruction', { root: workspaceRoot, action: verb, id: id }).catch(refusedOutcome)
+      return postOutcome('/api/ui/instruction', { root: workspaceRoot, action: verb, id: id })
     },
     addSpark: function (_sessionId, workspaceRoot, title, note) {
-      return post('/api/ui/spark', { root: workspaceRoot, action: 'add', title: title, note: note }).catch(refusedOutcome)
+      return postOutcome('/api/ui/spark', { root: workspaceRoot, action: 'add', title: title, note: note })
     },
     dropSpark: function (_sessionId, workspaceRoot, id) {
-      return post('/api/ui/spark', { root: workspaceRoot, action: 'drop', id: id }).catch(refusedOutcome)
+      return postOutcome('/api/ui/spark', { root: workspaceRoot, action: 'drop', id: id })
     },
     readConfig: function (_sessionId, workspaceRoot) {
       return callApi('/api/ui/config?root=' + encodeURIComponent(workspaceRoot) + '&layer=project').then(function (answer) { return answer.config })
@@ -149,61 +176,46 @@
       return callApi('/api/ui/config?root=' + encodeURIComponent(workspaceRoot) + '&layer=global').then(function (answer) { return answer.config })
     },
     setConfig: function (_sessionId, workspaceRoot, key, value) {
-      return post('/api/ui/config', { root: workspaceRoot, layer: 'project', action: 'set', key: key, value: value }).catch(refusedOutcome)
+      return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'project', action: 'set', key: key, value: value })
     },
     unsetConfig: function (_sessionId, workspaceRoot, key) {
-      return post('/api/ui/config', { root: workspaceRoot, layer: 'project', action: 'unset', key: key }).catch(refusedOutcome)
+      return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'project', action: 'unset', key: key })
     },
     setLineConfig: function (_sessionId, workspaceRoot, cycle, key, value) {
-      return post('/api/ui/config', { root: workspaceRoot, layer: 'cycle', cycle: cycle, action: 'set', key: key, value: value }).catch(refusedOutcome)
+      return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'cycle', cycle: cycle, action: 'set', key: key, value: value })
     },
     unsetLineConfig: function (_sessionId, workspaceRoot, cycle, key) {
-      return post('/api/ui/config', { root: workspaceRoot, layer: 'cycle', cycle: cycle, action: 'unset', key: key }).catch(refusedOutcome)
+      return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'cycle', cycle: cycle, action: 'unset', key: key })
     },
     setGlobalConfig: function (_sessionId, workspaceRoot, key, value) {
-      return post('/api/ui/config', { root: workspaceRoot, layer: 'global', action: 'set', key: key, value: value }).catch(refusedOutcome)
+      return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'global', action: 'set', key: key, value: value })
     },
     unsetGlobalConfig: function (_sessionId, workspaceRoot, key) {
-      return post('/api/ui/config', { root: workspaceRoot, layer: 'global', action: 'unset', key: key }).catch(refusedOutcome)
+      return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'global', action: 'unset', key: key })
     },
     applyGlobalPreset: function (_sessionId, workspaceRoot, preset) {
-      return post('/api/ui/preset', { root: workspaceRoot, layer: 'global', action: 'apply', preset: preset }).catch(refusedOutcome)
+      return postOutcome('/api/ui/preset', { root: workspaceRoot, layer: 'global', action: 'apply', preset: preset })
     },
     resetGlobalConfig: function (_sessionId, workspaceRoot) {
-      return post('/api/ui/preset', { root: workspaceRoot, layer: 'global', action: 'reset' }).catch(refusedOutcome)
+      return postOutcome('/api/ui/preset', { root: workspaceRoot, layer: 'global', action: 'reset' })
     },
     backfillProjectPreset: function (_sessionId, workspaceRoot, preset) {
-      return post('/api/ui/preset', { root: workspaceRoot, layer: 'project', action: 'backfill', preset: preset }).catch(refusedOutcome)
+      return postOutcome('/api/ui/preset', { root: workspaceRoot, layer: 'project', action: 'backfill', preset: preset })
     },
     openNodeSession: function (_sessionId, workspaceRoot, cycle, node) {
-      return post('/api/ui/open', { root: workspaceRoot, kind: 'node', cycle: cycle, node: node }).then(
-        function (answer) { return answer.ok === false ? refusedOutcome(answer) : { ok: true, text: '', session: answer.session } },
-        refusedOutcome,
-      )
+      return openDoor({ root: workspaceRoot, kind: 'node', cycle: cycle, node: node })
     },
     consultMigration: function (_sessionId, workspaceRoot) {
-      return post('/api/ui/open', { root: workspaceRoot, kind: 'migration' }).then(
-        function (answer) { return answer.ok === false ? refusedOutcome(answer) : { ok: true, text: '', session: answer.session } },
-        refusedOutcome,
-      )
+      return openDoor({ root: workspaceRoot, kind: 'migration' })
     },
     consultRoute: function (_sessionId, workspaceRoot) {
-      return post('/api/ui/open', { root: workspaceRoot, kind: 'route' }).then(
-        function (answer) { return answer.ok === false ? refusedOutcome(answer) : { ok: true, text: '', session: answer.session } },
-        refusedOutcome,
-      )
+      return openDoor({ root: workspaceRoot, kind: 'route' })
     },
     consultConduct: function (_sessionId, workspaceRoot) {
-      return post('/api/ui/open', { root: workspaceRoot, kind: 'conduct' }).then(
-        function (answer) { return answer.ok === false ? refusedOutcome(answer) : { ok: true, text: '', session: answer.session } },
-        refusedOutcome,
-      )
+      return openDoor({ root: workspaceRoot, kind: 'conduct' })
     },
     consultUnassigned: function (_sessionId, workspaceRoot) {
-      return post('/api/ui/open', { root: workspaceRoot, kind: 'unassigned' }).then(
-        function (answer) { return answer.ok === false ? refusedOutcome(answer) : { ok: true, text: '', session: answer.session } },
-        refusedOutcome,
-      )
+      return openDoor({ root: workspaceRoot, kind: 'unassigned' })
     },
   }
 
@@ -314,19 +326,40 @@
   function workspaceSource() {
     var listeners = new Set()
     var snapshot = { items: [] }
+    var hostUris = []
+    var lastRemote = null
     var publish = function () { for (var listener of listeners) listener() }
     var same = function (left, right) { return JSON.stringify(left) === JSON.stringify(right) }
 
-    var hostPaths = function () {
-      var uris = window.sidecar && typeof window.sidecar.getWorkspaceUris === 'function'
-        ? window.sidecar.getWorkspaceUris()
-        : []
-      if (!Array.isArray(uris)) return []
-      return uris.map(function (uri) {
-        if (typeof uri !== 'string') return null
-        var raw = uri.startsWith('file:///') ? decodeURIComponent(uri.slice('file://'.length)) : uri
-        return raw.replace(/[\\/]+$/, '')
-      }).filter(function (path) { return typeof path === 'string' && path.length > 0 })
+    var parseHostUri = function (uri) {
+      if (typeof uri !== 'string') return null
+      var raw = uri
+      if (uri.startsWith('file:///')) {
+        var sliced = uri.slice('file://'.length)
+        try { raw = decodeURIComponent(sliced) } catch (_error) { raw = sliced }
+        raw = raw.replace(/^\/([a-zA-Z]:\/)/, '$1')
+      }
+      raw = raw.replace(/[\\/]+$/, '')
+      return raw.length > 0 ? raw : null
+    }
+
+    var workspaceKey = function (path) {
+      var normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
+      return /^[a-zA-Z]:(\/|$)/.test(normalized) ? normalized.toLowerCase() : normalized
+    }
+
+    var mergeSessionIds = function (existing, incoming) {
+      var out = []
+      var seenIds = {}
+      ;[existing || [], incoming || []].forEach(function (list) {
+        list.forEach(function (id) {
+          if (typeof id === 'string' && id.length > 0 && !seenIds[id]) {
+            seenIds[id] = true
+            out.push(id)
+          }
+        })
+      })
+      return out
     }
 
     var titleOf = function (path) {
@@ -339,38 +372,62 @@
       var seen = {}
       /* The host's open workspace is this seat's own bucket: the pseudo session rides in its
        * sessionIds, so the panel reads it before anything is picked. */
-      hostPaths().forEach(function (path) {
-        seen[path] = true
-        items.push({ workspaceId: path, path: path, title: titleOf(path), sessionIds: [SESSION_ID] })
+      hostUris.map(parseHostUri).filter(function (path) { return path !== null }).forEach(function (path) {
+        var key = workspaceKey(path)
+        if (seen[key]) return
+        var entry = { workspaceId: path, path: path, title: titleOf(path), sessionIds: [SESSION_ID] }
+        seen[key] = entry
+        items.push(entry)
       })
       var remote = answer && Array.isArray(answer.items) ? answer.items : []
       remote.forEach(function (item) {
         if (!item || typeof item.path !== 'string' || item.path.length === 0) return
         var path = item.path.replace(/[\\/]+$/, '')
-        if (seen[path]) {
-          items.forEach(function (held) {
-            if (held.path === path && Array.isArray(item.sessionIds)) held.sessionIds = item.sessionIds
-          })
+        var key = workspaceKey(path)
+        var incomingIds = Array.isArray(item.sessionIds) ? item.sessionIds : []
+        if (seen[key]) {
+          seen[key].sessionIds = mergeSessionIds(seen[key].sessionIds, incomingIds)
           return
         }
-        seen[path] = true
-        items.push({
+        var entry = {
           workspaceId: path,
           path: path,
           title: typeof item.title === 'string' && item.title.length > 0 ? item.title : titleOf(path),
-          sessionIds: Array.isArray(item.sessionIds) ? item.sessionIds : [],
-        })
+          sessionIds: mergeSessionIds([], incomingIds),
+        }
+        seen[key] = entry
+        items.push(entry)
       })
       return { items: items }
     }
 
+    var recompute = function () {
+      var next = merge(lastRemote)
+      if (!same(snapshot, next)) {
+        snapshot = next
+        publish()
+      }
+    }
+
+    var applyHostUris = function (uris) {
+      if (!Array.isArray(uris)) return
+      hostUris = uris.slice()
+      recompute()
+    }
+
+    if (window.sidecar && typeof window.sidecar.getWorkspaceUris === 'function') {
+      var result = window.sidecar.getWorkspaceUris()
+      if (Array.isArray(result)) applyHostUris(result)
+      else if (result && typeof result.then === 'function') result.then(applyHostUris, function () {})
+    }
+    if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {
+      window.sidecar.onWorkspaceChange(applyHostUris)
+    }
+
     var refresh = function () {
       return callApi('/api/ui/workspaces').then(function (answer) {
-        var next = merge(answer)
-        if (!same(snapshot, next)) {
-          snapshot = next
-          publish()
-        }
+        lastRemote = answer
+        recompute()
       }).catch(function () { /* an absent list keeps the last one; the selector hides itself */ })
     }
     refresh()

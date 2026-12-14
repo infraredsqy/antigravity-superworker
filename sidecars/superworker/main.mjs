@@ -184,7 +184,7 @@ async function startSdkUi(gateway) {
     return new Response(answer.body, { contentType: answer.contentType, status: answer.status, headers: answer.headers })
   }
   for (const path of gateway.pages) app.page(path, pageOf(path))
-  for (const path of ['/theme.css', '/shell.js', '/preload.js', '/app.js', '/app.css']) app.page(path, pageOf(path))
+  for (const path of ['/theme.css', '/shell.js', '/app.js', '/app.css']) app.page(path, pageOf(path))
   /* The SDK hands an api handler one `data` argument; its exact shape is not part of a published
    * contract, so both spellings seen in the wild merge defensively — a flat bag of strings for the
    * query, a nested `body` object for the JSON payload. */

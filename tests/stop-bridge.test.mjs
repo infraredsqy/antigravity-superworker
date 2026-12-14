@@ -226,3 +226,35 @@ test('CLI child process knocks bridge on stdin Stop event and outputs {}', async
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('empty terminationReason is omitted from the stop-bridge POST body', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-empty-reason-'))
+  const bridge = await startStubBridge((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, action: 'settled' }))
+  })
+  try {
+    await writeStopDiscovery(root, {
+      kind: 'superworker-stop-callback',
+      port: bridge.port,
+      path: '/superworker/stop',
+      cookie: 'sw_stop',
+      token: 'tok-empty-reason',
+    })
+    const results = await handleStopPayload({
+      conversationId: 'conv-empty-reason',
+      fullyIdle: true,
+      terminationReason: '',
+      error: '',
+      workspacePaths: [root],
+    })
+    assert.equal(results.length, 1)
+    assert.equal(results[0].ok, true)
+    assert.equal(bridge.requests.length, 1)
+    assert.equal('terminationReason' in bridge.requests[0].body, false)
+    assert.equal('error' in bridge.requests[0].body, false)
+  } finally {
+    await bridge.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

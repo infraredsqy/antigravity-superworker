@@ -72,7 +72,7 @@ const PALETTE = `body {
   --dsw-alias-tooltip-bg: color-mix(in srgb, var(--background, rgb(21, 21, 23)) 70%, var(--foreground, rgb(249, 250, 251)));
   --dsw-specific-menu: color-mix(in srgb, var(--card, var(--background, rgb(21, 21, 23))) 45%, transparent);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l4);
-  color-scheme: dark;
+  color-scheme: light dark;
 }
 `
 

@@ -751,3 +751,54 @@ test('a plain Node child assembles the conductor: the panel door drives a line a
   assert.equal(code, 0, 'the child exits cleanly')
   assert.equal(existsSync(join(dataDir, 'conduct-stop.json')), false, 'the record is withdrawn at exit')
 })
+
+test('cross-host rework skips mismatched wake and only antigravity sessions are persisted in registry', async (t) => {
+  const door = await startFakeDshDoor({ pid: process.pid })
+  t.after(() => door.stop())
+  const doorFile = join(tmpdir(), `ag-sw-conduct-cross-host-${process.pid}-${Date.now()}.json`)
+  await writeFile(
+    doorFile,
+    JSON.stringify({
+      kind: 'superworker-dsh-door',
+      protocolVersion: '1',
+      pid: process.pid,
+      profile: 'web',
+      port: door.port(),
+      host: '127.0.0.1',
+      token: 'fake-door-token-0123456789abcdef',
+      startedAt: new Date().toISOString(),
+    }),
+    'utf8',
+  )
+  t.after(() => rm(doorFile, { force: true }))
+
+  const s = await sandbox(t, { env: { SW_DSH_DOOR_FILE: doorFile } })
+  const line = await twoLegLine(s.engine, 'host-switch')
+
+  // First round on antigravity: session is opened and persisted in AG registry.
+  const firstAdvance = await s.conduct.advance({ root: s.project, cycle: line.id })
+  assert.equal(firstAdvance.ok, true)
+  assert.deepEqual(firstAdvance.sessions, ['ag-1'])
+  assert.ok(s.registry.getSession('ag-1') !== undefined)
+
+  // End round 1 so rounds >= 1, then rework on dsh.
+  await s.conduct.stopNotice({ sessionId: 'ag-1', fullyIdle: true })
+  const rework = await s.conduct.dispatchCell({
+    root: s.project,
+    cycle: line.id,
+    node: line.first.id,
+    host: 'dsh',
+    rework: true,
+  })
+  assert.equal(rework.ok, true)
+  assert.equal(rework.host, 'dsh')
+  assert.equal(rework.session, 'door-1')
+
+  // AG executor wake must not be called for a cross-host rework, and DSH door wake must not be called for ag-1.
+  assert.equal(s.executor.woken.length, 0)
+  assert.equal(door.state.wakes.length, 0)
+  assert.equal(door.state.opens.length, 1)
+
+  // DSH session must not be written into AG's sessions.json registry.
+  assert.equal(s.registry.getSession('door-1'), undefined)
+})
