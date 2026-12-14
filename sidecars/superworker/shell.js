@@ -467,6 +467,7 @@
         windows: ui.NO_WINDOWS,
         knownSessions: knownSessionsOf(items),
         includeGlobalSettings: true,
+        host: 'antigravity',
       })
     }
     /* The known-session set is read once at mount (it is the panel's static prop), so the first

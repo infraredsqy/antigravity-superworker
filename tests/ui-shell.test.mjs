@@ -118,6 +118,7 @@ test('workspaceSource handles async getWorkspaceUris, Windows file:///c%3A/... n
   })
 
   assert.ok(sandbox.mounted, 'panel mounted once workspaces arrived')
+  assert.equal(sandbox.mounted.host, 'antigravity')
   const items = sandbox.mounted.workspaces.getSnapshot().items
   assert.equal(items.length, 1, 'host Windows URI and registered backslash path deduplicate to one item')
   assert.equal(items[0].path, 'c:/Users/inf_NAS/dsh-superworker')

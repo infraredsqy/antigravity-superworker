@@ -14164,6 +14164,10 @@ var SuperworkerUI = (function(exports) {
 		"failure.prompt-missing": "The dispatch prompt for this cell is not in the record ({detail}): dispatch first, then open a session.",
 		"failure.open-failed": "The session did not open: {detail}",
 		"failure.dispatch-refused": "The dispatch did not complete: {detail}",
+		"failure.host-workspace-unregistered": "The target host has not opened this workspace yet — open the folder once in that app first: {detail}",
+		"failure.host-offline": "The target host is offline or unreachable — launch it before dispatching: {detail}",
+		"failure.host-auth-failed": "Target host authentication failed — restart the host app or refresh its control-plane token: {detail}",
+		"failure.host-approval-required": "The target host requires manual command approval — switch its execution policy to unattended and retry: {detail}",
 		"failure.no-operation": "This channel has no {detail} operation.",
 		"failure.not-connected": "This deployment is not connected to the Superworker record service, so records cannot be read.",
 		"failure.no-write-channel": "This deployment has no usable write channel.",
@@ -14254,7 +14258,26 @@ var SuperworkerUI = (function(exports) {
 		"tour.stage.go.answer.idea": "Sparks",
 		"tour.stage.go.answer.ideaText": " is where you jot down ideas: pick one and it turns into a plan node in a click.",
 		"tour.stage.go.placeholder": "Say what you have in mind…",
-		"tour.stage.go.idea": "Add a dark mode to my blog"
+		"tour.stage.go.idea": "Add a dark mode to my blog",
+		"notice.door": "Usage notice",
+		"notice.title": "Usage Notice",
+		"notice.body": "Superworker runs tasks autonomously in child sessions. Before starting, review the requirements and limits for this host.",
+		"notice.ok": "Got it",
+		"notice.host.dsh": "DeepSeek Harness",
+		"notice.host.antigravity": "Antigravity",
+		"notice.dsh.i1.title": "Enable full permissions",
+		"notice.dsh.i1.desc": "Enable full permissions in DeepSeek Harness settings so child sessions are not interrupted by approval prompts.",
+		"notice.dsh.i2.title": "Keep the app open",
+		"notice.dsh.i2.desc": "Background auto-advance is driven by the host panel. Keep DeepSeek Harness open while a pipeline is running.",
+		"notice.ag.i1.title": "Enable unattended policy (Turbo)",
+		"notice.ag.i1.desc": "Set the terminal execution policy to unattended so child sessions are not blocked by confirmation dialogs.",
+		"notice.ag.i2.title": "Open new workspaces in the app first",
+		"notice.ag.i2.desc": "Antigravity cannot register a new workspace directory via API. Open the folder once in the app before first use or cross-host dispatch.",
+		"notice.ag.i3.title": "Keep the app open",
+		"notice.ag.i3.desc": "Auto-advance and cross-host dispatch require the local app to stay online. Keep Antigravity open while running.",
+		"tour.notice.title": "Before You Start",
+		"tour.notice.hint.lead": "* Click",
+		"tour.notice.hint.tail": "at top right anytime to reopen"
 	};
 	//#endregion
 	//#region src/client/locales/zh.ts
@@ -14683,6 +14706,10 @@ var SuperworkerUI = (function(exports) {
 		"failure.prompt-missing": "这一格的派发提示不在记录里（{detail}）：先派发，再开会话。",
 		"failure.open-failed": "会话没有开成：{detail}",
 		"failure.dispatch-refused": "派发没有完成：{detail}",
+		"failure.host-workspace-unregistered": "目标宿主尚未打开过该工作区，请先在对应应用中打开一次该目录：{detail}",
+		"failure.host-offline": "目标宿主未启动或无法连接，请先启动对应应用后再派发：{detail}",
+		"failure.host-auth-failed": "目标宿主鉴权失败，请重启宿主应用或检查控制面凭据：{detail}",
+		"failure.host-approval-required": "目标宿主的命令执行策略需要人工确认，请在对应应用中切换为全自动策略后重试：{detail}",
 		"failure.no-operation": "这条通道上没有 {detail} 这个操作。",
 		"failure.not-connected": "该部署未连接记录服务，无法读取记录。",
 		"failure.no-write-channel": "该部署没有可用的写入通道。",
@@ -14773,7 +14800,26 @@ var SuperworkerUI = (function(exports) {
 		"tour.stage.go.answer.idea": "「灵感」",
 		"tour.stage.go.answer.ideaText": "是随手记点子的地方，挑中了一键就变成计划节点。",
 		"tour.stage.go.placeholder": "说出你的想法…",
-		"tour.stage.go.idea": "给我的博客加上暗色模式"
+		"tour.stage.go.idea": "给我的博客加上暗色模式",
+		"notice.door": "使用须知",
+		"notice.title": "使用须知",
+		"notice.body": "超级工坊会在子对话中全自动推进任务。开始之前，请先了解当前平台的运行要求与限制。",
+		"notice.ok": "知道了",
+		"notice.host.dsh": "DeepSeek Harness",
+		"notice.host.antigravity": "Antigravity",
+		"notice.dsh.i1.title": "开启完全权限",
+		"notice.dsh.i1.desc": "在 DeepSeek Harness 设置中开启完全权限，避免子会话自动推进时被审批弹窗打断。",
+		"notice.dsh.i2.title": "保持应用开启",
+		"notice.dsh.i2.desc": "后台节点自动推进由宿主面板驱动，管线运行期间请保持 DeepSeek Harness 打开。",
+		"notice.ag.i1.title": "开启无值守策略（Turbo）",
+		"notice.ag.i1.desc": "将终端执行策略设为无值守，避免子会话执行命令时被确认弹窗打断。",
+		"notice.ag.i2.title": "新工作区先在应用内打开一次",
+		"notice.ag.i2.desc": "Antigravity 无法通过接口自动注册新工作区目录，首次使用或跨宿主派发前请先打开该文件夹一次。",
+		"notice.ag.i3.title": "保持应用开启",
+		"notice.ag.i3.desc": "自动推进与跨宿主派发依赖本机应用在线，运行期间请保持 Antigravity 打开。",
+		"tour.notice.title": "运行前的小须知",
+		"tour.notice.hint.lead": "* 随时点右上角",
+		"tour.notice.hint.tail": "再次查看本须知"
 	};
 	//#endregion
 	//#region src/client/locales/index.ts
@@ -15324,6 +15370,10 @@ var SuperworkerUI = (function(exports) {
 		"prompt-missing": "failure.prompt-missing",
 		"open-failed": "failure.open-failed",
 		"dispatch-refused": "failure.dispatch-refused",
+		"host-workspace-unregistered": "failure.host-workspace-unregistered",
+		"host-offline": "failure.host-offline",
+		"host-auth-failed": "failure.host-auth-failed",
+		"host-approval-required": "failure.host-approval-required",
 		"no-operation": "failure.no-operation",
 		"not-connected": "failure.not-connected",
 		"no-write-channel": "failure.no-write-channel",
@@ -21196,6 +21246,154 @@ var SuperworkerUI = (function(exports) {
 		})));
 	}
 	//#endregion
+	//#region src/client/notice.tsx
+	const HOST_SPECS = {
+		dsh: {
+			name: "notice.host.dsh",
+			items: [{
+				title: "notice.dsh.i1.title",
+				desc: "notice.dsh.i1.desc"
+			}, {
+				title: "notice.dsh.i2.title",
+				desc: "notice.dsh.i2.desc"
+			}]
+		},
+		antigravity: {
+			name: "notice.host.antigravity",
+			items: [
+				{
+					title: "notice.ag.i1.title",
+					desc: "notice.ag.i1.desc"
+				},
+				{
+					title: "notice.ag.i2.title",
+					desc: "notice.ag.i2.desc"
+				},
+				{
+					title: "notice.ag.i3.title",
+					desc: "notice.ag.i3.desc"
+				}
+			]
+		}
+	};
+	function HostIcon(props) {
+		if (props.host === "antigravity") return import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
+			width: "14",
+			height: "14",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.35"
+		}, import_react.createElement("path", {
+			d: "M8 2.2 13.2 13H9.9L8 9l-1.9 4H2.8L8 2.2Z",
+			strokeLinejoin: "round"
+		}));
+		return import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
+			width: "14",
+			height: "14",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.35"
+		}, import_react.createElement("rect", {
+			x: "2.2",
+			y: "2.8",
+			width: "11.6",
+			height: "10.4",
+			rx: "2"
+		}), import_react.createElement("path", {
+			d: "M5 6.4l2 1.6-2 1.6M8.3 9.6h2.7",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		}));
+	}
+	function NoticeDoor(props) {
+		const word = useT()("notice.door");
+		return import_react.createElement("button", {
+			type: "button",
+			className: "superworker-gear",
+			id: "superworker-notice-door",
+			"aria-label": word,
+			title: word,
+			"aria-pressed": props.active,
+			onClick: props.onPress
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
+			width: "16",
+			height: "16",
+			"aria-hidden": "true",
+			fill: "none",
+			strokeWidth: "1.3"
+		}, import_react.createElement("circle", {
+			cx: "8",
+			cy: "8",
+			r: "6.1",
+			stroke: "currentColor"
+		}), import_react.createElement("path", {
+			d: "M8 7.4v4.1",
+			stroke: "currentColor",
+			strokeLinecap: "round"
+		}), import_react.createElement("circle", {
+			cx: "8",
+			cy: "4.9",
+			r: "0.7",
+			fill: "currentColor"
+		})));
+	}
+	function UsageNoticeStage(props) {
+		const t = useT();
+		const state = props.state ?? "on";
+		const spec = HOST_SPECS[props.host];
+		const sceneClass = `superworker-tour-scene${state === "on" ? " is-on" : state === "past" ? " is-past" : ""}`;
+		return import_react.createElement("div", { className: sceneClass }, import_react.createElement("div", {
+			className: "superworker-notice-stage",
+			"data-host": props.host
+		}, import_react.createElement("div", {
+			className: "superworker-notice-glow",
+			"aria-hidden": "true"
+		}), import_react.createElement("header", { className: "superworker-notice-bar" }, import_react.createElement("span", {
+			className: "superworker-notice-icon",
+			"aria-hidden": "true"
+		}, import_react.createElement(HostIcon, { host: props.host })), import_react.createElement("span", { className: "superworker-notice-name" }, t(spec.name))), import_react.createElement("div", {
+			className: "superworker-notice-grid",
+			"data-count": spec.items.length
+		}, spec.items.map((item, index) => import_react.createElement("div", {
+			className: "superworker-notice-item",
+			key: item.title
+		}, import_react.createElement("div", { className: "superworker-notice-item-head" }, import_react.createElement("span", { className: "superworker-notice-num" }, String(index + 1).padStart(2, "0")), import_react.createElement("span", { className: "superworker-notice-item-title" }, t(item.title))), import_react.createElement("p", { className: "superworker-notice-item-desc" }, t(item.desc)))))));
+	}
+	function UsageNoticeDialog(props) {
+		const t = useT();
+		const { host, onClose } = props;
+		const closeRef = import_react.useRef(null);
+		import_react.useEffect(() => {
+			closeRef.current?.focus();
+		}, []);
+		import_react.useEffect(() => {
+			const onKey = (event) => {
+				if (event.key === "Escape") onClose();
+			};
+			document.addEventListener("keydown", onKey);
+			return () => document.removeEventListener("keydown", onKey);
+		}, [onClose]);
+		return import_react.createElement("div", {
+			className: "superworker-tour-mask",
+			onClick: (event) => {
+				if (event.target === event.currentTarget) onClose();
+			}
+		}, import_react.createElement("div", {
+			className: "superworker-tour is-notice",
+			role: "dialog",
+			"aria-modal": "true",
+			"aria-labelledby": "superworker-notice-title"
+		}, import_react.createElement("div", { className: "superworker-tour-body" }, import_react.createElement("div", { className: "superworker-tour-stage" }, import_react.createElement(UsageNoticeStage, { host }))), import_react.createElement("div", { className: "superworker-tour-copy" }, import_react.createElement("div", { className: "superworker-tour-words is-on" }, import_react.createElement("h2", { id: "superworker-notice-title" }, t("notice.title")), import_react.createElement("p", null, t("notice.body")))), import_react.createElement("div", { className: "superworker-tour-foot" }, import_react.createElement("button", {
+			type: "button",
+			ref: closeRef,
+			className: "superworker-tour-btn is-primary superworker-tour-skip",
+			onClick: onClose
+		}, t("notice.ok")))));
+	}
+	//#endregion
 	//#region src/client/tour-scenes.tsx
 	function sceneClass(screen, state) {
 		if (state === "off") return `superworker-tour-scene ${screen}`;
@@ -21666,10 +21864,11 @@ var SuperworkerUI = (function(exports) {
 	}
 	//#endregion
 	//#region src/client/tour.tsx
-	const SCREENS = 6;
+	const SCREENS = 7;
 	function TourDialog(props) {
 		const t = useT();
 		const { canStart, busy, onStart, onSkip } = props;
+		const host = props.host ?? "dsh";
 		const [nav, setNav] = import_react.useState({
 			step: 0,
 			from: 0,
@@ -21679,7 +21878,7 @@ var SuperworkerUI = (function(exports) {
 		const start = import_react.useRef(null);
 		const go = import_react.useCallback((to) => {
 			setNav((now) => {
-				const step = Math.min(Math.max(to, 0), 5);
+				const step = Math.min(Math.max(to, 0), 6);
 				if (step === now.step) return now;
 				return {
 					step,
@@ -21689,7 +21888,7 @@ var SuperworkerUI = (function(exports) {
 			});
 		}, []);
 		const first = nav.step === 0;
-		const last = nav.step === 5;
+		const last = nav.step === 6;
 		import_react.useEffect(() => {
 			next.current?.focus();
 		}, []);
@@ -21738,10 +21937,13 @@ var SuperworkerUI = (function(exports) {
 			onPick: (name) => {
 				props.onPreset?.(name);
 			}
-		}), import_react.createElement(TourSceneWelcome, { state: sceneState(1) }), import_react.createElement(TourScenePlus, { state: sceneState(2) }), import_react.createElement(TourSceneCurrent, { state: sceneState(3) }), import_react.createElement(TourSceneOverview, { state: sceneState(4) }), import_react.createElement(TourSceneGo, { state: sceneState(5) }))), import_react.createElement("div", {
+		}), import_react.createElement(TourSceneWelcome, { state: sceneState(1) }), import_react.createElement(UsageNoticeStage, {
+			host,
+			state: sceneState(2)
+		}), import_react.createElement(TourScenePlus, { state: sceneState(3) }), import_react.createElement(TourSceneCurrent, { state: sceneState(4) }), import_react.createElement(TourSceneOverview, { state: sceneState(5) }), import_react.createElement(TourSceneGo, { state: sceneState(6) }))), import_react.createElement("div", {
 			className: "superworker-tour-copy",
 			"aria-live": "polite"
-		}, import_react.createElement("div", { className: words(0) }, import_react.createElement("h2", { id: "superworker-tour-title-0" }, t("tour.preset.title")), import_react.createElement("p", null, t("tour.preset.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.preset.hint"))), import_react.createElement("div", { className: words(1) }, import_react.createElement("h2", { id: "superworker-tour-title-1" }, t("tour.s1.title")), import_react.createElement("p", null, t("tour.s1.body1"), import_react.createElement("br", null), t("tour.s1.body2"))), import_react.createElement("div", { className: words(2) }, import_react.createElement("h2", { id: "superworker-tour-title-2" }, t("tour.s2.title")), import_react.createElement("p", null, t("tour.s2.lead")), import_react.createElement("ul", { className: "superworker-tour-list" }, import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd" }, "/sw-route"), " ", t("tour.s2.route")), import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd is-conduct" }, "/sw-conduct"), " ", t("tour.s2.conduct")))), import_react.createElement("div", { className: words(3) }, import_react.createElement("h2", { id: "superworker-tour-title-3" }, t("tour.s3.title")), import_react.createElement("p", null, t("tour.s3.body"))), import_react.createElement("div", { className: words(4) }, import_react.createElement("h2", { id: "superworker-tour-title-4" }, t("tour.s4.title")), import_react.createElement("p", null, t("tour.s4.body"), import_react.createElement("span", { className: "superworker-tour-nw" }, t("tour.s4.name")), t("tour.s4.tail"))), import_react.createElement("div", { className: `${words(5)} superworker-tour-words--end` }, import_react.createElement("div", { className: "superworker-tour-words-main" }, import_react.createElement("h2", { id: "superworker-tour-title-5" }, t("tour.s5.title")), import_react.createElement("p", null, t("tour.s5.body1"), import_react.createElement("br", null), t("tour.s5.body2"))), import_react.createElement("button", {
+		}, import_react.createElement("div", { className: words(0) }, import_react.createElement("h2", { id: "superworker-tour-title-0" }, t("tour.preset.title")), import_react.createElement("p", null, t("tour.preset.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.preset.hint"))), import_react.createElement("div", { className: words(1) }, import_react.createElement("h2", { id: "superworker-tour-title-1" }, t("tour.s1.title")), import_react.createElement("p", null, t("tour.s1.body1"), import_react.createElement("br", null), t("tour.s1.body2"))), import_react.createElement("div", { className: words(2) }, import_react.createElement("h2", { id: "superworker-tour-title-2" }, t("tour.notice.title")), import_react.createElement("p", null, t("notice.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.notice.hint.lead"), " ", import_react.createElement("b", null, "i"), " ", t("tour.notice.hint.tail"))), import_react.createElement("div", { className: words(3) }, import_react.createElement("h2", { id: "superworker-tour-title-3" }, t("tour.s2.title")), import_react.createElement("p", null, t("tour.s2.lead")), import_react.createElement("ul", { className: "superworker-tour-list" }, import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd" }, "/sw-route"), " ", t("tour.s2.route")), import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd is-conduct" }, "/sw-conduct"), " ", t("tour.s2.conduct")))), import_react.createElement("div", { className: words(4) }, import_react.createElement("h2", { id: "superworker-tour-title-4" }, t("tour.s3.title")), import_react.createElement("p", null, t("tour.s3.body"))), import_react.createElement("div", { className: words(5) }, import_react.createElement("h2", { id: "superworker-tour-title-5" }, t("tour.s4.title")), import_react.createElement("p", null, t("tour.s4.body"), import_react.createElement("span", { className: "superworker-tour-nw" }, t("tour.s4.name")), t("tour.s4.tail"))), import_react.createElement("div", { className: `${words(6)} superworker-tour-words--end` }, import_react.createElement("div", { className: "superworker-tour-words-main" }, import_react.createElement("h2", { id: "superworker-tour-title-6" }, t("tour.s5.title")), import_react.createElement("p", null, t("tour.s5.body1"), import_react.createElement("br", null), t("tour.s5.body2"))), import_react.createElement("button", {
 			type: "button",
 			className: "superworker-tour-btn is-primary",
 			ref: start,
@@ -21798,7 +22000,7 @@ var SuperworkerUI = (function(exports) {
 			ref: next,
 			disabled: last,
 			onClick: () => {
-				if (nav.step + 1 === 5) start.current?.focus();
+				if (nav.step + 1 === 6) start.current?.focus();
 				go(nav.step + 1);
 			}
 		}, import_react.createElement("svg", {
@@ -22576,6 +22778,8 @@ var SuperworkerUI = (function(exports) {
 		const [deleting, setDeleting] = import_react.useState(null);
 		const [coreGuideVersion, setCoreGuideVersion] = usePreference(guideVersionOf(stored, CORE_GUIDE_ID));
 		const [guideDoor, setGuideDoor] = import_react.useState(false);
+		const [noticeOpen, setNoticeOpen] = import_react.useState(false);
+		const host = props.host ?? "dsh";
 		const [guideGlobalReading, setGuideGlobalReading] = import_react.useState(null);
 		const [guideGlobalTick, setGuideGlobalTick] = import_react.useState(0);
 		const guideMemory = preferences.status === "loading" ? "pending" : preferences.status === "ready" ? "answer" : preferences.settled || props.prefs === void 0 ? "default" : "pending";
@@ -23009,9 +23213,24 @@ var SuperworkerUI = (function(exports) {
 		}, items.map((item) => import_react.createElement("option", {
 			key: item.workspaceId,
 			value: item.workspaceId
-		}, item.title)), import_react.createElement("option", { value: "" }, t("workspace.ungrouped")))))), import_react.createElement("div", { className: "superworker-head-right" }, import_react.createElement(GuideDoor, {
+		}, item.title)), import_react.createElement("option", { value: "" }, t("workspace.ungrouped")))))), import_react.createElement("div", { className: "superworker-head-right" }, import_react.createElement(NoticeDoor, {
+			active: noticeOpen,
+			onPress: () => {
+				setNoticeOpen((open) => {
+					const next = !open;
+					if (next) setGuideDoor(false);
+					return next;
+				});
+			}
+		}), import_react.createElement(GuideDoor, {
 			active: guideOpen,
-			onPress: () => setGuideDoor((open) => !open)
+			onPress: () => {
+				setGuideDoor((open) => {
+					const next = !open;
+					if (next) setNoticeOpen(false);
+					return next;
+				});
+			}
 		}), props.includeGlobalSettings === true || (nothing === null || noRecord) && legacy === null ? import_react.createElement(SettingsDoor, {
 			active: effectiveTab === "config",
 			onPress: pressSettings
@@ -23151,6 +23370,7 @@ var SuperworkerUI = (function(exports) {
 			onRoute: consultRoute,
 			onConduct: consultConduct
 		})) : null), note === null ? null : import_react.createElement("p", { className: "superworker-innone" }, note.kind === "said" ? note.text : failureWord(t, note.failure)), guideOpen ? import_react.createElement(TourDialog, {
+			host,
 			canStart: workspaceRoot !== "" && !pickedNone,
 			busy: consulting,
 			canPreset: !pickedNone,
@@ -23158,6 +23378,9 @@ var SuperworkerUI = (function(exports) {
 			onPreset: onGuidePreset,
 			onStart: startFromGuide,
 			onSkip: closeGuide
+		}) : null, noticeOpen ? import_react.createElement(UsageNoticeDialog, {
+			host,
+			onClose: () => setNoticeOpen(false)
 		}) : null, deleting === null ? null : import_react.createElement(DeleteConfirm, {
 			instruction: deleting,
 			said: deleting.text ?? "",
