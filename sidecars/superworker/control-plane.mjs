@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises'
 import { timingSafeEqual } from 'node:crypto'
 import { isAbsolute } from 'node:path'
+import { isConductHost } from './conductor.mjs'
 import { createDshAdapter } from './dsh-adapter.mjs'
 import { isSessionState, nowSeconds } from './registry.mjs'
 
@@ -24,9 +25,40 @@ import { isSessionState, nowSeconds } from './registry.mjs'
  * the way an executor failure does. DSH sessions are not the executor registry's — the reverse
  * face keeps its own in-memory table (id → project), so it speaks only for sessions this process
  * minted, and the registry file stays the AG sessions' alone.
+ *
+ * The autonomous face (`/conduct/stop`) is the callback road DSH's stop bridge answers on its own
+ * side: `hooks/stop-bridge.mjs` knocks it when a `Stop` belongs to a session this sidecar opened, and
+ * the sidecar's conductor (`conductor.mjs`) judges the knock. It rides the same bearer gate as every
+ * other route — the callback record publishes the very token this door demands — and its body is the
+ * hook's own shape (`sessionId`, `fullyIdle`, `terminationReason`, `error`), not the four-key request
+ * envelope, so it is parsed by its own reader here. `fullyIdle` and session ownership are the
+ * conductor's gates; this face refuses only what is not a knock at all.
+ *
+ * The rest of the autonomous line rides the request envelope: `POST /conduct/plan`,
+ * `/conduct/advance`, `/conduct/pause` and `/conduct/resume` take `{root, cycle?, model?, host?}`
+ * and delegate to the very conductor the panel drives, so a conversation reaches the same closure on
+ * the road the sidecar's discovery file already publishes. An answer is passed through untouched; a
+ * refusal keeps its `code` as the envelope's error word.
  */
 
 const REQUEST_KEYS = ['path', 'project', 'sessionId', 'prompt', 'model']
+
+/** One callback knock's own key set: the `Stop` hook's words, and nothing else. */
+const STOP_NOTICE_KEYS = ['sessionId', 'fullyIdle', 'terminationReason', 'error']
+
+/** The one path the Stop callback answers; `conductor.mjs` publishes it in the callback record. */
+const CONDUCT_STOP_PATH = '/conduct/stop'
+
+/** The autonomous line's four words on this face, each spelled by the conductor's own method. */
+const CONDUCT_VERBS = {
+  '/conduct/plan': 'plan',
+  '/conduct/advance': 'advance',
+  '/conduct/pause': 'pause',
+  '/conduct/resume': 'resume',
+}
+
+/** One conduct request's closed key set: the workspace, the line, the model and the host word. */
+const CONDUCT_KEYS = ['root', 'cycle', 'model', 'host']
 
 /** The adapter refusal word each DSH road outcome maps to; anything unnamed is a plain refusal. */
 const DSH_ERROR_WORDS = {
@@ -63,12 +95,49 @@ export function validBody(value) {
   return true
 }
 
+/**
+ * The closed key set of one callback knock: the session the stop belongs to (required), the
+ * `fullyIdle` switch (a boolean, and only a boolean — the probe made that reading law), and the two
+ * upstream words as non-empty strings. Anything else is not a knock this door knows.
+ */
+export function validStopNotice(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  for (const [key, item] of Object.entries(value)) {
+    if (!STOP_NOTICE_KEYS.includes(key)) return false
+    if (key === 'fullyIdle') {
+      if (typeof item !== 'boolean') return false
+      continue
+    }
+    if (typeof item !== 'string' || item.length === 0) return false
+  }
+  return typeof value.sessionId === 'string' && value.sessionId.length > 0
+}
+
+/**
+ * The conduct verbs' own body: `root` is required and the other three keys are optional, every value
+ * is a non-empty string, and a key this build does not spell is no request at all.
+ */
+export function validConductBody(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  for (const [key, item] of Object.entries(value)) {
+    if (!CONDUCT_KEYS.includes(key)) return false
+    if (typeof item !== 'string' || item.length === 0) return false
+  }
+  return typeof value.root === 'string' && value.root.length > 0
+}
+
 export function createRequestHandler(ctx) {
   const { token, protocolVersion, registry, executor, readProjectRecords } = ctx
   const startedAtMs = ctx.startedAtMs ?? Date.now()
   const ok = (body) => ({ status: 200, body: { ok: true, protocolVersion, ...body } })
   const fail = (status, error) => ({ status, body: { ok: false, protocolVersion, error } })
   const dshFail = (answer) => ({ status: 200, body: { ok: false, protocolVersion, error: DSH_ERROR_WORDS[answer.code] ?? 'dsh_refused' } })
+  /** A conductor refusal keeps its own code word as the envelope's error; anything unnamed is a plain
+   * refusal. The answer's `detail`, when it has one, is a human note this envelope does not carry. */
+  const conductFail = (answer) => ({
+    status: 200,
+    body: { ok: false, protocolVersion, error: typeof answer.code === 'string' && answer.code.length > 0 ? answer.code : 'conduct_refused' },
+  })
 
   /** The AG → DSH road: the adapter from the caller when one is injected, else the machine's
    * door client — discovery is the adapter's own on-demand scan, so nothing is resolved here. */
@@ -84,6 +153,30 @@ export function createRequestHandler(ctx) {
       return null
     }
     return validBody(parsed) ? parsed : undefined
+  }
+
+  /** The callback body's own reader: `null` is unreadable JSON, `undefined` is not a knock. */
+  function readStopNotice(bodyText) {
+    if (typeof bodyText !== 'string' || bodyText.trim().length === 0) return undefined
+    let parsed
+    try {
+      parsed = JSON.parse(bodyText)
+    } catch {
+      return null
+    }
+    return validStopNotice(parsed) ? parsed : undefined
+  }
+
+  /** The conduct verbs' body reader: `null` is unreadable JSON, `undefined` is not a request. */
+  function readConductBody(bodyText) {
+    if (typeof bodyText !== 'string' || bodyText.trim().length === 0) return undefined
+    let parsed
+    try {
+      parsed = JSON.parse(bodyText)
+    } catch {
+      return null
+    }
+    return validConductBody(parsed) ? parsed : undefined
   }
 
   async function projectOf(body) {
@@ -102,6 +195,43 @@ export function createRequestHandler(ctx) {
     const route = parsedUrl.pathname
     const isPost = method === 'POST'
     const isGet = method === 'GET'
+
+    /* The autonomous road's one callback, answered before the request envelope's own reader runs:
+     * its body is the hook's shape, and the conductor is the judge — `fullyIdle` and session
+     * ownership are that judge's gates, never loosened here. */
+    if (isPost && route === CONDUCT_STOP_PATH) {
+      if (ctx.conduct === undefined) {
+        return { status: 200, body: { ok: false, protocolVersion, error: 'conduct_not_installed' } }
+      }
+      const notice = readStopNotice(bodyText)
+      if (notice === null) return fail(400, 'invalid_json')
+      if (notice === undefined) return fail(400, 'invalid_body')
+      const answer = await ctx.conduct.stopNotice(notice)
+      return ok({ ...answer })
+    }
+
+    /* The autonomous line's four words, answered on this face so a conversation reaches the same
+     * conductor the panel does: every call is the module's own method, and its answer is carried back
+     * untouched — a refusal keeps its `code` as the error word, a success keeps its own words. */
+    const conductVerb = CONDUCT_VERBS[route]
+    if (conductVerb !== undefined) {
+      if (!isPost) return fail(405, 'method_not_allowed')
+      if (ctx.conduct === undefined) {
+        return { status: 200, body: { ok: false, protocolVersion, error: 'conductor_unavailable' } }
+      }
+      const request = readConductBody(bodyText)
+      if (request === null) return fail(400, 'invalid_json')
+      if (request === undefined) return fail(400, 'invalid_body')
+      if (!isAbsolute(request.root)) return { status: 200, body: { ok: false, protocolVersion, error: 'path_not_absolute' } }
+      if (request.host !== undefined && !isConductHost(request.host)) return fail(400, 'invalid_body')
+      const answer = await ctx.conduct[conductVerb]({
+        root: request.root,
+        ...(request.cycle === undefined ? {} : { cycle: request.cycle }),
+        ...(request.model === undefined ? {} : { model: request.model }),
+        ...(request.host === undefined ? {} : { host: request.host }),
+      })
+      return answer.ok === false ? conductFail(answer) : ok({ ...answer })
+    }
 
     let body = {}
     if (isPost) {

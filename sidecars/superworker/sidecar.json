@@ -3,7 +3,7 @@
   "args": ["main.mjs"],
   "restart_policy": "always",
   "display_name": "Superworker Sidecar",
-  "description": "Loopback control plane and native web UI for the superworker engine: discovery file, health, project registration, session create/wake/status/stop, and the pipeline record panel served for both the full-page and the aux-pane entrance.",
+  "description": "Loopback control plane and native web UI for the superworker engine: discovery file, health, project registration, session create/wake/status/stop, the autonomous conductor's Stop callback (/conduct/stop) and its panel door (/api/ui/conduct), and the pipeline record panel served for both the full-page and the aux-pane entrance.",
   "agent_permissions": {
     "allows_user_interactions": false
   },

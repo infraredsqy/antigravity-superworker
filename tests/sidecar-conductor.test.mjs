@@ -1,0 +1,753 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
+import { SidecarRegistry } from '../sidecars/superworker/registry.mjs'
+import { createRequestHandler } from '../sidecars/superworker/control-plane.mjs'
+import {
+  CONDUCT_DISCOVERY_KIND,
+  CONDUCT_PATH,
+  RETRYABLE_TERMINATION_REASON,
+  TERMINAL_CUSTOM_HOOK,
+  conductDiscoveryPath,
+  createConductor,
+  resolveConductHost,
+} from '../sidecars/superworker/conductor.mjs'
+import { handleStopPayload, readConductDiscovery } from '../hooks/stop-bridge.mjs'
+import { startFakeDshDoor } from './helpers/fake-dsh-door.mjs'
+
+/**
+ * The sidecar's own Conductor, driven end to end with no DSH anywhere: the inlined engine, a real
+ * `.superworker/` record tree in a temporary workspace, a scripted executor standing in for
+ * `agentapi`, and the `Stop` callback arriving the way Antigravity's hook delivers it. Every
+ * assertion is an invariant of the closure — which session was opened, whether a node was settled,
+ * which road a knock took — never a layout or an internal function name.
+ */
+
+const VENDOR_ROOT = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-core', import.meta.url))
+const MAIN_SCRIPT = fileURLToPath(new URL('../sidecars/superworker/main.mjs', import.meta.url))
+const TOKEN = 'conduct-test-token-0123456789'
+
+/** A scripted executor standing in for `agentapi`: it mints ids and records every verb it is asked. */
+function fakeExecutor() {
+  const created = []
+  const woken = []
+  return {
+    created,
+    woken,
+    name: 'fake',
+    async create({ project, prompt, model }) {
+      created.push({ project, prompt, model })
+      return { ok: true, sessionId: `ag-${created.length}`, state: 'running' }
+    },
+    async wake({ sessionId, prompt }) {
+      woken.push({ sessionId, prompt })
+      return { ok: true, state: 'running' }
+    },
+    async status() {
+      return { ok: true, state: 'unknown' }
+    },
+    async stop() {
+      return { ok: true, supported: true, state: 'stopped' }
+    },
+  }
+}
+
+/**
+ * One sandbox: a temporary workspace with its `.superworker/` tree, one machine layer both the
+ * engine and the conductor read, a scripted executor, and a conductor whose log and backoff wait are
+ * captured instead of written and slept.
+ */
+async function sandbox(t, overrides = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-conduct-'))
+  const home = join(root, 'home')
+  const project = join(root, 'project')
+  const dataDir = join(root, 'data')
+  await mkdir(project, { recursive: true })
+  const engine = open(project, { homeDir: home })
+  await engine.ledger.init()
+  const executor = fakeExecutor()
+  const logs = []
+  const waits = []
+  const registry = new SidecarRegistry(dataDir)
+  await registry.load()
+  const conduct = await createConductor({
+    vendorRoot: VENDOR_ROOT,
+    dataDir,
+    registry,
+    executor,
+    token: TOKEN,
+    env: { SW_CONDUCTOR_HOME_DIR: home },
+    homeDir: home,
+    log: (line) => logs.push(line),
+    backoffMs: 50,
+    delay: async (ms) => {
+      waits.push(ms)
+    },
+    ...overrides,
+  })
+  /* The control plane publishes its address as soon as it listens, exactly as `main.mjs` does; the
+   * callback record needs a door before it can name one. */
+  await conduct.publish({ port: 41_234, host: '127.0.0.1', token: TOKEN })
+  t.after(async () => {
+    await conduct.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  return { root, home, project, dataDir, engine, executor, registry, conduct, logs, waits }
+}
+
+/** One two-leg line: a first node, and a second that depends on it. */
+async function twoLegLine(engine, id = 'relay') {
+  const first = await engine.ledger.dag.add({ title: 'first leg' })
+  const second = await engine.ledger.dag.add({ title: 'second leg', depends_on: [first.id] })
+  await engine.ledger.cycles.start({ id, title: 'Relay line', nodes: [first.id, second.id] })
+  return { id, first, second }
+}
+
+/** The control plane's own listener, the way `main.mjs` serves it: one handler, one JSON answer. */
+async function startControlPlane(handler) {
+  const server = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', (chunk) => chunks.push(chunk))
+    req.on('end', async () => {
+      const answer = await handler(req.method, req.url, req.headers, Buffer.concat(chunks).toString('utf8'))
+        .catch(() => ({ status: 500, body: { ok: false, error: 'internal_error' } }))
+      res.writeHead(answer.status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(answer.body))
+    })
+  })
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()))
+  return {
+    port: server.address().port,
+    close: () => new Promise((resolveClose) => server.close(() => resolveClose())),
+  }
+}
+
+function httpPost(port, token, path, body) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const payload = JSON.stringify(body)
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method: 'POST',
+        agent: false,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload),
+          ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
+        },
+      },
+      (res) => {
+        let text = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => {
+          text += chunk
+        })
+        res.on('end', () => resolvePromise({ status: res.statusCode, body: text.length > 0 ? JSON.parse(text) : null }))
+      },
+    )
+    req.on('error', rejectPromise)
+    req.write(payload)
+    req.end()
+  })
+}
+
+test('a two-leg line carries itself: the first round closes and the second leg opens', async (t) => {
+  const s = await sandbox(t)
+  const { id, first, second } = await twoLegLine(s.engine)
+
+  const started = await s.conduct.advance({ root: s.project, cycle: id })
+  assert.equal(started.ok, true)
+  assert.equal(started.host, 'antigravity')
+  assert.deepEqual(started.sessions, ['ag-1'], 'the first leg opened one session')
+  assert.equal(s.executor.created.length, 1)
+  assert.ok(s.executor.created[0].prompt.includes(first.id), 'the session was handed the first node')
+
+  /* The worker files its verdict; the round then goes fully idle and the callback lands. */
+  await s.engine.conductor.handoff({ cycle: id, node: first.id, status: 'completed', summary: 'first leg done' })
+  const answer = await s.conduct.stopNotice({ sessionId: 'ag-1', fullyIdle: true, terminationReason: 'NO_TOOL_CALL' })
+  assert.equal(answer.action, 'settled')
+  assert.deepEqual(answer.sessions, ['ag-2'], 'the second leg opened from the stop alone')
+  assert.equal(answer.settled, 'completed', 'the verdict the worker handed in closed the node')
+  assert.equal(s.executor.created.length, 2)
+  assert.ok(s.executor.created[1].prompt.includes(second.id), 'the second session works the second node')
+
+  assert.equal((await s.engine.ledger.cycles.standing(id, first.id)).standing, 'walked')
+  assert.equal((await s.engine.ledger.cycles.standing(id, second.id)).standing, 'holding')
+  assert.equal(s.registry.getSession('ag-1').project, s.project, 'the session joined the sidecar registry')
+
+  /* The machine-local callback record names the sessions this process owns, and only those. */
+  const record = JSON.parse(await readFile(conductDiscoveryPath(s.dataDir), 'utf8'))
+  assert.equal(record.kind, CONDUCT_DISCOVERY_KIND)
+  assert.equal(record.path, CONDUCT_PATH)
+  assert.equal(record.auth, 'bearer')
+  assert.equal(record.host, '127.0.0.1')
+  assert.equal(record.pid, process.pid)
+  assert.deepEqual(record.sessions, ['ag-2'], 'the settled session left the table, the live one stays')
+
+  /* The normal road: the worker settled its own node, so the judge settles nothing twice and only
+   * carries the plan — which here has nothing left to open. */
+  await s.engine.conductor.handoff({ cycle: id, node: second.id, status: 'completed', summary: 'second leg done' })
+  await s.engine.conductor.close({ cycle: id, node: second.id })
+  const last = await s.conduct.stopNotice({ sessionId: 'ag-2', fullyIdle: true })
+  assert.equal(last.action, 'settled')
+  assert.equal(last.plan, 'stop_pipeline')
+  assert.equal(last.settled, null, 'an already-settled node is never settled a second time')
+  assert.equal(s.executor.created.length, 2)
+
+  /* A clean stop withdraws the record: a stopped sidecar publishes nothing to misroute a knock. */
+  await s.conduct.dispose()
+  assert.equal(existsSync(conductDiscoveryPath(s.dataDir)), false)
+})
+
+test('a stop with background work still out is ignored, and the node keeps its claim', async (t) => {
+  const s = await sandbox(t)
+  const { id, first } = await twoLegLine(s.engine)
+  await s.conduct.advance({ root: s.project, cycle: id })
+  /* Even a real verdict on disk does not make an intermediate stop the round's end. */
+  await s.engine.conductor.handoff({ cycle: id, node: first.id, status: 'completed', summary: 'not the end yet' })
+
+  const answer = await s.conduct.stopNotice({ sessionId: 'ag-1', fullyIdle: false, terminationReason: 'NO_TOOL_CALL' })
+  assert.equal(answer.action, 'ignored')
+  assert.equal(answer.reason, 'not-fully-idle')
+  assert.equal((await s.engine.ledger.cycles.standing(id, first.id)).standing, 'holding', 'the node stays in hand')
+  assert.equal((await s.engine.ledger.cycles.standing(id, first.id)).signal.status, 'completed', 'the ticket is untouched')
+  assert.equal(s.executor.created.length, 1, 'no next leg is opened on an intermediate stop')
+  assert.ok(s.logs.some((line) => line.reason === 'not-fully-idle'), 'the log says why it was ignored')
+
+  /* The fully idle stop that follows is the one that judges. */
+  const settled = await s.conduct.stopNotice({ sessionId: 'ag-1', fullyIdle: true, terminationReason: 'NO_TOOL_CALL' })
+  assert.equal(settled.action, 'settled')
+  assert.equal((await s.engine.ledger.cycles.standing(id, first.id)).standing, 'walked')
+})
+
+test('rework reuses a session that ran a round, and never writes to an empty one', async (t) => {
+  const s = await sandbox(t)
+  const { id, first } = await twoLegLine(s.engine)
+  await s.conduct.advance({ root: s.project, cycle: id })
+  assert.deepEqual(s.executor.created.map((_, index) => `ag-${index + 1}`), ['ag-1'])
+
+  /* A rework before any round finished: the session has never been invoked, so it is empty and the
+   * probe's hard boundary applies — nothing may be sent to it, and a fresh session opens instead. */
+  const early = await s.conduct.dispatchCell({ root: s.project, cycle: id, node: first.id, rework: true })
+  assert.equal(early.ok, true)
+  assert.equal(early.session, 'ag-2', 'an empty session is never written to')
+  assert.deepEqual(s.executor.woken, [], 'no message was sent to any session')
+  assert.equal(s.executor.created.length, 2)
+
+  /* A round on that session finishes; from then on the same cell keeps its conversation. */
+  const ended = await s.conduct.stopNotice({ sessionId: 'ag-2', fullyIdle: true })
+  assert.equal(ended.action, 'wait', 'a round that handed no verdict waits; it is never forced closed')
+  const later = await s.conduct.dispatchCell({ root: s.project, cycle: id, node: first.id, rework: true })
+  assert.equal(later.session, 'ag-2', 'the rework reuses the session that already ran a round')
+  assert.equal(s.executor.created.length, 2, 'no third session was opened')
+  assert.deepEqual(s.executor.woken.map((call) => call.sessionId), ['ag-2'])
+  assert.ok(typeof s.executor.woken[0].prompt === 'string' && s.executor.woken[0].prompt.length > 0)
+})
+
+test('the budget gate stops the line: nothing settles, nothing retries, and no next leg opens', async (t) => {
+  const s = await sandbox(t)
+  const { id, first } = await twoLegLine(s.engine)
+  await s.conduct.advance({ root: s.project, cycle: id })
+  await s.engine.conductor.handoff({ cycle: id, node: first.id, status: 'completed', summary: 'gate cut it' })
+
+  const answer = await s.conduct.stopNotice({
+    sessionId: 'ag-1',
+    fullyIdle: true,
+    terminationReason: TERMINAL_CUSTOM_HOOK,
+  })
+  assert.equal(answer.action, 'halted')
+  assert.equal(answer.reason, 'budget-gate')
+  const standing = await s.engine.ledger.cycles.standing(id, first.id)
+  assert.equal(standing.standing, 'holding', 'the node is not settled by a gate-cut round')
+  assert.equal(standing.signal.status, 'completed', 'the verdict on disk is left exactly as it landed')
+  assert.equal((await s.engine.ledger.cycles.show(id)).paused, true, 'the line is parked')
+  assert.equal(s.executor.created.length, 1, 'no next leg is opened')
+  assert.deepEqual(s.executor.woken, [], 'a terminal word is never retried')
+
+  const halted = s.logs.filter((line) => line.action === 'halted')
+  assert.equal(halted.length, 1, 'one readable line says what stopped the line')
+  assert.equal(halted[0].terminationReason, TERMINAL_CUSTOM_HOOK)
+
+  /* A parked line claims and opens nothing, even when somebody asks it again. */
+  const again = await s.conduct.advance({ root: s.project, cycle: id })
+  assert.equal(again.ok, true)
+  assert.deepEqual(again.sessions, [])
+  assert.equal(s.executor.created.length, 1)
+})
+
+test('a checkpoint gate stops the line at the node it closed', async (t) => {
+  const s = await sandbox(t)
+  const gate = await s.engine.ledger.dag.add({ title: 'human gate', mode: 'checkpoint' })
+  const after = await s.engine.ledger.dag.add({ title: 'after the gate', depends_on: [gate.id] })
+  await s.engine.ledger.cycles.start({ id: 'gate', title: 'Gated line', nodes: [gate.id, after.id] })
+
+  const started = await s.conduct.advance({ root: s.project, cycle: 'gate' })
+  assert.deepEqual(started.sessions, ['ag-1'])
+  await s.engine.conductor.handoff({ cycle: 'gate', node: gate.id, status: 'completed', summary: 'gate done' })
+
+  const answer = await s.conduct.stopNotice({ sessionId: 'ag-1', fullyIdle: true })
+  assert.equal(answer.action, 'settled')
+  assert.equal(answer.plan, 'stop_pipeline', 'the checkpoint gate is what the plan says next')
+  assert.equal(answer.settled, 'completed', 'closing the gate node is the round it earned')
+  assert.equal(s.executor.created.length, 1, 'the next leg never opens past a checkpoint')
+
+  assert.equal((await s.engine.ledger.cycles.standing('gate', gate.id)).standing, 'walked')
+  assert.equal((await s.engine.ledger.cycles.standing('gate', after.id)).standing, 'nothing')
+  assert.equal((await s.conduct.plan({ root: s.project, cycle: 'gate' })).plan.action, 'stop_pipeline')
+
+  /* Nor does a hand-asked advance cross it. */
+  const forced = await s.conduct.advance({ root: s.project, cycle: 'gate' })
+  assert.deepEqual(forced.sessions, [])
+  assert.equal(s.executor.created.length, 1)
+})
+
+test('an ERROR round walks the bounded recovery chain: the claim comes down, then the cell goes back out', async (t) => {
+  const s = await sandbox(t, { backoffMs: 50, retryLimit: 1 })
+  const { id, first } = await twoLegLine(s.engine)
+  await s.conduct.advance({ root: s.project, cycle: id })
+
+  const recovered = await s.conduct.stopNotice({
+    sessionId: 'ag-1',
+    fullyIdle: true,
+    terminationReason: RETRYABLE_TERMINATION_REASON,
+    error: 'region blocked',
+  })
+  assert.equal(recovered.action, 'settled')
+  assert.equal(recovered.reason, 'retry')
+  assert.equal(recovered.attempt, 1)
+  assert.deepEqual(s.waits, [50], 'exactly one backoff wait precedes the re-dispatch')
+  assert.deepEqual(s.executor.woken.map((call) => call.sessionId), ['ag-1'], 'the rework reuses the session that ran the round')
+  assert.equal(s.executor.created.length, 1, 'no second conversation is paid for')
+  assert.equal((await s.engine.ledger.cycles.standing(id, first.id)).standing, 'holding', 'the cell stays in hand for the retry')
+
+  /* The chain is bounded: the second ERROR notice spends the one retry and gives up on that cell. */
+  const spent = await s.conduct.stopNotice({
+    sessionId: 'ag-1',
+    fullyIdle: true,
+    terminationReason: RETRYABLE_TERMINATION_REASON,
+    error: 'still blocked',
+  })
+  assert.equal(spent.action, 'refused')
+  assert.equal(spent.reason, 'recovery-spent')
+  assert.deepEqual(s.waits, [50], 'a spent chain waits for nothing')
+  assert.equal(s.executor.created.length, 1, 'nothing more is opened')
+  assert.ok(s.logs.some((line) => line.action === 'recovery-spent'))
+})
+
+test('the Stop hook routes by ownership: the sidecar knocks its own door, and DSH keeps its own road', async (t) => {
+  const s = await sandbox(t)
+  const { id, first } = await twoLegLine(s.engine)
+  const handler = createRequestHandler({
+    token: TOKEN,
+    protocolVersion: '1',
+    registry: s.registry,
+    executor: s.executor,
+    conduct: s.conduct,
+    readProjectRecords: async () => ({ ok: true }),
+  })
+  const plane = await startControlPlane(handler)
+  t.after(() => plane.close())
+  await s.conduct.publish({ port: plane.port, host: '127.0.0.1', token: TOKEN })
+
+  /* DSH's own record in this workspace, pointed at a stub door that counts its knocks. */
+  const dshKnocks = []
+  const dshStub = http.createServer((req, res) => {
+    dshKnocks.push({ url: req.url, cookie: req.headers.cookie })
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, action: 'settled' }))
+  })
+  await new Promise((resolveListen) => dshStub.listen(0, '127.0.0.1', () => resolveListen()))
+  t.after(() => new Promise((resolveClose) => dshStub.close(() => resolveClose())))
+  await mkdir(join(s.project, '.superworker', 'meta'), { recursive: true })
+  await writeFile(
+    join(s.project, '.superworker', 'meta', 'stop-callback.json'),
+    JSON.stringify({
+      kind: 'superworker-stop-callback',
+      port: dshStub.address().port,
+      path: '/superworker/stop',
+      cookie: 'sw_stop',
+      token: 'dsh-token',
+    }),
+    'utf8',
+  )
+
+  const conductFile = conductDiscoveryPath(s.dataDir)
+  await s.conduct.advance({ root: s.project, cycle: id })
+  await s.engine.conductor.handoff({ cycle: id, node: first.id, status: 'completed', summary: 'first leg done' })
+
+  /* A session this sidecar opened: its knock goes to the sidecar's door, and nowhere else. */
+  const answers = await handleStopPayload(
+    { conversationId: 'ag-1', fullyIdle: true, terminationReason: 'NO_TOOL_CALL', workspacePaths: [s.project] },
+    { conductFile },
+  )
+  assert.equal(answers.length, 1)
+  assert.equal(answers[0].road, 'conduct')
+  assert.equal(answers[0].status, 200)
+  assert.equal(answers[0].body.action, 'settled')
+  assert.equal(dshKnocks.length, 0, 'DSH is never told about a session it does not hold')
+  assert.equal(s.executor.created.length, 2, 'the wholly idle stop carried the line to the second leg')
+
+  /* A session the sidecar never opened keeps the road this hook always took — and only that one. */
+  const dshOnly = await handleStopPayload(
+    { conversationId: 'dsh-owned-1', fullyIdle: true, workspacePaths: [s.project] },
+    { conductFile },
+  )
+  assert.equal(dshOnly.length, 1)
+  assert.equal(dshOnly[0].road, 'dsh')
+  assert.equal(dshOnly[0].root, s.project)
+  assert.equal(dshOnly[0].status, 200)
+  assert.equal(dshKnocks.length, 1, 'the DSH door got exactly that one knock')
+  assert.equal(dshKnocks[0].cookie, 'sw_stop=dsh-token')
+
+  /* The sidecar's door itself refuses what is not its business, behind the same bearer gate. */
+  const unregistered = await httpPost(plane.port, TOKEN, CONDUCT_PATH, { sessionId: 'nobody', fullyIdle: true })
+  assert.equal(unregistered.status, 200)
+  assert.equal(unregistered.body.action, 'ignored')
+  assert.equal(unregistered.body.reason, 'session-not-registered')
+  const notIdle = await httpPost(plane.port, TOKEN, CONDUCT_PATH, { sessionId: 'ag-2', fullyIdle: false })
+  assert.equal(notIdle.body.action, 'ignored')
+  assert.equal(notIdle.body.reason, 'not-fully-idle')
+  const denied = await httpPost(plane.port, null, CONDUCT_PATH, { sessionId: 'ag-2', fullyIdle: true })
+  assert.equal(denied.status, 401, 'the callback rides the control plane’s own bearer gate')
+  const malformed = await httpPost(plane.port, TOKEN, CONDUCT_PATH, { sessionId: 'ag-2', fullyIdle: 'yes' })
+  assert.equal(malformed.status, 400, 'fullyIdle is a boolean, never a word')
+})
+
+test('the control plane carries the conductor’s four words behind its own bearer gate', async (t) => {
+  const s = await sandbox(t)
+  const { id, first } = await twoLegLine(s.engine)
+  const plane = await startControlPlane(createRequestHandler({
+    token: TOKEN,
+    protocolVersion: '1',
+    registry: s.registry,
+    executor: s.executor,
+    conduct: s.conduct,
+    readProjectRecords: async () => ({ ok: true }),
+  }))
+  t.after(() => plane.close())
+
+  /* The conversation's road rides the very gate the callback does: no bearer, no request. */
+  const denied = await httpPost(plane.port, null, '/conduct/advance', { root: s.project })
+  assert.equal(denied.status, 401)
+  assert.equal(denied.body.ok, false)
+
+  /* The body is the closed four-key set: a missing root, an unknown key and an empty word are all
+   * `invalid_body`; a root that is not absolute is refused before it can name a workspace. */
+  const missingRoot = await httpPost(plane.port, TOKEN, '/conduct/plan', { cycle: id })
+  assert.equal(missingRoot.status, 400)
+  assert.equal(missingRoot.body.error, 'invalid_body')
+  const unknownKey = await httpPost(plane.port, TOKEN, '/conduct/plan', { root: s.project, node: first.id })
+  assert.equal(unknownKey.status, 400)
+  assert.equal(unknownKey.body.error, 'invalid_body')
+  const emptyWord = await httpPost(plane.port, TOKEN, '/conduct/plan', { root: s.project, cycle: '' })
+  assert.equal(emptyWord.status, 400)
+  assert.equal(emptyWord.body.error, 'invalid_body')
+  const relative = await httpPost(plane.port, TOKEN, '/conduct/plan', { root: 'project' })
+  assert.equal(relative.status, 200)
+  assert.equal(relative.body.ok, false)
+  assert.equal(relative.body.error, 'path_not_absolute')
+
+  /* `plan` is the read-only word: it answers the next step and leaves the record tree, the claims and
+   * the executor exactly where they were. */
+  const before = JSON.stringify(await s.engine.ledger.cycles.show(id))
+  const planned = await httpPost(plane.port, TOKEN, '/conduct/plan', { root: s.project, cycle: id })
+  assert.equal(planned.status, 200)
+  assert.equal(planned.body.ok, true)
+  assert.equal(planned.body.plan.action, 'dispatch')
+  assert.equal(JSON.stringify(await s.engine.ledger.cycles.show(id)), before, 'plan writes no record')
+  assert.equal((await s.engine.ledger.cycles.standing(id, first.id)).standing, 'holding', 'the opening claim stays in hand')
+  assert.equal(s.executor.created.length, 0, 'plan opens no session')
+
+  /* `advance` is the one that carries the line: the same conductor, one leg out. */
+  const advanced = await httpPost(plane.port, TOKEN, '/conduct/advance', { root: s.project, cycle: id })
+  assert.equal(advanced.status, 200)
+  assert.equal(advanced.body.ok, true)
+  assert.equal(advanced.body.host, 'antigravity')
+  assert.deepEqual(advanced.body.sessions, ['ag-1'])
+  assert.equal(s.executor.created.length, 1)
+
+  /* `pause` / `resume` are the line's own parked bit, answered through the same door. */
+  const paused = await httpPost(plane.port, TOKEN, '/conduct/pause', { root: s.project, cycle: id })
+  assert.equal(paused.body.ok, true)
+  assert.equal((await s.engine.ledger.cycles.show(id)).paused, true)
+  const resumed = await httpPost(plane.port, TOKEN, '/conduct/resume', { root: s.project, cycle: id })
+  assert.equal(resumed.body.ok, true)
+  assert.ok(!(await s.engine.ledger.cycles.show(id)).paused, 'resume takes the parked bit off')
+
+  /* A conductor refusal keeps the envelope's `{ ok: false, error }` shape, its code as the word. */
+  const refused = await httpPost(plane.port, TOKEN, '/conduct/advance', { root: s.project, cycle: 'no-such-line' })
+  assert.equal(refused.status, 200)
+  assert.equal(refused.body.ok, false)
+  assert.ok(typeof refused.body.error === 'string' && refused.body.error.length > 0)
+  assert.notEqual(refused.body.error, 'invalid_body')
+
+  /* A control plane assembled without a conductor answers, never throws. */
+  const barePlane = await startControlPlane(createRequestHandler({
+    token: TOKEN,
+    protocolVersion: '1',
+    registry: s.registry,
+    executor: s.executor,
+    readProjectRecords: async () => ({ ok: true }),
+  }))
+  t.after(() => barePlane.close())
+  const unavailable = await httpPost(barePlane.port, TOKEN, '/conduct/plan', { root: s.project })
+  assert.equal(unavailable.status, 200)
+  assert.equal(unavailable.body.ok, false)
+  assert.equal(unavailable.body.error, 'conductor_unavailable')
+})
+
+test('the host knob sends a line to DSH through the inbound door instead of agentapi', async (t) => {
+  const door = await startFakeDshDoor({ pid: process.pid })
+  t.after(() => door.stop())
+  const doorFile = join(tmpdir(), `ag-sw-conduct-door-${process.pid}-${Date.now()}.json`)
+  await writeFile(
+    doorFile,
+    JSON.stringify({
+      kind: 'superworker-dsh-door',
+      protocolVersion: '1',
+      pid: process.pid,
+      profile: 'web',
+      port: door.port(),
+      host: '127.0.0.1',
+      token: 'fake-door-token-0123456789abcdef',
+      startedAt: new Date().toISOString(),
+    }),
+    'utf8',
+  )
+  t.after(() => rm(doorFile, { force: true }))
+
+  const s = await sandbox(t, { env: { SW_CONDUCT_HOST: 'dsh', SW_DSH_DOOR_FILE: doorFile } })
+  const { id, first } = await twoLegLine(s.engine)
+  const started = await s.conduct.advance({ root: s.project, cycle: id })
+  assert.equal(started.ok, true)
+  assert.equal(started.host, 'dsh')
+  assert.deepEqual(started.sessions, ['door-1'], 'the DSH door named the session')
+  assert.equal(s.executor.created.length, 0, 'agentapi was never asked')
+  assert.equal(door.state.opens.length, 1)
+  assert.equal(door.state.opens[0].cwd, s.project)
+  assert.ok(door.state.opens[0].prompt.includes(first.id))
+
+  /* The rework verb on that host is the door's own `wake`. */
+  await s.conduct.stopNotice({ sessionId: 'door-1', fullyIdle: true })
+  const rework = await s.conduct.dispatchCell({ root: s.project, cycle: id, node: first.id, rework: true })
+  assert.equal(rework.ok, true)
+  assert.equal(rework.session, 'door-1')
+  assert.equal(door.state.opens.length, 1, 'the rework opened no second DSH session')
+  assert.deepEqual(door.state.wakes.map((call) => call.sessionId), ['door-1'])
+})
+
+test('the host word resolves call over env over the data directory record over the factory', async (t) => {
+  assert.equal(resolveConductHost({ env: {} }), 'antigravity')
+  assert.equal(resolveConductHost({ env: {}, record: { host: 'dsh' } }), 'dsh')
+  assert.equal(resolveConductHost({ env: { SW_CONDUCT_HOST: 'antigravity' }, record: { host: 'dsh' } }), 'antigravity')
+  assert.equal(resolveConductHost({ env: { SW_CONDUCT_HOST: 'dsh' }, override: 'antigravity' }), 'antigravity')
+  assert.equal(resolveConductHost({ env: { SW_CONDUCT_HOST: 'nope' }, record: { host: 'also-nope' } }), 'antigravity')
+
+  /* The data directory's own record is what a deployment without environment plumbing writes. */
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-conduct-knob-'))
+  const project = join(root, 'project')
+  const dataDir = join(root, 'data')
+  await mkdir(project, { recursive: true })
+  await mkdir(dataDir, { recursive: true })
+  const engine = open(project, { homeDir: join(root, 'home') })
+  await engine.ledger.init()
+  await twoLegLine(engine)
+  await writeFile(join(dataDir, 'conductor.json'), JSON.stringify({ host: 'dsh' }), 'utf8')
+
+  const executor = fakeExecutor()
+  const conductor = await createConductor({
+    vendorRoot: VENDOR_ROOT,
+    dataDir,
+    executor,
+    token: TOKEN,
+    env: {},
+    homeDir: join(root, 'home'),
+    log: () => {},
+  })
+  t.after(async () => {
+    await conductor.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  const plan = await conductor.plan({ root: project, cycle: 'relay' })
+  assert.equal(plan.host, 'dsh', 'the settings record chose the host')
+  /* The one call's own word still wins over the record. */
+  const overridden = await conductor.plan({ root: project, cycle: 'relay', host: 'antigravity' })
+  assert.equal(overridden.host, 'antigravity')
+})
+
+test('the callback record is judged strictly, and a dead publisher is no publisher at all', async (t) => {
+  const s = await sandbox(t)
+  const { id } = await twoLegLine(s.engine)
+  const file = conductDiscoveryPath(s.dataDir)
+  await s.conduct.publish({ port: 4321, host: '127.0.0.1', token: TOKEN })
+  assert.equal(existsSync(file), false, 'a process owning no session publishes nothing')
+
+  await s.conduct.advance({ root: s.project, cycle: id })
+  const record = JSON.parse(await readFile(file, 'utf8'))
+  assert.deepEqual(record.sessions, ['ag-1'])
+  assert.equal(record.token, TOKEN)
+  assert.ok(record.pid === process.pid)
+
+  /* Read back through the hook's own reader: the shape it accepts, and the shapes it refuses. */
+  const accepted = await readConductDiscovery(file)
+  assert.notEqual(accepted, null)
+  assert.deepEqual(accepted.sessions, ['ag-1'])
+  assert.equal(accepted.auth, 'bearer')
+
+  assert.equal(await readConductDiscovery(file, { pidIsAlive: () => false }), null, 'a dead pid publishes nothing')
+  await writeFile(file, JSON.stringify({ ...record, host: '0.0.0.0' }), 'utf8')
+  assert.equal(await readConductDiscovery(file), null, 'only the loopback host is a door')
+  await writeFile(file, JSON.stringify({ ...record, auth: 'cookie' }), 'utf8')
+  assert.equal(await readConductDiscovery(file), null, 'the sidecar door takes a bearer token')
+  await writeFile(file, JSON.stringify({ ...record, kind: 'superworker-stop-callback' }), 'utf8')
+  assert.equal(await readConductDiscovery(file), null, 'DSH’s own kind word is not this record')
+  await writeFile(file, 'not json', 'utf8')
+
+  /* With no readable record the hook keeps its old road and asks for no new one. */
+  const answers = await handleStopPayload(
+    { conversationId: 'ag-1', fullyIdle: true, workspacePaths: [s.project] },
+    { conductFile: file },
+  )
+  assert.deepEqual(answers, [], 'no DSH record, no readable sidecar record: nothing is knocked')
+  assert.equal(s.executor.created.length, 1)
+  /* The watch is untouched: the live entry still holds this session. */
+  assert.deepEqual(s.conduct.sessions(), ['ag-1'])
+})
+
+/** A scripted executor for the child process, handed in through `SW_SIDECAR_EXECUTOR_SCRIPT`. */
+const FAKE_EXECUTOR_SCRIPT = `export function createExecutor() {
+  return {
+    name: 'fake',
+    async create() { return { ok: true, sessionId: 'fake-child', state: 'running' } },
+    async wake() { return { ok: true, state: 'running' } },
+    async status() { return { ok: true, state: 'unknown' } },
+    async stop() { return { ok: true, supported: true, state: 'stopped' } },
+  }
+}
+`
+
+/** Start one sidecar child and hand back the events it announces on its own stderr. */
+function startSidecar(env) {
+  const child = spawn(process.execPath, [MAIN_SCRIPT], {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'ignore', 'pipe'],
+    windowsHide: true,
+  })
+  const events = []
+  const waiters = new Map()
+  let stderr = ''
+  const emit = (event) => {
+    if (events.some((held) => held.event === event.event)) return
+    events.push(event)
+    const waiting = waiters.get(event.event)
+    if (waiting !== undefined) {
+      for (const resolvePromise of [...waiting]) resolvePromise(event)
+      waiters.delete(event.event)
+    }
+  }
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk
+    for (const match of stderr.matchAll(/\{[^{}]*"event":[^{}]*\}/g)) {
+      try {
+        emit(JSON.parse(match[0]))
+      } catch {
+        /* a partial line keeps waiting */
+      }
+    }
+  })
+  const waitFor = (name, ms = 8_000) => new Promise((resolvePromise) => {
+    const found = events.find((event) => event.event === name)
+    if (found !== undefined) return resolvePromise(found)
+    const set = waiters.get(name) ?? new Set()
+    set.add(resolvePromise)
+    waiters.set(name, set)
+    const guard = setTimeout(() => {
+      if (set.delete(resolvePromise)) resolvePromise(events.find((event) => event.event === name) ?? null)
+    }, ms)
+    guard.unref?.()
+  })
+  let exited = false
+  const exitedPromise = new Promise((resolvePromise) => {
+    child.once('close', (code) => {
+      exited = true
+      resolvePromise(code)
+    })
+  })
+  return { child, stderr: () => stderr, exited: () => exited, exitedPromise, waitFor }
+}
+
+test('a plain Node child assembles the conductor: the panel door drives a line and the record follows it', { timeout: 20000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-conduct-child-'))
+  const project = join(root, 'project')
+  const dataDir = join(root, 'data')
+  await mkdir(project, { recursive: true })
+  const seeded = open(project, { homeDir: join(root, 'home') })
+  await seeded.ledger.init()
+  await twoLegLine(seeded)
+  const executorScript = join(root, 'executor-fake.mjs')
+  await writeFile(executorScript, FAKE_EXECUTOR_SCRIPT, 'utf8')
+
+  const sidecar = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: join(root, 'runtime', 'sidecar-discovery.json'),
+    SW_SIDECAR_DATA_DIR: dataDir,
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_TOKEN: TOKEN,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+  })
+  t.after(async () => {
+    if (!sidecar.exited()) sidecar.child.kill()
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const ready = await sidecar.waitFor('ready')
+  const uiReady = await sidecar.waitFor('ui-ready')
+  assert.ok(ready, 'the control plane is ready')
+  assert.ok(uiReady, 'the UI road announced itself')
+
+  /* The panel's own door: one POST starts the line, and the sidecar's session is a real one. */
+  const advanced = await httpPost(uiReady.port, null, '/api/ui/conduct', { root: project, action: 'advance', cycle: 'relay' })
+  assert.equal(advanced.status, 200)
+  assert.equal(advanced.body.ok, true)
+  assert.deepEqual(advanced.body.sessions, ['fake-child'])
+
+  /* The conversation's road to that same conductor: the control plane answers the four words too,
+   * behind the bearer token the discovery file already publishes. */
+  const planned = await httpPost(ready.port, TOKEN, '/conduct/plan', { root: project, cycle: 'relay' })
+  assert.equal(planned.status, 200)
+  assert.equal(planned.body.ok, true)
+  assert.equal(planned.body.cycle, 'relay')
+  assert.equal(planned.body.host, 'antigravity')
+
+  /* The machine-local record names that session, its endpoint and the bearer kind. */
+  const record = JSON.parse(await readFile(join(dataDir, 'conduct-stop.json'), 'utf8'))
+  assert.equal(record.kind, CONDUCT_DISCOVERY_KIND)
+  assert.equal(record.path, CONDUCT_PATH)
+  assert.equal(record.auth, 'bearer')
+  assert.deepEqual(record.sessions, ['fake-child'])
+  assert.equal(record.port, ready.port)
+
+  /* The callback rides the control plane's own token, judges, and finds nothing to settle yet. */
+  const denied = await httpPost(ready.port, null, CONDUCT_PATH, { sessionId: 'fake-child', fullyIdle: true })
+  assert.equal(denied.status, 401)
+  const judged = await httpPost(ready.port, TOKEN, CONDUCT_PATH, { sessionId: 'fake-child', fullyIdle: true })
+  assert.equal(judged.status, 200)
+  assert.equal(judged.body.ok, true)
+  assert.equal(judged.body.action, 'wait', 'a round with no verdict to settle waits')
+  const unknown = await httpPost(ready.port, TOKEN, CONDUCT_PATH, { sessionId: 'nobody', fullyIdle: true })
+  assert.equal(unknown.body.action, 'ignored')
+
+  sidecar.child.stdin.end()
+  const code = await sidecar.exitedPromise
+  assert.equal(code, 0, 'the child exits cleanly')
+  assert.equal(existsSync(join(dataDir, 'conduct-stop.json')), false, 'the record is withdrawn at exit')
+})

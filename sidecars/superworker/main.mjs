@@ -5,6 +5,7 @@ import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promis
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SidecarRegistry, nowSeconds } from './registry.mjs'
+import { createConductor } from './conductor.mjs'
 import { createRequestHandler } from './control-plane.mjs'
 import { createAgentApiExecutor } from './executor-agentapi.mjs'
 import { createUiGateway, serveUi } from './ui-gateway.mjs'
@@ -29,6 +30,13 @@ import { createUiGateway, serveUi } from './ui-gateway.mjs'
  *                                              `<home>/.dsh/superworker/doors`
  * - `SW_UI_PORT`                               the standalone UI server's port (default: random;
  *                                              only the no-`sidecar_sdk` road listens on its own)
+ * - `SW_CONDUCT_HOST`                          the autonomous conductor's host word (`antigravity`
+ *                                              | `dsh`; default: `<dataDir>/conductor.json`'s own,
+ *                                              then `antigravity`)
+ * - `SW_CONDUCTOR_HOME_DIR`                    the engine's machine layer for conductor dispatches
+ *                                              (default: the engine's own answer)
+ * - `SW_CONDUCT_RETRY_LIMIT` / `SW_CONDUCT_BACKOFF_MS`
+ *                                              the `ERROR` recovery chain's bound and its wait
  */
 
 const PLUGIN_NAME = 'antigravity-superworker'
@@ -129,14 +137,33 @@ function serve(server, handle) {
  * The native Web UI face, shared by both roads: the page a webview renders and the page a test
  * reads are the same bytes, whichever server answers.
  */
-function uiGatewayOf(config, registry, executor) {
+function uiGatewayOf(config, registry, executor, conduct) {
   return createUiGateway({
     vendorRoot: config.vendorRoot,
     dataDir: config.dataDir,
     registry,
     executor,
+    conduct,
     packageRoot: PACKAGE_ROOT,
   })
+}
+
+/**
+ * The panel's own disabled-plugin list, read off the preferences document the UI face keeps in the
+ * data directory. Read on demand (a switch moves without a restart), the same reading the UI's words
+ * and doors faces make — so an autonomous dispatch runs exactly the plugin set the panel shows.
+ */
+function disabledPluginsReader(dataDir) {
+  const file = join(dataDir, 'ui-prefs.json')
+  return async () => {
+    try {
+      const parsed = JSON.parse(await readFile(file, 'utf8'))
+      const list = parsed?.fields?.disabledPlugins
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
+    }
+  }
 }
 
 /** The no-`sidecar_sdk` road: the gateway on its own loopback server, zero dependencies. */
@@ -178,7 +205,7 @@ async function startSdkUi(gateway) {
   for (const path of ['/api/ui/frame', '/api/ui/version', '/api/ui/workspaces', '/api/ui/prefs', '/api/ui/config', '/api/ui/health']) {
     app.api(path, async (data) => jsonAnswer(await gateway.handle('GET', path, paramsOf(data), '', undefined)), 'GET')
   }
-  for (const path of ['/api/ui/prefs', '/api/ui/config', '/api/ui/preset', '/api/ui/instruction', '/api/ui/spark', '/api/ui/open']) {
+  for (const path of ['/api/ui/prefs', '/api/ui/config', '/api/ui/preset', '/api/ui/instruction', '/api/ui/spark', '/api/ui/open', '/api/ui/conduct']) {
     app.api(path, async (data) => jsonAnswer(await gateway.handle('POST', path, new URLSearchParams(), bodyOf(data), undefined)), 'POST')
   }
   await app.run()
@@ -212,6 +239,20 @@ async function main() {
   }
   const engine = await createEngineGate(config.vendorRoot)
 
+  /* The autonomous conductor: assembled here (it is this process's own memory of what it opened),
+   * published once the control plane knows its port, and withdrawn at exit. A machine with no DSH
+   * runs its lines through it; a machine with one gets the same closure plus the attribution split
+   * in `hooks/stop-bridge.mjs`. */
+  const conduct = await createConductor({
+    vendorRoot: config.vendorRoot,
+    dataDir: config.dataDir,
+    registry,
+    executor,
+    token,
+    env: process.env,
+    disabledPluginsOf: disabledPluginsReader(config.dataDir),
+  })
+
   const startedAtMs = Date.now()
   let shuttingDown = false
   let closeUi = async () => {}
@@ -220,6 +261,11 @@ async function main() {
     if (shuttingDown) return
     shuttingDown = true
     server.close()
+    try {
+      await conduct.dispose()
+    } catch {
+      /* the callback record is already withdrawn */
+    }
     try {
       await closeUi()
     } catch {
@@ -237,6 +283,7 @@ async function main() {
     protocolVersion: config.protocolVersion,
     registry,
     executor,
+    conduct,
     readProjectRecords: engine.readProjectRecords,
     startedAtMs,
     shutdown: () => shutdown(0),
@@ -261,6 +308,7 @@ async function main() {
   }
   await writeDiscoveryFile(config.discoveryFile, discovery)
   process.stderr.write(`${JSON.stringify({ event: 'ready', pid: process.pid, port, discovery: config.discoveryFile })}\n`)
+  await conduct.publish({ port, host: config.host, token })
 
   if (config.stdinShutdown) {
     process.stdin.resume()
@@ -272,7 +320,7 @@ async function main() {
   // The native Web UI: the host's road when it asks for it (`ANTIGRAVITY_SIDECAR_WEB_PORT`),
   // the zero-dependency loopback road when it cannot — the control plane above keeps its own
   // port, token and discovery file either way.
-  const gateway = uiGatewayOf(config, registry, executor)
+  const gateway = uiGatewayOf(config, registry, executor, conduct)
   if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
     try {
       closeUi = await startSdkUi(gateway)

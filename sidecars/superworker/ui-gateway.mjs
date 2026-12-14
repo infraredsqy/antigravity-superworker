@@ -105,7 +105,7 @@ const sidecarDir = dirname(fileURLToPath(import.meta.url))
  * doors faces at call time; the preferences document itself lives in the data directory the way the
  * registries do — machine-local, never inside a workspace's records.
  */
-export function createUiGateway({ vendorRoot, dataDir, registry, executor, homeDir, packageRoot }) {
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot }) {
   const prefsFile = join(dataDir, 'ui-prefs.json')
   let prefsCache = null
   const prefsDoc = async () => {
@@ -313,6 +313,34 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, homeD
           : ['route', 'conduct', 'migration', 'unassigned'].includes(body.kind)
             ? await doors.consult(root, body.kind)
             : { ok: false, code: 'arg-not-allowed', detail: 'kind' }
+        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+      }
+
+      /* The autonomous line's own door: the sidecar's conductor (`conductor.mjs`) driven from the
+       * panel. Every word is the engine's — `plan` reads the next step, `advance` claims the free
+       * slots and opens the sessions (the start and the continue are the same act), `pause` /
+       * `resume` are the line's own parked bit — so the panel and the conversation speak one
+       * vocabulary, never a second one invented here. */
+      case '/api/ui/conduct': {
+        if (method !== 'POST') return fail(405, 'method_not_allowed')
+        const root = writeRootOf(body)
+        if (root === null) return fail(400, 'invalid_root')
+        if (conduct === undefined) return fail(503, 'conduct_not_installed')
+        const named = {
+          root,
+          ...(typeof body.cycle === 'string' && body.cycle.length > 0 ? { cycle: body.cycle } : {}),
+          ...(typeof body.model === 'string' && body.model.length > 0 ? { model: body.model } : {}),
+          ...(typeof body.host === 'string' && body.host.length > 0 ? { host: body.host } : {}),
+        }
+        const outcome = body.action === 'plan'
+          ? await conduct.plan(named)
+          : body.action === 'advance'
+            ? await conduct.advance(named)
+            : body.action === 'pause'
+              ? await conduct.pause(named)
+              : body.action === 'resume'
+                ? await conduct.resume(named)
+                : { ok: false, code: 'arg-not-allowed', detail: 'action' }
         return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
       }
 

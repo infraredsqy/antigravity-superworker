@@ -2,5 +2,5 @@
   "name": "antigravity-superworker",
   "displayName": "Antigravity Superworker",
   "version": "0.2.0",
-  "description": "Stop-callback bridge, executor handoff skills, and a loopback control-plane sidecar with an inlined superworker-core engine and the native web UI panel (full-page and aux-pane entrances) for DSH ⇄ Antigravity cross-harness dispatch."
+  "description": "Stop-callback bridge with ownership-based routing, executor handoff skills, an autonomous conductor that runs a line with no DSH at all, and a loopback control-plane sidecar with an inlined superworker-core engine and the native web UI panel (full-page and aux-pane entrances), for DSH ⇄ Antigravity cross-harness dispatch and DSH-free autonomous runs."
 }
