@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { handleStopPayload, readDiscovery } from '../hooks/stop-bridge.mjs'
+import { conductDiscoveryCandidates, handleStopPayload, readDiscovery } from '../hooks/stop-bridge.mjs'
 
 const HOOK_SCRIPT = fileURLToPath(new URL('../hooks/stop-bridge.mjs', import.meta.url))
 
@@ -257,4 +257,14 @@ test('empty terminationReason is omitted from the stop-bridge POST body', async 
     await bridge.close()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('conductDiscoveryCandidates checks hosted plugin_data before local plugin data when env overrides are absent', () => {
+  const candidates = conductDiscoveryCandidates({ HOME: '/tmp/ag-home' })
+  assert.equal(candidates.length, 2)
+  assert.equal(
+    candidates[0],
+    join('/tmp/ag-home', '.gemini', 'antigravity', 'plugin_data', 'antigravity-superworker', 'conduct-stop.json'),
+  )
+  assert.match(candidates[1], /data[\\/]conduct-stop\.json$/)
 })

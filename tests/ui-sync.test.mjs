@@ -150,7 +150,7 @@ test('resolveSkillLang and detectSystemLang follow CLI > SW_SKILL_LANG > system 
   assert.throws(() => resolveSkillLang({ argv: [], env: { SW_SKILL_LANG: 'jp' } }), /unsupported skill language/)
 })
 
-test('checked-in skills/ carries English vendored core skills alongside the three bridge skills', async () => {
+test('checked-in skills/ carries only the English vendored core skills', async () => {
   const skillsDir = join(REPO_ROOT, 'skills')
   const entries = (await readdir(skillsDir, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory())
@@ -159,9 +159,6 @@ test('checked-in skills/ carries English vendored core skills alongside the thre
 
   assert.deepEqual(entries, [
     'sw-conduct',
-    'sw-conduct-autonomous',
-    'sw-conduct-dispatch-dsh',
-    'sw-conduct-executor',
     'sw-instruct',
     'sw-issue-discuss',
     'sw-issue-repair',
@@ -178,7 +175,7 @@ test('checked-in skills/ carries English vendored core skills alongside the thre
   assert.equal(existsSync(join(skillsDir, 'sw-split', 'tools', 'slice.mjs')), true, 'nested tools are synced')
 })
 
-test('sync-install installs zh or en core skills via --lang / SW_SKILL_LANG and preserves bridge skills', async () => {
+test('sync-install installs zh or en core skills via --lang / SW_SKILL_LANG', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-sync-lang-'))
   const target = join(root, 'install')
   try {
@@ -189,10 +186,6 @@ test('sync-install installs zh or en core skills via --lang / SW_SKILL_LANG and 
     assert.equal(zhRun.code, 0, zhRun.stderr)
     const zhRoute = await readFile(join(CORE_VENDOR, 'plugins', 'pipeline', 'skills', 'zh', 'sw-route', 'SKILL.md'), 'utf8')
     assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), zhRoute)
-    assert.equal(
-      await readFile(join(target, 'skills', 'sw-conduct-autonomous', 'SKILL.md'), 'utf8'),
-      await readFile(join(REPO_ROOT, 'skills', 'sw-conduct-autonomous', 'SKILL.md'), 'utf8'),
-    )
 
     const envZhRun = await runScript('sync-install.mjs', { AG_PLUGIN_INSTALL_DIR: target, SW_SKILL_LANG: 'zh' })
     assert.equal(envZhRun.code, 0, envZhRun.stderr)

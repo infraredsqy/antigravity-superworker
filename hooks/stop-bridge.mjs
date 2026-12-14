@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -49,16 +50,24 @@ export async function readDiscovery(root) {
  * reads them (`SW_SIDECAR_DATA_DIR`, then the host's `PLUGIN_DATA`), so one setting moves both; and
  * `SW_CONDUCT_DISCOVERY_FILE` names one file verbatim.
  */
-export function conductDiscoveryFile(env = process.env) {
+export function conductDiscoveryCandidates(env = process.env) {
   if (typeof env.SW_CONDUCT_DISCOVERY_FILE === 'string' && env.SW_CONDUCT_DISCOVERY_FILE.length > 0) {
-    return env.SW_CONDUCT_DISCOVERY_FILE
+    return [env.SW_CONDUCT_DISCOVERY_FILE]
   }
-  const explicit = typeof env.SW_SIDECAR_DATA_DIR === 'string' && env.SW_SIDECAR_DATA_DIR.length > 0
-    ? env.SW_SIDECAR_DATA_DIR
-    : null
-  const hosted = typeof env.PLUGIN_DATA === 'string' && env.PLUGIN_DATA.length > 0 ? env.PLUGIN_DATA : null
-  const dataDir = explicit ?? hosted ?? join(dirname(dirname(fileURLToPath(import.meta.url))), 'data')
-  return join(dataDir, CONDUCT_DISCOVERY_FILE)
+  if (typeof env.SW_SIDECAR_DATA_DIR === 'string' && env.SW_SIDECAR_DATA_DIR.length > 0) {
+    return [join(env.SW_SIDECAR_DATA_DIR, CONDUCT_DISCOVERY_FILE)]
+  }
+  if (typeof env.PLUGIN_DATA === 'string' && env.PLUGIN_DATA.length > 0) {
+    return [join(env.PLUGIN_DATA, CONDUCT_DISCOVERY_FILE)]
+  }
+  const home = env.HOME ?? env.USERPROFILE ?? homedir()
+  const hosted = join(home, '.gemini', 'antigravity', 'plugin_data', 'antigravity-superworker', CONDUCT_DISCOVERY_FILE)
+  const local = join(dirname(dirname(fileURLToPath(import.meta.url))), 'data', CONDUCT_DISCOVERY_FILE)
+  return hosted === local ? [hosted] : [hosted, local]
+}
+
+export function conductDiscoveryFile(env = process.env) {
+  return conductDiscoveryCandidates(env)[0]
 }
 
 /** The real pid check: a signal-less knock; `EPERM` counts as alive (a process we may not signal). */
@@ -207,7 +216,12 @@ export async function handleStopPayload(payload, options = {}) {
     ...(typeof payload.error === 'string' && payload.error.length > 0 ? { error: payload.error } : {}),
   }
 
-  const conduct = await readConductDiscovery(options.conductFile ?? conductDiscoveryFile(), options)
+  const candidates = options.conductFile ? [options.conductFile] : conductDiscoveryCandidates()
+  let conduct = null
+  for (const candidate of candidates) {
+    conduct = await readConductDiscovery(candidate, options)
+    if (conduct !== null) break
+  }
   if (conduct !== null && conduct.sessions.includes(payload.conversationId)) {
     const answer = await knockStopBridge(conduct, body, options.timeoutMs)
     return [{ road: 'conduct', ...answer }]

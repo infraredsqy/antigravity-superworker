@@ -19,7 +19,52 @@ import { join } from 'node:path'
  */
 
 const SPAWN_TIMEOUT_MS = 20_000
-const CONVERSATION_ID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+const UUID_EXACT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const UUID_GLOBAL_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
+const LABELED_CONVERSATION_ID_PATTERN =
+  /(?:"(?:conversationId|conversation_id|sessionId|session_id)"|conversation[_ ]?id|session[_ ]?id)\s*[:=]\s*"?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"?/i
+
+/**
+ * Extract the minted conversation UUID from `agentapi new-conversation` stdout without confusing it
+ * with any UUID (such as a node UUID) echoed from the prompt.
+ */
+export function extractConversationId(stdout, prompt = '') {
+  if (typeof stdout !== 'string' || stdout.length === 0) return null
+  const trimmed = stdout.trim()
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      const candidates = [
+        parsed?.response?.conversationId,
+        parsed?.response?.conversation_id,
+        parsed?.response?.id,
+        parsed?.response?.conversationMetadata?.metadata?.rootConversationId,
+        parsed?.conversationId,
+        parsed?.conversation_id,
+        parsed?.id,
+      ]
+      for (const candidate of candidates) {
+        if (typeof candidate === 'string' && UUID_EXACT_PATTERN.test(candidate)) {
+          return candidate
+        }
+      }
+    } catch {
+      /* Not a single JSON object; fall through to labeled/positional matching. */
+    }
+  }
+  const labeled = LABELED_CONVERSATION_ID_PATTERN.exec(stdout)
+  if (labeled?.[1]) return labeled[1]
+
+  const stdoutUuids = stdout.match(UUID_GLOBAL_PATTERN) ?? []
+  if (stdoutUuids.length === 0) return null
+  const promptUuids = new Set(
+    (typeof prompt === 'string' ? (prompt.match(UUID_GLOBAL_PATTERN) ?? []) : []).map((id) => id.toLowerCase()),
+  )
+  for (const candidate of stdoutUuids) {
+    if (!promptUuids.has(candidate.toLowerCase())) return candidate
+  }
+  return null
+}
 
 /**
  * Resolve the `agentapi` CLI path: an explicit override wins, then Antigravity's installed bin
@@ -117,13 +162,14 @@ export function createAgentApiExecutor(options = {}) {
     async create({ project, prompt, model }) {
       const args = ['new-conversation']
       if (typeof model === 'string' && model.length > 0) args.push(`--model=${model}`)
-      args.push(promptOf(prompt))
+      const promptText = promptOf(prompt)
+      args.push(promptText)
       const cwd = typeof project === 'string' && project.length > 0 ? project : undefined
       const run = await runProcess(bin, args, { cwd, timeoutMs })
       if (!run.ok) return { ok: false, error: `agentapi_new_conversation_failed${firstWords(run)}` }
-      const match = CONVERSATION_ID_PATTERN.exec(run.stdout)
-      if (!match) return { ok: false, error: 'agentapi_no_conversation_id_in_output' }
-      return { ok: true, sessionId: match[0], state: 'running' }
+      const sessionId = extractConversationId(run.stdout, promptText)
+      if (!sessionId) return { ok: false, error: 'agentapi_no_conversation_id_in_output' }
+      return { ok: true, sessionId, state: 'running' }
     },
     async wake({ sessionId, prompt }) {
       const run = await runProcess(bin, ['send-message', sessionId, promptOf(prompt)], { timeoutMs })
