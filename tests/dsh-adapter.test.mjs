@@ -1,274 +1,472 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { once } from 'node:events'
+import http from 'node:http'
 import net from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import {
-  DSH_WEB_DEFAULT_PORT,
   createDshAdapter,
   defaultDshDeps,
+  discoverDshDoors,
   dshLoopbackRequest,
-  resolveDshWebConfig,
+  resolveDoorDiscoveryConfig,
+  validateDoorRecord,
 } from '../sidecars/superworker/dsh-adapter.mjs'
-import { startFakeDshWeb as startFakeDsh } from './helpers/fake-dsh-web.mjs'
+import { startFakeDshDoor } from './helpers/fake-dsh-door.mjs'
 
 /**
- * The DSH adapter, driven against a local fake DSH web interface — never a real `dsh web`. The
- * fake (`tests/helpers/fake-dsh-web.mjs`) speaks the web carrier's unary RPC (`client-request`
- * in, `server-response` out) over the same `/api/<namespace>/<method>` roads the real deployment
- * serves, so the tests lock the wire shapes and the verb semantics: envelope fields, payload
- * keys, the state mapping, the one gone, the offline word, and the loopback seam that proxy
- * variables cannot cross.
+ * The DSH adapter, driven against a local fake DSH inbound door and a temporary doors directory —
+ * never a real `dsh web`, never the machine's own `~/.dsh` (every discovery setting in these tests
+ * is overridden through the environment object). The fake (`tests/helpers/fake-dsh-door.mjs`)
+ * speaks the door's bearer-authed roads, so the tests lock the invariants: discovery overrides and
+ * shape judgments, the latest-start-first choice, zombie-pid filtering, the one re-read after a
+ * dead port or a rotated token, and the health + five verb wire shapes.
  */
 
-/** The adapter pointed at one fake DSH web interface. */
-function adapterOf(fake) {
-  return createDshAdapter(defaultDshDeps(), { webUrl: fake.url() })
+const TOKEN_A = 'door-token-aaaa-0123456789abcdef'
+const TOKEN_B = 'door-token-bbbb-0123456789abcdef'
+const PID_A = 410
+const PID_B = 411
+
+/** A seconds-shape moment, offset in seconds from a fixed instant — no sleeping clocks. */
+function isoAt(offsetSeconds) {
+  return new Date(Date.UTC(2026, 0, 1, 0, 0, offsetSeconds)).toISOString().replace(/\.\d{3}Z$/, 'Z')
 }
 
-test('resolveDshWebConfig: explicit url wins, explicit port moves the port, default is the shipped 3080', () => {
-  assert.deepEqual(resolveDshWebConfig({}), { webUrl: `http://127.0.0.1:${DSH_WEB_DEFAULT_PORT}` })
-  assert.equal(DSH_WEB_DEFAULT_PORT, 3080)
-  assert.deepEqual(resolveDshWebConfig({ SW_DSH_WEB_URL: 'http://127.0.0.1:3443/' }), { webUrl: 'http://127.0.0.1:3443' })
-  assert.deepEqual(resolveDshWebConfig({ SW_DSH_WEB_PORT: '4173' }), { webUrl: 'http://127.0.0.1:4173' })
-  assert.equal(resolveDshWebConfig({ SW_DSH_WEB_URL: 'ftp://x' }), null, 'non-http scheme refused')
-  assert.equal(resolveDshWebConfig({ SW_DSH_WEB_URL: 'not a url' }), null)
-  assert.equal(resolveDshWebConfig({ SW_DSH_WEB_PORT: '0' }), null)
-  assert.equal(resolveDshWebConfig({ SW_DSH_WEB_PORT: '70000' }), null)
+async function tempDoorsDir() {
+  return mkdtemp(join(tmpdir(), 'ag-sw-doors-'))
+}
+
+async function writeDoorRecord(doorsDir, name, record) {
+  await mkdir(doorsDir, { recursive: true })
+  await writeFile(join(doorsDir, name), `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+}
+
+async function writeRawFile(doorsDir, name, text) {
+  await mkdir(doorsDir, { recursive: true })
+  await writeFile(join(doorsDir, name), text, 'utf8')
+}
+
+function doorRecord({ pid, port, token, startedAt, profile = 'web', overrides = {} }) {
+  return { kind: 'superworker-dsh-door', protocolVersion: '1', pid, profile, port, host: '127.0.0.1', token, startedAt, ...overrides }
+}
+
+/** The machine seams under the test's hand: pid liveness and request counts, rest real. */
+function testDeps({ alivePids, calls } = {}) {
+  const base = defaultDshDeps()
+  return {
+    ...base,
+    pidIsAlive: alivePids ? (pid) => alivePids.has(pid) : base.pidIsAlive,
+    request: calls
+      ? async (url, init) => {
+          calls.push(`${init?.method ?? 'GET'} ${url}`)
+          return base.request(url, init)
+        }
+      : base.request,
+  }
+}
+
+function adapterOf(env, depsOptions = {}) {
+  return createDshAdapter(testDeps(depsOptions), { env })
+}
+
+async function stopFake(fake) {
+  await fake.stop()
+}
+
+test('resolveDoorDiscoveryConfig: explicit file wins, then explicit dir, then the home default; unusable values refuse by name', () => {
+  assert.deepEqual(
+    resolveDoorDiscoveryConfig({ HOME: '/home/u', USERPROFILE: 'C:\\u' }),
+    { doorsDir: join('/home/u', '.dsh', 'superworker', 'doors') },
+    'HOME is the default home',
+  )
+  assert.deepEqual(
+    resolveDoorDiscoveryConfig({ USERPROFILE: 'C:\\u' }),
+    { doorsDir: join('C:\\u', '.dsh', 'superworker', 'doors') },
+    'USERPROFILE answers when HOME is absent',
+  )
+  assert.deepEqual(
+    resolveDoorDiscoveryConfig({ HOME: '/h', DSH_HOME: 'D:\\dsh-home' }),
+    { doorsDir: join('D:\\dsh-home', 'superworker', 'doors') },
+    'DSH_HOME overrides the default home',
+  )
+  assert.deepEqual(
+    resolveDoorDiscoveryConfig({ HOME: '/h', DSH_HOME: 'D:\\dsh-home', SW_DSH_DOORS_DIR: 'D:\\doors' }),
+    { doorsDir: 'D:\\doors' },
+    'SW_DSH_DOORS_DIR wins over DSH_HOME',
+  )
+  assert.deepEqual(
+    resolveDoorDiscoveryConfig({ HOME: '/h', DSH_HOME: 'D:\\dsh-home', SW_DSH_DOORS_DIR: 'D:\\doors', SW_DSH_DOOR_FILE: 'D:\\doors\\7.json' }),
+    { doorFile: 'D:\\doors\\7.json' },
+    'the explicit file wins over the explicit dir',
+  )
+  assert.deepEqual(
+    resolveDoorDiscoveryConfig({ HOME: '/h', SW_DSH_DOORS_DIR: 'D:\\doors', SW_DSH_DOOR_FILE: '   ' }),
+    { doorsDir: 'D:\\doors' },
+    'a blank override counts as unset',
+  )
+  assert.equal(resolveDoorDiscoveryConfig({ SW_DSH_DOORS_DIR: 42 }), null, 'a non-string override is unusable')
+  assert.equal(resolveDoorDiscoveryConfig({}), null, 'no home and no override — no road to guess')
 })
 
-test('open: create, then queue-mode prompt; the wire shapes are the web carrier envelope', async () => {
-  const fake = await startFakeDsh()
+test('validateDoorRecord: each broken field refuses by name; a sound record reads back whole', () => {
+  const path = 'C:/doors/7.json'
+  const good = validateDoorRecord(doorRecord({ pid: 7, port: 4000, token: TOKEN_A, startedAt: isoAt(0) }), path)
+  assert.equal(good.ok, true)
+  assert.deepEqual(
+    { pid: good.door.pid, port: good.door.port, host: good.door.host, token: good.door.token, startedAt: good.door.startedAt },
+    { pid: 7, port: 4000, host: '127.0.0.1', token: TOKEN_A, startedAt: isoAt(0) },
+  )
+  for (const [field, overrides] of [
+    ['kind', { kind: '' }],
+    ['kind', { kind: 'other-door' }],
+    ['protocolVersion', { protocolVersion: 'one' }],
+    ['protocolVersion', { protocolVersion: '2' }],
+    ['pid', { pid: 0 }],
+    ['profile', { profile: '' }],
+    ['port', { port: 70_000 }],
+    ['host', { host: '0.0.0.0' }],
+    ['token', { token: 'short' }],
+    ['startedAt', { startedAt: 'not-a-time' }],
+  ]) {
+    const judged = validateDoorRecord(doorRecord({ pid: 7, port: 4000, token: TOKEN_A, startedAt: isoAt(0), overrides }), path)
+    assert.equal(judged.ok, false, `${field} must refuse`)
+    assert.match(judged.detail, new RegExp(field))
+  }
+  assert.equal(validateDoorRecord('not an object', path).ok, false)
+})
+
+test('discoverDshDoors: scans *.json, skips broken files and dead pids, orders latest start first', async () => {
+  const doorsDir = await tempDoorsDir()
+  const emptyDir = await tempDoorsDir()
   try {
-    const adapter = adapterOf(fake)
-    const answer = await adapter.open({ cwd: 'C:/demo/project', prompt: 'hold the next node' })
-    assert.deepEqual(answer, { ok: true, sessionId: 'dsh-1', state: 'created' })
-    assert.equal(fake.state.creates.length, 1)
-    assert.equal(fake.state.creates[0].cwd, 'C:/demo/project')
-    assert.equal(fake.state.prompts.length, 1)
-    const prompt = fake.state.prompts[0]
-    assert.equal(prompt.sessionId, 'dsh-1')
-    assert.equal(prompt.mode, 'queue')
-    assert.equal(typeof prompt.requestId, 'string')
-    assert.deepEqual(prompt.content, [{ type: 'text', text: 'hold the next node' }])
+    const alivePids = new Set([PID_A, PID_B])
+    await writeRawFile(doorsDir, 'garbage.json', '{oops')
+    await writeDoorRecord(doorsDir, '998.json', doorRecord({ pid: 998, port: 4001, token: TOKEN_A, startedAt: isoAt(0), overrides: { kind: 'something-else' } }))
+    await writeDoorRecord(doorsDir, '997.json', doorRecord({ pid: 997, port: 0, token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDoorRecord(doorsDir, '996.json', doorRecord({ pid: 996, port: 4002, token: 'short', startedAt: isoAt(0) }))
+    await writeDoorRecord(doorsDir, '995.json', doorRecord({ pid: 995, port: 4003, token: TOKEN_A, startedAt: isoAt(60) }), )
+    await writeDoorRecord(doorsDir, 'a.json', doorRecord({ pid: PID_A, port: 4004, token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDoorRecord(doorsDir, 'b.json', doorRecord({ pid: PID_B, port: 4005, token: TOKEN_B, startedAt: isoAt(30) }))
+    await writeRawFile(doorsDir, 'stray.tmp', 'not a door')
+
+    const found = await discoverDshDoors(testDeps({ alivePids }), { SW_DSH_DOORS_DIR: doorsDir })
+    assert.equal(found.ok, true)
+    assert.deepEqual(
+      found.doors.map((door) => door.pid),
+      [PID_B, PID_A],
+      'latest start first; garbage, wrong shape, and dead-pid files skipped; non-json names skipped',
+    )
+    assert.equal(found.doors[0].path, join(doorsDir, 'b.json'))
+
+    const none = await discoverDshDoors(testDeps({ alivePids }), { SW_DSH_DOORS_DIR: emptyDir })
+    assert.deepEqual(none.doors, [], 'an empty doors dir is an honest none')
+    const absent = await discoverDshDoors(testDeps({ alivePids }), { SW_DSH_DOORS_DIR: join(doorsDir, 'never-created') })
+    assert.deepEqual(absent.doors, [], 'an absent doors dir is a none, not a throw')
   } finally {
-    await fake.stop()
+    await rm(emptyDir, { recursive: true, force: true })
+    await rm(doorsDir, { recursive: true, force: true })
   }
 })
 
-test('open: a full provider/model route selects the model between create and prompt; a bare word refuses by name', async () => {
-  const fake = await startFakeDsh()
+test('health and the five verbs ride the door with the bearer token and the pinned shapes', async () => {
+  const fake = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A, goneSessionIds: ['door-gone'] })
+  const doorsDir = await tempDoorsDir()
   try {
-    const adapter = adapterOf(fake)
+    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
+
+    assert.deepEqual(await adapter.health(), { ok: true, pid: PID_A, profile: 'web', protocolVersion: '1' })
+    assert.equal(fake.state.health, 1)
+    assert.deepEqual(await adapter.probe(), { ok: true }, 'a health answer proves the road alive')
+
+    const opened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'hold the next node' })
+    assert.deepEqual(opened, { ok: true, sessionId: 'door-1', state: 'created' })
+    assert.deepEqual(fake.state.opens[0], { cwd: 'C:/demo/project', prompt: 'hold the next node' }, 'model is absent when none is named')
     const routed = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' })
     assert.equal(routed.ok, true)
-    assert.deepEqual(fake.state.selects, [{ sessionId: routed.sessionId, provider: 'deepseek', model: 'glm-5.3-flash' }])
-    assert.equal(fake.state.prompts.length, 1, 'the first instruction still went in')
+    assert.deepEqual(fake.state.opens[1], { cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' }, 'a full route rides verbatim')
 
-    const bare = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go', model: 'just-a-model' })
+    const calls = []
+    const counting = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]), calls })
+    const bare = await counting.open({ cwd: 'C:/demo/project', prompt: 'go', model: 'just-a-model' })
     assert.equal(bare.ok, false)
     assert.equal(bare.code, 'verb-refused')
     assert.match(bare.detail, /provider\/model/)
-    assert.equal(fake.state.creates.length, 1, 'the bare word never opened a session')
+    assert.deepEqual(calls, [], 'a bare model word never reaches the wire')
+    assert.equal((await adapter.open({ prompt: 'go' })).code, 'verb-refused', 'open names no cwd')
+    assert.equal((await adapter.open({ cwd: 'C:/demo/project', prompt: '   ' })).code, 'verb-refused', 'open carries no prompt')
 
-    const empty = await adapter.open({ cwd: 'C:/demo/project', prompt: '   ' })
-    assert.equal(empty.code, 'verb-refused')
-    const noCwd = await adapter.open({ prompt: 'go' })
-    assert.equal(noCwd.code, 'verb-refused')
-  } finally {
-    await fake.stop()
-  }
-})
-
-test('status: running is the alive reading; session/not-found is the one gone; nothing else fabricates', async () => {
-  const fake = await startFakeDsh()
-  try {
-    fake.setRunning('dsh-live', true)
-    fake.setRunning('dsh-idle', false)
-    const adapter = adapterOf(fake)
-    assert.deepEqual(await adapter.status({ sessionId: 'dsh-live' }), { ok: true, reading: { session: 'dsh-live', state: 'alive', running: true } })
-    assert.deepEqual(await adapter.status({ sessionId: 'dsh-idle' }), { ok: true, reading: { session: 'dsh-idle', state: 'alive', running: false } })
-    const gone = await adapter.status({ sessionId: 'dsh-vanished' })
-    assert.deepEqual(gone, { ok: true, reading: { session: 'dsh-vanished', state: 'gone' } })
-    const unnamed = await adapter.status({})
-    assert.equal(unnamed.code, 'verb-refused')
-  } finally {
-    await fake.stop()
-  }
-})
-
-test('wake and stop: the queue-mode road and the turn-cancel road, each refused with its reason', async () => {
-  const fake = await startFakeDsh()
-  try {
-    fake.setRunning('dsh-1', true)
-    const adapter = adapterOf(fake)
-    assert.deepEqual(await adapter.wake({ sessionId: 'dsh-1', message: 'rework the node' }), { ok: true })
-    assert.equal(fake.state.prompts.at(-1).mode, 'queue')
-    assert.equal(fake.state.prompts.at(-1).sessionId, 'dsh-1')
-    assert.deepEqual(await adapter.stop({ sessionId: 'dsh-1' }), { ok: true })
-    assert.deepEqual(fake.state.cancels, ['dsh-1'])
-
-    const gone = await adapter.stop({ sessionId: 'dsh-vanished' })
-    assert.equal(gone.ok, false)
-    assert.equal(gone.code, 'dsh-refused')
-    assert.match(gone.detail, /session\/not-found/)
-    const noMessage = await adapter.wake({ sessionId: 'dsh-1', message: ' ' })
-    assert.equal(noMessage.code, 'verb-refused')
-  } finally {
-    await fake.stop()
-  }
-})
-
-test('usage: the journal pages backwards on the exclusive cut, survives overlap, and sums the contract field names', async () => {
-  const fake = await startFakeDsh({ pageSize: 2 })
-  try {
-    fake.setJournal('dsh-1', [
-      { seq: 0, type: 'assistant/message', usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 100 } },
-      { seq: 1, type: 'user/message' },
-      { seq: 2, type: 'assistant/message', usage: { inputTokens: 5, outputTokens: 2 } },
-      { seq: 3, type: 'assistant/message' },
-    ])
-    const adapter = adapterOf(fake)
-    const answer = await adapter.usage({ sessionId: 'dsh-1' })
-    assert.deepEqual(answer, { ok: true, reading: { session: 'dsh-1', input: 15, cacheRead: 100, output: 6 } })
-    assert.equal(fake.state.eventPages.length, 2, 'one page, then the exclusive beforeSeq walk')
-    assert.deepEqual(fake.state.eventPages[0].address, { kind: 'session', sessionId: 'dsh-1' })
-    assert.equal(fake.state.eventPages[1].beforeSeq, 2, 'the walk continues at the page\'s oldest seq')
-
-    const unnamed = await adapter.usage({})
-    assert.equal(unnamed.code, 'verb-refused')
-    assert.match(unnamed.detail, /name the session/)
-  } finally {
-    await fake.stop()
-  }
-
-  const overlapped = await startFakeDsh({ pageSize: 2, overlap: true })
-  try {
-    overlapped.setJournal('dsh-2', [
-      { seq: 0, type: 'assistant/message', usage: { inputTokens: 7, outputTokens: 1 } },
-      { seq: 1, type: 'assistant/message', usage: { inputTokens: 3, outputTokens: 2 } },
-      { seq: 2, type: 'assistant/message', usage: { inputTokens: 1, outputTokens: 1 } },
-    ])
-    const answer = await adapterOf(overlapped).usage({ sessionId: 'dsh-2' })
+    fake.setRunning('door-1', true)
+    assert.deepEqual(await adapter.wake({ sessionId: 'door-1', message: 'rework the node' }), { ok: true })
+    assert.deepEqual(fake.state.wakes[0], { sessionId: 'door-1', message: 'rework the node' })
     assert.deepEqual(
-      answer.reading,
-      { session: 'dsh-2', input: 11, cacheRead: 0, output: 4 },
-      'a row re-delivered across the page cut counts once',
+      await adapter.status({ sessionId: 'door-1' }),
+      { ok: true, reading: { session: 'door-1', state: 'alive', running: true } },
     )
+    fake.setRunning('door-1', false)
+    assert.deepEqual(
+      await adapter.status({ sessionId: 'door-1' }),
+      { ok: true, reading: { session: 'door-1', state: 'alive', running: false } },
+    )
+    assert.deepEqual(
+      await adapter.status({ sessionId: 'door-vanished' }),
+      { ok: true, reading: { session: 'door-vanished', state: 'gone' } },
+      'a session/not-found refusal is the one gone',
+    )
+    assert.deepEqual(
+      await adapter.status({ sessionId: 'door-gone' }),
+      { ok: true, reading: { session: 'door-gone', state: 'gone' } },
+      'a gone reading reads gone directly too',
+    )
+    assert.deepEqual(
+      await adapter.usage({ sessionId: 'door-1' }),
+      { ok: true, reading: { session: 'door-1', input: 15, cacheRead: 100, output: 6 } },
+    )
+    assert.deepEqual(await adapter.stop({ sessionId: 'door-1' }), { ok: true })
+    assert.deepEqual(fake.state.stops, [{ sessionId: 'door-1' }])
+
+    assert.equal((await adapter.wake({ sessionId: 'door-1' })).code, 'verb-refused', 'wake carries no message')
+    assert.equal((await adapter.status({})).code, 'verb-refused', 'status names no session')
+    assert.equal((await adapter.stop({})).code, 'verb-refused', 'stop names no session')
+    assert.equal((await adapter.usage({})).code, 'verb-refused', 'usage names no session')
+    assert.equal(fake.state.refusals, 0, 'every carried call rode the door file token')
   } finally {
-    await overlapped.stop()
+    await stopFake(fake)
+    await rm(doorsDir, { recursive: true, force: true })
   }
 })
 
-test('usage: a corrupt count, a non-object usage, and an endless walk are refusals, never partial sums', async () => {
-  const corrupt = await startFakeDsh()
+test('two live doors: the later start wins while it lives, and its own token rides the call', async () => {
+  const early = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A })
+  const later = await startFakeDshDoor({ pid: PID_B, token: TOKEN_B })
+  const doorsDir = await tempDoorsDir()
   try {
-    corrupt.setJournal('dsh-c', [{ seq: 1, type: 'assistant/message', usage: { inputTokens: -3 } }])
-    const corruptAnswer = await adapterOf(corrupt).usage({ sessionId: 'dsh-c' })
-    assert.equal(corruptAnswer.ok, false)
-    assert.equal(corruptAnswer.code, 'dsh-invalid-response')
-    assert.match(corruptAnswer.detail, /unreadable inputTokens count/)
-  } finally {
-    await corrupt.stop()
-  }
+    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: early.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
+    const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A, PID_B]) })
 
-  const brokenUsage = await startFakeDsh()
-  try {
-    brokenUsage.setJournal('dsh-b', [{ seq: 1, type: 'assistant/message', usage: 'nonsense' }])
-    const brokenAnswer = await adapterOf(brokenUsage).usage({ sessionId: 'dsh-b' })
-    assert.equal(brokenAnswer.ok, false)
-    assert.match(brokenAnswer.detail, /not an object/)
+    const opened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1' })
+    assert.equal(opened.ok, true)
+    assert.deepEqual(later.state.opens.map((open) => open.prompt), ['go-1'], 'the later start took the call')
+    assert.deepEqual(early.state.opens, [], 'the earlier start sat idle behind it')
+    assert.equal(later.state.refusals, 0, 'the call rode the later door file token')
   } finally {
-    await brokenUsage.stop()
-  }
-
-  const endless = await startFakeDsh({ alwaysMore: true })
-  try {
-    const endlessAnswer = await adapterOf(endless).usage({ sessionId: 'dsh-e' })
-    assert.equal(endlessAnswer.ok, false)
-    assert.match(endlessAnswer.detail, /50-page bound/)
-    assert.equal(endless.state.eventPages.length, 50)
-  } finally {
-    await endless.stop()
+    await stopFake(early)
+    await stopFake(later)
+    await rm(doorsDir, { recursive: true, force: true })
   }
 })
 
-test('probe: an answer proves the road alive; only the transport word means offline', async () => {
-  const fake = await startFakeDsh()
+test('the later door exits: the cached road fails once and the re-read falls back to the earlier live door', async () => {
+  const early = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A })
+  const later = await startFakeDshDoor({ pid: PID_B, token: TOKEN_B })
+  const doorsDir = await tempDoorsDir()
   try {
-    assert.deepEqual(await adapterOf(fake).probe(), { ok: true })
-    assert.equal(fake.state.listCalls, 1)
+    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: early.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
+    const calls = []
+    const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A, PID_B]), calls })
+
+    const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1' })
+    assert.equal(first.ok, true)
+    assert.equal(later.state.opens.length, 1)
+
+    await stopFake(later)
+    await rm(join(doorsDir, `${PID_B}.json`), { force: false })
+    const second = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2' })
+    assert.equal(second.ok, true, JSON.stringify(second))
+    assert.deepEqual(early.state.opens.map((open) => open.prompt), ['go-2'], 'the fallback rode the earlier live door')
+    assert.equal(later.state.opens.length, 1, 'the closed door took no second call')
+    assert.equal(calls.length, 3, 'one call for the first open, a dead-port attempt plus its re-read retry for the second')
   } finally {
-    await fake.stop()
-  }
-  const stubborn = await startFakeDsh({ fault: () => 'list-refused' })
-  try {
-    const probed = await adapterOf(stubborn).probe()
-    assert.equal(probed.ok, true, 'DSH answering a refusal of its own still proves the road alive')
-    assert.match(probed.refused, /list-denied/)
-  } finally {
-    await stubborn.stop()
+    await stopFake(early)
+    if (later.server.listening) await stopFake(later)
+    await rm(doorsDir, { recursive: true, force: true })
   }
 })
 
-test('a dead address answers dsh-offline with the fix; a 403 answers dsh-unauthorized', async () => {
-  const free = net.createServer()
-  free.listen(0, '127.0.0.1')
-  await once(free, 'listening')
-  const port = free.address().port
-  free.close()
-  await once(free, 'close')
-
-  const adapter = createDshAdapter(defaultDshDeps(), { webUrl: `http://127.0.0.1:${port}` })
-  const offline = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go' })
-  assert.equal(offline.ok, false)
-  assert.equal(offline.code, 'dsh-offline')
-  assert.match(offline.detail, new RegExp(`127\\.0\\.0\\.1:${port}`))
-  assert.match(offline.detail, /dsh web/)
-  const probed = await adapter.probe()
-  assert.equal(probed.ok, false)
-  assert.equal(probed.code, 'dsh-offline')
-
-  const gate = await startFakeDsh({ fault: () => 'status-403' })
+test('a crashed door leaves its file behind: the dead pid is filtered on the re-read and the earlier door takes over', async () => {
+  const early = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A })
+  const later = await startFakeDshDoor({ pid: PID_B, token: TOKEN_B })
+  const doorsDir = await tempDoorsDir()
+  const alivePids = new Set([PID_A, PID_B])
   try {
-    const refused = await adapterOf(gate).open({ cwd: 'C:/demo/project', prompt: 'go' })
-    assert.equal(refused.ok, false)
-    assert.equal(refused.code, 'dsh-unauthorized')
-    assert.match(refused.detail, /403/)
+    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: early.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
+    const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids })
+
+    const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1' })
+    assert.equal(first.ok, true)
+    assert.equal(later.state.opens.length, 1)
+
+    await stopFake(later)
+    alivePids.delete(PID_B) // the crash: the file stays, the process behind the pid is gone
+    const second = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2' })
+    assert.equal(second.ok, true, JSON.stringify(second))
+    assert.deepEqual(early.state.opens.map((open) => open.prompt), ['go-2'], 'the zombie-pid file was filtered and the earlier door took over')
+    assert.ok(await (async () => {
+      const found = await discoverDshDoors(testDeps({ alivePids }), { SW_DSH_DOORS_DIR: doorsDir })
+      return found.doors.length === 1 && found.doors[0].pid === PID_A
+    })(), 'a fresh scan also skips the zombie file')
   } finally {
-    await gate.stop()
+    await stopFake(early)
+    if (later.server.listening) await stopFake(later)
+    await rm(doorsDir, { recursive: true, force: true })
   }
 })
 
-test('a body that is not the envelope answers dsh-invalid-response; a create without an id too', async () => {
-  const notJson = await startFakeDsh({ fault: () => 'not-json' })
+test('a token rotation: the stale cached token earns one 401, the re-read rides the new token', async () => {
+  const fake = await startFakeDshDoor({ pid: PID_A, tokens: [TOKEN_A, TOKEN_B] })
+  const doorsDir = await tempDoorsDir()
+  const doorFile = join(doorsDir, `${PID_A}.json`)
   try {
-    const answer = await adapterOf(notJson).open({ cwd: 'C:/demo/project', prompt: 'go' })
-    assert.equal(answer.code, 'dsh-invalid-response')
-    assert.match(answer.detail, /not JSON/)
+    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
+    const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1' })
+    assert.equal(first.ok, true)
+
+    fake.retireToken(TOKEN_A)
+    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_B, startedAt: isoAt(30) }))
+    const second = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2' })
+    assert.equal(second.ok, true, JSON.stringify(second))
+    assert.equal(fake.state.opens.length, 2, 'the retry rode the rotated token from the re-read file')
+    assert.equal(fake.state.refusals, 1, 'exactly one 401 preceded the recovery')
   } finally {
-    await notJson.stop()
-  }
-  const wrongEnvelope = await startFakeDsh({ fault: () => 'wrong-envelope' })
-  try {
-    const answer = await adapterOf(wrongEnvelope).open({ cwd: 'C:/demo/project', prompt: 'go' })
-    assert.equal(answer.code, 'dsh-invalid-response')
-    assert.match(answer.detail, /server-response envelope/)
-  } finally {
-    await wrongEnvelope.stop()
-  }
-  const noId = await startFakeDsh({ fault: () => 'create-no-id' })
-  try {
-    const answer = await adapterOf(noId).open({ cwd: 'C:/demo/project', prompt: 'go' })
-    assert.equal(answer.code, 'dsh-invalid-response')
-    assert.match(answer.detail, /named no session id/)
-  } finally {
-    await noId.stop()
+    await stopFake(fake)
+    await rm(doorsDir, { recursive: true, force: true })
   }
 })
 
-test('the loopback seam crosses no proxy: agent:false lands on the listener with proxy env set', async () => {
-  const fake = await startFakeDsh()
+test('a port rotation: the cached dead port earns one ECONNREFUSED, the re-read rides the new port', async () => {
+  const doorsDir = await tempDoorsDir()
+  const first = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A })
+  try {
+    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: first.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
+    assert.equal((await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1' })).ok, true)
+    await stopFake(first)
+
+    const second = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A }) // the restarted door: same pid word, new port
+    try {
+      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: second.port(), token: TOKEN_A, startedAt: isoAt(30) }))
+      const reopened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2' })
+      assert.equal(reopened.ok, true, JSON.stringify(reopened))
+      assert.deepEqual(second.state.opens.map((open) => open.prompt), ['go-2'], 'the re-read found the rotated port')
+    } finally {
+      await stopFake(second)
+    }
+  } finally {
+    if (first.server.listening) await stopFake(first)
+    await rm(doorsDir, { recursive: true, force: true })
+  }
+})
+
+test('a door that stays broken is retried exactly once, then the refusal stands', async () => {
+  const dead = net.createServer()
+  dead.listen(0, '127.0.0.1')
+  await once(dead, 'listening')
+  const deadPort = dead.address().port
+  dead.close()
+  await once(dead, 'close')
+
+  const doorsDir = await tempDoorsDir()
+  try {
+    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: deadPort, token: TOKEN_A, startedAt: isoAt(0) }))
+    const calls = []
+    const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]), calls })
+    const offline = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go' })
+    assert.equal(offline.ok, false)
+    assert.equal(offline.code, 'dsh-offline')
+    assert.match(offline.detail, new RegExp(`127\\.0\\.0\\.1:${deadPort}`))
+    assert.deepEqual(calls.length, 2, 'the dead port was attempted once, the re-read retry once, and no more')
+
+    const stubborn = await startFakeDshDoor({ pid: PID_A, token: TOKEN_B })
+    try {
+      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: stubborn.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+      const refused = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) }).open({ cwd: 'C:/demo/project', prompt: 'go' })
+      assert.equal(refused.ok, false)
+      assert.equal(refused.code, 'dsh-unauthorized')
+      assert.match(refused.detail, /re-read once/)
+      assert.equal(stubborn.state.refusals, 2, 'the 401 was attempted once, the re-read retry once')
+      const probe = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) }).probe()
+      assert.equal(probe.ok, true, 'a 401 is an answer the door itself earned — the road is alive')
+      assert.match(probe.refused, /401/)
+    } finally {
+      await stopFake(stubborn)
+    }
+  } finally {
+    await rm(doorsDir, { recursive: true, force: true })
+  }
+})
+
+test('no live door answers dsh-offline naming the scanned road; a bad override refuses as configuration', async () => {
+  const doorsDir = await tempDoorsDir()
+  try {
+    const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir })
+    const none = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go' })
+    assert.equal(none.ok, false)
+    assert.equal(none.code, 'dsh-offline')
+    assert.match(none.detail, new RegExp(doorsDir.replace(/[\\]/g, '\\\\')))
+
+    const fileEnv = { SW_DSH_DOOR_FILE: join(doorsDir, 'absent.json') }
+    const absent = await adapterOf(fileEnv).open({ cwd: 'C:/demo/project', prompt: 'go' })
+    assert.equal(absent.code, 'dsh-offline')
+    assert.match(absent.detail, /absent\.json/)
+
+    const probe = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }).probe()
+    assert.deepEqual(probe, { ok: false, code: 'dsh-offline', detail: none.detail }, 'the probe says offline with the same word')
+
+    const badDir = await adapterOf({ SW_DSH_DOORS_DIR: 42 }).open({ cwd: 'C:/demo/project', prompt: 'go' })
+    assert.equal(badDir.code, 'dsh-config-invalid')
+    const noHome = await adapterOf({}).open({ cwd: 'C:/demo/project', prompt: 'go' })
+    assert.equal(noHome.code, 'dsh-config-invalid')
+  } finally {
+    await rm(doorsDir, { recursive: true, force: true })
+  }
+})
+
+test('a broken door answer is refused by word: not JSON, missing fields, and a refusal the door earned', async () => {
+  const doorsDir = await tempDoorsDir()
+  try {
+    const notJson = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A, fault: () => 'not-json' })
+    try {
+      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: notJson.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+      const answer = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) }).open({ cwd: 'C:/demo/project', prompt: 'go' })
+      assert.equal(answer.code, 'dsh-invalid-response')
+      assert.match(answer.detail, /not JSON/)
+    } finally {
+      await stopFake(notJson)
+    }
+
+    const wrongShape = await startFakeDshDoor({ pid: PID_B, token: TOKEN_A, fault: () => 'wrong-shape' })
+    try {
+      await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: wrongShape.port(), token: TOKEN_A, startedAt: isoAt(1) }))
+      const noId = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_B]) }).open({ cwd: 'C:/demo/project', prompt: 'go' })
+      assert.equal(noId.code, 'dsh-invalid-response')
+      assert.match(noId.detail, /named no session id/)
+    } finally {
+      await stopFake(wrongShape)
+    }
+
+    const refusing = await startFakeDshDoor({ pid: PID_B, token: TOKEN_A, fault: () => 'refuse' })
+    try {
+      await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: refusing.port(), token: TOKEN_A, startedAt: isoAt(2) }))
+      const refused = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_B]) }).open({ cwd: 'C:/demo/project', prompt: 'go' })
+      assert.equal(refused.code, 'dsh-refused')
+      assert.match(refused.detail, /door\/refused/)
+    } finally {
+      await stopFake(refusing)
+    }
+  } finally {
+    await rm(doorsDir, { recursive: true, force: true })
+  }
+})
+
+test('the loopback seam crosses no proxy: agent:false lands on the door with proxy env set', async () => {
+  const fake = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A })
   const proxyEnv = {
     http_proxy: 'http://10.255.255.1:9',
     https_proxy: 'http://10.255.255.1:9',
@@ -280,22 +478,30 @@ test('the loopback seam crosses no proxy: agent:false lands on the listener with
   const saved = new Map(Object.entries(proxyEnv).map(([key]) => [key, process.env[key]]))
   Object.assign(process.env, proxyEnv)
   try {
-    const url = `http://127.0.0.1:${fake.server.address().port}/api/session/list`
-    const answer = await dshLoopbackRequest(url, {
+    const answer = await dshLoopbackRequest(`${fake.url()}/open`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: 'session/list', payload: {} }),
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN_A}` },
+      body: JSON.stringify({ cwd: 'C:/demo/project', prompt: 'go' }),
     })
     assert.equal(answer.status, 200, 'the loopback listener answered, no proxy in between')
-    assert.equal(fake.state.listCalls, 1)
-    const adapter = adapterOf(fake)
-    assert.deepEqual(await adapter.probe(), { ok: true }, 'the adapter default seam answers the same way')
+    assert.equal(fake.state.opens.length, 1)
+    const doorsDir = await tempDoorsDir()
+    try {
+      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+      assert.deepEqual(
+        await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) }).probe(),
+        { ok: true },
+        'the adapter default seam answers the same way',
+      )
+    } finally {
+      await rm(doorsDir, { recursive: true, force: true })
+    }
   } finally {
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
-    await fake.stop()
+    await stopFake(fake)
   }
 })
 
@@ -307,7 +513,44 @@ test('dshLoopbackRequest selects https client for https:// URLs instead of throw
   await new Promise((resolve) => server.close(resolve))
 
   await assert.rejects(
-    () => dshLoopbackRequest(`https://127.0.0.1:${port}/api/session/list`, { method: 'POST', body: '{}' }),
+    () => dshLoopbackRequest(`https://127.0.0.1:${port}/open`, { method: 'POST', body: '{}' }),
     (error) => error?.code !== 'ERR_INVALID_PROTOCOL',
   )
+})
+
+test('status preserves unknown state and rejects unrecognized states instead of collapsing to alive', async () => {
+  const doorsDir = await tempDoorsDir()
+  try {
+    let customState = 'unknown'
+    const server = http.createServer((req, res) => {
+      if (req.url === '/status') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, protocolVersion: '1', reading: { session: 's1', state: customState } }))
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const port = server.address().port
+    try {
+      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port, token: TOKEN_A, startedAt: isoAt(0) }))
+      const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
+
+      const unknown = await adapter.status({ sessionId: 's1' })
+      assert.deepEqual(unknown, { ok: true, reading: { session: 's1', state: 'unknown' } })
+
+      customState = 'bogus'
+      const invalid = await adapter.status({ sessionId: 's1' })
+      assert.equal(invalid.ok, false)
+      assert.equal(invalid.code, 'dsh-invalid-response')
+    } finally {
+      server.close()
+      server.closeAllConnections()
+      await once(server, 'close')
+    }
+  } finally {
+    await rm(doorsDir, { recursive: true, force: true })
+  }
 })
