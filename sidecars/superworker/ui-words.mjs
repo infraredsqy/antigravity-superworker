@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -57,6 +58,8 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
     const list = prefs?.disabledPlugins
     return Array.isArray(list) ? list.filter((word) => typeof word === 'string' && word !== '') : []
   }
+
+  const globalRootOf = (root) => (typeof root === 'string' && root.length > 0 ? root : (homeDir ?? homedir()))
 
   const ioOf = (root, disabledPlugins) => ({
     root,
@@ -237,11 +240,16 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
     /** The machine layer alone: the person's own defaults, before any project states anything. */
     async readGlobalConfig(root) {
       const engine = await enginePromise
+      const effectiveRoot = globalRootOf(root)
       const [reading, standing] = await Promise.all([
-        this.configReading(root, { global: true }),
-        engine.starterPresetStanding(root, homeDir !== undefined ? { homeDir } : undefined),
+        this.configReading(effectiveRoot, { global: true }),
+        engine.starterPresetStanding(effectiveRoot, homeDir !== undefined ? { homeDir } : undefined),
       ])
-      return { ...reading, presetMode: standing.globalPreset }
+      return {
+        ...reading,
+        workspaceRoot: typeof root === 'string' ? root : '',
+        presetMode: standing.globalPreset,
+      }
     },
 
     /** Write one setting onto exactly the named layer; the words layer judges key, value and layer. */
@@ -249,7 +257,7 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
       const named = typeof key === 'string' ? key : ''
       if (named.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'key' }
       if (typeof value !== 'string') return { ok: false, code: 'arg-not-allowed', detail: 'value' }
-      if (layer === 'global') return this.run(root, ['config', 'set', named, value, '--global'])
+      if (layer === 'global') return this.run(globalRootOf(root), ['config', 'set', named, value, '--global'])
       if (layer === 'cycle') {
         if (typeof cycle !== 'string' || cycle.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'cycle' }
         return this.run(root, ['config', 'set', named, value, '--cycle', cycle])
@@ -261,7 +269,7 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
     async unsetConfig(root, layer, cycle, key) {
       const named = typeof key === 'string' ? key : ''
       if (named.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'key' }
-      if (layer === 'global') return this.run(root, ['config', 'unset', named, '--global'])
+      if (layer === 'global') return this.run(globalRootOf(root), ['config', 'unset', named, '--global'])
       if (layer === 'cycle') {
         if (typeof cycle !== 'string' || cycle.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'cycle' }
         return this.run(root, ['config', 'unset', named, '--cycle', cycle])
@@ -310,14 +318,15 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
       if (typeof preset !== 'string' || !(engine.STARTER_PRESET_NAMES ?? []).includes(preset)) {
         return { ok: false, code: 'arg-not-allowed', detail: 'preset' }
       }
+      const effectiveRoot = globalRootOf(root)
       const fields = Object.entries(engine.STARTER_PRESETS[preset]).map(([key, value]) => ['config', 'set', key, String(value), '--global'])
-      const fieldsLanding = await this.landAll(root, fields)
+      const fieldsLanding = await this.landAll(effectiveRoot, fields)
       if (fieldsLanding.refused.length > 0) return this.landingRefused(fieldsLanding.landed, fieldsLanding.refused)
       const tail = [
         ['config', 'set', 'starter_preset', preset, '--global'],
         ...(preset === 'code' ? [['config', 'unset', 'worktree_mode', '--global']] : []),
       ]
-      const tailLanding = await this.landAll(root, tail)
+      const tailLanding = await this.landAll(effectiveRoot, tail)
       if (tailLanding.refused.length > 0) return this.landingRefused([...fieldsLanding.landed, ...tailLanding.landed], tailLanding.refused)
       const said = [fieldsLanding.said, tailLanding.said].filter((text) => text.length > 0)
       return { ok: true, text: said.join('\n') }
@@ -325,15 +334,16 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
 
     /** Reset every machine-layer override back to factory defaults, one key at a time. */
     async resetGlobalConfig(root) {
+      const effectiveRoot = globalRootOf(root)
       const keys = new Set(['starter_preset'])
-      const listed = await this.configReading(root, { global: true })
+      const listed = await this.configReading(effectiveRoot, { global: true })
       if (listed.ok) {
         for (const [key, entry] of Object.entries(listed.entries)) {
           if (entry.layer === 'global') keys.add(key)
         }
       }
       const lines = [...keys].map((key) => ['config', 'unset', key, '--global'])
-      const landing = await this.landAll(root, lines)
+      const landing = await this.landAll(effectiveRoot, lines)
       if (landing.refused.length > 0) return this.landingRefused(landing.landed, landing.refused)
       return { ok: true, text: landing.said }
     },

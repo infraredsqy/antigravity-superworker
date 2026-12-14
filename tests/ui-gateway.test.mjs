@@ -368,3 +368,109 @@ test('a plain Node child boots the control plane and the UI on the loopback road
     await rm(fallbackRoot, { recursive: true, force: true })
   }
 }, { timeout: 20000 })
+
+test('global config/preset endpoints accept empty root and workspaces discovers all AG projects', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-ag-projects-'))
+  const homeDir = join(root, 'home')
+  const dataDir = join(root, 'data')
+  const projectsDir = join(homeDir, '.gemini', 'config', 'projects')
+  await mkdir(projectsDir, { recursive: true })
+
+  const regProjectPath = join(root, 'ws-alpha')
+  const gitProjectPath = join(root, 'ws-beta')
+  const plainProjectPath = join(root, 'ws-gamma')
+  await Promise.all([
+    mkdir(regProjectPath, { recursive: true }),
+    mkdir(gitProjectPath, { recursive: true }),
+    mkdir(plainProjectPath, { recursive: true }),
+  ])
+
+  const registry = new SidecarRegistry(dataDir)
+  await registry.load()
+  registry.registerProject(regProjectPath)
+  registry.putSession({
+    id: 'ag-sess-1',
+    host: 'antigravity',
+    project: regProjectPath,
+    state: 'running',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  })
+
+  // Sidecar pseudo-project should be skipped; gitFolder + folderUri projects should be discovered and merged.
+  await writeFile(join(projectsDir, 'sidecar.json'), JSON.stringify({
+    id: 'sidecar-1',
+    name: 'antigravity-superworker/superworker',
+    projectResources: {},
+    sidecar: { sidecarId: 'antigravity-superworker/superworker' },
+  }), 'utf8')
+  await writeFile(join(projectsDir, 'alpha.json'), JSON.stringify({
+    id: 'alpha',
+    name: 'Alpha Workspace',
+    projectResources: {
+      resources: [{ gitFolder: { folderUri: pathToFileURL(regProjectPath).href, defaultBranch: 'main' } }],
+    },
+  }), 'utf8')
+  await writeFile(join(projectsDir, 'beta.json'), JSON.stringify({
+    id: 'beta',
+    name: 'Beta Repo',
+    projectResources: {
+      resources: [{ gitFolder: { folderUri: pathToFileURL(gitProjectPath).href, defaultBranch: 'main' } }],
+    },
+  }), 'utf8')
+  await writeFile(join(projectsDir, 'gamma.json'), JSON.stringify({
+    id: 'gamma',
+    name: 'Gamma Folder',
+    projectResources: {
+      resources: [{ folderUri: pathToFileURL(plainProjectPath).href }],
+    },
+  }), 'utf8')
+  await writeFile(join(projectsDir, 'broken.json'), '{not json', 'utf8')
+
+  const gateway = createUiGateway({
+    vendorRoot: VENDOR_ROOT,
+    dataDir,
+    registry,
+    executor: fakeExecutor(),
+    homeDir,
+  })
+  const call = (method, path, bodyText = '', search = new URLSearchParams()) =>
+    gateway.handle(method, path, search, bodyText, undefined).then((answer) => ({ status: answer.status, body: JSON.parse(answer.body) }))
+
+  try {
+    const ws = await call('GET', '/api/ui/workspaces')
+    assert.equal(ws.status, 200)
+    assert.equal(ws.body.ok, true)
+    assert.equal(ws.body.items.length, 3, 'sidecar pseudo-project is skipped and duplicate is merged')
+    const alpha = ws.body.items.find((item) => item.title === 'Alpha Workspace')
+    assert.ok(alpha, 'registered project adopts AG display name')
+    assert.deepEqual(alpha.sessionIds, ['ag-sess-1'], 'existing sessionIds are preserved on merge')
+    assert.ok(ws.body.items.some((item) => item.title === 'Beta Repo' && item.path === gitProjectPath))
+    assert.ok(ws.body.items.some((item) => item.title === 'Gamma Folder' && item.path === plainProjectPath))
+
+    const globalRead = await call('GET', '/api/ui/config', '', new URLSearchParams({ root: '', layer: 'global' }))
+    assert.equal(globalRead.status, 200)
+    assert.equal(globalRead.body.ok, true)
+    assert.equal(globalRead.body.config.ok, true)
+
+    const applyCode = await call('POST', '/api/ui/preset', JSON.stringify({ root: '', layer: 'global', action: 'apply', preset: 'code' }))
+    assert.equal(applyCode.status, 200)
+    assert.equal(applyCode.body.ok, true)
+
+    const setGlobal = await call('POST', '/api/ui/config', JSON.stringify({ root: '', layer: 'global', action: 'set', key: 'max_agents', value: '5' }))
+    assert.equal(setGlobal.status, 200)
+    assert.equal(setGlobal.body.ok, true)
+
+    const reread = await call('GET', '/api/ui/config', '', new URLSearchParams({ root: '', layer: 'global' }))
+    assert.equal(reread.body.config.presetMode, 'code')
+    assert.equal(reread.body.config.entries.max_agents.value, '5')
+
+    // Project-layer writes still reject empty root.
+    const badProjectPreset = await call('POST', '/api/ui/preset', JSON.stringify({ root: '', layer: 'project', action: 'backfill', preset: 'code' }))
+    assert.equal(badProjectPreset.status, 400)
+    const badProjectConfig = await call('POST', '/api/ui/config', JSON.stringify({ root: '', layer: 'project', action: 'set', key: 'max_agents', value: '5' }))
+    assert.equal(badProjectConfig.status, 400)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

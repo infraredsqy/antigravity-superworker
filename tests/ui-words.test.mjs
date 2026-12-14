@@ -226,3 +226,35 @@ test("the disabled-plugin switch moves the engine's view without a restart", asy
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('machine-layer config and presets succeed when workspaceRoot is empty', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-empty-global-'))
+  const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  try {
+    const initial = await words.readGlobalConfig('')
+    assert.equal(initial.ok, true, `readGlobalConfig("") succeeds: ${initial.refusal?.detail ?? ''}`)
+    assert.equal(initial.workspaceRoot, '')
+    assert.equal(initial.presetMode, 'general')
+
+    const applied = await words.applyGlobalPreset('', 'code')
+    assert.equal(applied.ok, true, `applyGlobalPreset("", "code") succeeds: ${applied.detail ?? ''}`)
+    const afterCode = await words.readGlobalConfig('')
+    assert.equal(afterCode.ok, true)
+    assert.equal(afterCode.presetMode, 'code')
+
+    const setGlobal = await words.setConfig('', 'global', undefined, 'max_agents', '6')
+    assert.equal(setGlobal.ok, true, `setConfig("", "global") succeeds: ${setGlobal.detail ?? ''}`)
+    const afterSet = await words.readGlobalConfig('')
+    assert.equal(afterSet.entries.max_agents.value, '6')
+    assert.equal(afterSet.entries.max_agents.layer, 'global')
+
+    const unsetGlobal = await words.unsetConfig('', 'global', undefined, 'max_agents')
+    assert.equal(unsetGlobal.ok, true)
+    const reset = await words.resetGlobalConfig('')
+    assert.equal(reset.ok, true)
+    const afterReset = await words.readGlobalConfig('')
+    assert.equal(afterReset.presetMode, 'general')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { readdir, readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { projectKeyOf, nowSeconds } from './registry.mjs'
@@ -69,16 +72,20 @@ function extOf(path) {
   return dot === -1 ? '' : path.slice(dot)
 }
 
-/** One vendored static file with its ETag: hashed once, answered 304 on a matching If-None-Match. */
+/** One vendored static file with its ETag: hashed on load and refreshed when mtime/size changes. */
 function createStaticFile(name) {
   let cache = null
   return {
     async answer(headers) {
-      if (cache === null) {
-        const { readFile } = await import('node:fs/promises')
-        const { createHash } = await import('node:crypto')
+      const info = await stat(name)
+      if (cache === null || cache.mtimeMs !== info.mtimeMs || cache.size !== info.size) {
         const bytes = await readFile(name)
-        cache = { bytes, etag: `"${createHash('sha256').update(bytes).digest('hex')}"` }
+        cache = {
+          mtimeMs: info.mtimeMs,
+          size: info.size,
+          bytes,
+          etag: `"${createHash('sha256').update(bytes).digest('hex')}"`,
+        }
       }
       if (typeof headers?.['if-none-match'] === 'string' && headers['if-none-match'].trim() === cache.etag) {
         return { status: 304, contentType: CONTENT_TYPES[extOf(name)] ?? 'application/octet-stream', body: '' }
@@ -98,6 +105,45 @@ function titleOf(path) {
   return name.length > 0 ? name : path
 }
 
+async function readAgProjects(dir) {
+  if (!dir) return []
+  let entries
+  try {
+    entries = await readdir(dir)
+  } catch {
+    return []
+  }
+  const out = []
+  for (const name of entries) {
+    if (!name.endsWith('.json')) continue
+    let parsed
+    try {
+      parsed = JSON.parse(await readFile(join(dir, name), 'utf8'))
+    } catch {
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object' || parsed.sidecar) continue
+    const resources = parsed.projectResources?.resources
+    if (!Array.isArray(resources)) continue
+    for (const res of resources) {
+      const uri = res?.folderUri ?? res?.gitFolder?.folderUri
+      if (typeof uri !== 'string' || !uri.startsWith('file://')) continue
+      let path
+      try {
+        path = fileURLToPath(uri)
+      } catch {
+        continue
+      }
+      if (path.length > 3) path = path.replace(/[\\/]+$/, '')
+      const title = typeof parsed.name === 'string' && parsed.name.trim().length > 0
+        ? parsed.name.trim()
+        : titleOf(path)
+      out.push({ path, title })
+    }
+  }
+  return out
+}
+
 const sidecarDir = dirname(fileURLToPath(import.meta.url))
 
 /**
@@ -105,7 +151,12 @@ const sidecarDir = dirname(fileURLToPath(import.meta.url))
  * doors faces at call time; the preferences document itself lives in the data directory the way the
  * registries do — machine-local, never inside a workspace's records.
  */
-export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot }) {
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir }) {
+  const projectsDir = agProjectsDir !== undefined
+    ? agProjectsDir
+    : homeDir !== undefined
+      ? join(homeDir, '.gemini', 'config', 'projects')
+      : (process.env.SW_AG_PROJECTS_DIR ?? join(homedir(), '.gemini', 'config', 'projects'))
   const prefsFile = join(dataDir, 'ui-prefs.json')
   let prefsCache = null
   const prefsDoc = async () => {
@@ -168,25 +219,43 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
   const writeRootOf = (body) => (typeof body.root === 'string' && body.root.length > 0 ? body.root : null)
 
   async function workspacesAnswer() {
-    const items = []
-    if (registry !== undefined) {
-      const byProject = new Map()
+    const byKey = new Map()
+    const byProjectSessions = new Map()
+    if (registry !== undefined && registry !== null) {
       for (const session of registry.sessions.values()) {
         const key = projectKeyOf(session.project)
-        const list = byProject.get(key) ?? []
+        const list = byProjectSessions.get(key) ?? []
         list.push(session.id)
-        byProject.set(key, list)
+        byProjectSessions.set(key, list)
       }
-      const projects = [...registry.projects.values()].sort((a, b) => (a.path < b.path ? -1 : 1))
-      for (const project of projects) {
-        items.push({
+      for (const project of registry.projects.values()) {
+        const key = projectKeyOf(project.path)
+        if (byKey.has(key)) continue
+        byKey.set(key, {
           workspaceId: project.path,
           path: project.path,
           title: titleOf(project.path),
-          sessionIds: byProject.get(projectKeyOf(project.path)) ?? [],
+          sessionIds: byProjectSessions.get(key) ?? [],
         })
       }
     }
+    for (const agProject of await readAgProjects(projectsDir)) {
+      const key = projectKeyOf(agProject.path)
+      const existing = byKey.get(key)
+      if (existing) {
+        if (agProject.title && existing.title === titleOf(existing.path)) {
+          existing.title = agProject.title
+        }
+        continue
+      }
+      byKey.set(key, {
+        workspaceId: agProject.path,
+        path: agProject.path,
+        title: agProject.title,
+        sessionIds: byProjectSessions.get(key) ?? [],
+      })
+    }
+    const items = [...byKey.values()].sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     return ok({ items })
   }
 
@@ -255,9 +324,9 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           return ok({ config: reading })
         }
         if (method !== 'POST') return fail(405, 'method_not_allowed')
-        const root = writeRootOf(body)
-        if (root === null) return fail(400, 'invalid_root')
         const layer = body.layer === 'global' || body.layer === 'cycle' ? body.layer : 'project'
+        const root = layer === 'global' ? (typeof body.root === 'string' ? body.root : '') : writeRootOf(body)
+        if (root === null) return fail(400, 'invalid_root')
         const outcome = body.action === 'unset'
           ? await words.unsetConfig(root, layer, typeof body.cycle === 'string' ? body.cycle : undefined, body.key)
           : body.action === 'set'
@@ -268,7 +337,9 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
 
       case '/api/ui/preset': {
         if (method !== 'POST') return fail(405, 'method_not_allowed')
-        const root = writeRootOf(body)
+        const root = body.action === 'apply' || body.action === 'reset'
+          ? (typeof body.root === 'string' ? body.root : '')
+          : writeRootOf(body)
         if (root === null) return fail(400, 'invalid_root')
         const outcome = body.action === 'apply'
           ? await words.applyGlobalPreset(root, body.preset)
