@@ -2267,15 +2267,25 @@ function defaultRunningCycle(cycles) {
 		ids: running.map((record) => String(record.id))
 	};
 }
+/** Whether a line id is a single safe path segment for cleaning per-cycle directories and route files. */
+function isSafeCycleSegment(id) {
+	return id !== "" && id !== "." && id !== ".." && !id.includes("/") && !id.includes("\\");
+}
+/** Whether a line has no colored subgraph, no active claims, and no walked history. */
+function isEmptyCycle(record) {
+	return cycleNodesOf(record).length === 0 && cycleHoldingIds(record).length === 0 && (!Array.isArray(record.path) || record.path.length === 0);
+}
 /**
 * The default-line pointer of one state.json reading: the top-level `current` key, a line id. Absent,
-* empty, or naming a line that is not on the record all read as "no pointer" — the fallback derivation
-* answers instead, so a hand-edited or half-merged pointer can never blackhole the unnamed reading.
+* empty, naming a line that is not on the record, or naming an empty line (no subgraph, no claims, no
+* walked history) all read as "no pointer" — the fallback derivation answers instead, so a hand-edited,
+* half-merged, or emptied pointer can never blackhole the unnamed reading.
 */
 function defaultCycleId(ledger) {
 	const pointer = ledger.data["current"];
 	if (typeof pointer !== "string" || pointer === "") return null;
-	return ledger.cycles.some((record) => record.id === pointer) ? pointer : null;
+	const record = ledger.cycles.find((r) => r.id === pointer);
+	return record !== void 0 && !isEmptyCycle(record) ? pointer : null;
 }
 /**
 * The one reading of "the line to act on when the caller names none": the explicit pointer first
@@ -2593,6 +2603,7 @@ function dropNodeFromCycles(ledger, nodeId) {
 		if (coloredChanged) setNodes(record, keptColored);
 		if (heldChanged) setHolding(record, keptHeld);
 		if (pathChanged) record.path = keptPath;
+		if (ledger.data["current"] === record.id && isEmptyCycle(record)) delete ledger.data["current"];
 		record.updated_at = nowSeconds();
 		changed.push(String(record.id ?? ""));
 	}
@@ -2850,6 +2861,45 @@ function createCyclesNamespace(root, options = {}) {
 					await writeState(ledger);
 				}
 				return viewOf(record);
+			});
+		},
+		async remove(ids) {
+			const raw = typeof ids === "string" ? [ids] : [...ids];
+			const wanted = [];
+			const seen = /* @__PURE__ */ new Set();
+			for (const id of raw) {
+				if (id === "" || seen.has(id)) continue;
+				seen.add(id);
+				wanted.push(id);
+			}
+			if (wanted.length === 0) throw new Error("remove needs at least one cycle id; nothing was changed.");
+			return mutate(async (ledger) => {
+				const { nodes: graph } = await readNodeTable(paths);
+				const targets = [];
+				for (const id of wanted) {
+					const record = cycleRecordOrRefuse(paths, ledger, id);
+					const held = cycleHoldingIds(record);
+					if (held.length > 0) throw new Error(`cycle "${id}" is currently holding ${held.map(short$1).join(", ")} -- close or drop its claims first; nothing was changed.`);
+					const path = Array.isArray(record.path) ? record.path : [];
+					if (path.length > 0) throw new Error(`cycle "${id}" has walked ${path.length} step(s) (history cannot be removed); nothing was changed.`);
+					if (cycleArchived(record, graph)) throw new Error(`cycle "${id}" is archived (a milestone cannot be removed); nothing was changed.`);
+					targets.push(record);
+				}
+				const removed = targets.map((record) => viewOf(record));
+				const targetSet = new Set(wanted);
+				for (let index = ledger.cycles.length - 1; index >= 0; index -= 1) {
+					const id = ledger.cycles[index]?.id;
+					if (typeof id === "string" && targetSet.has(id)) ledger.cycles.splice(index, 1);
+				}
+				if (typeof ledger.data["current"] === "string" && targetSet.has(ledger.data["current"])) delete ledger.data["current"];
+				await writeState(ledger);
+				for (const id of wanted) {
+					if (!isSafeCycleSegment(id)) continue;
+					await rmDirWithRetry(join(paths.signalsDir, id));
+					await rmDirWithRetry(launchDir(paths, id));
+					await unlinkWithRetry(routeSessionPath(paths, id));
+				}
+				return removed;
 			});
 		},
 		async rename(id, title) {
@@ -5947,9 +5997,10 @@ function indexBy(items, identity) {
 *
 * A key only one side has is taken whole from that side — there is no field on the other side to compare.
 *
-* `propagateDelete` decides **what an absence means**. With it off (lines, instructions) an absence is "this side
-* never had it": the entry comes back, because neither side's engine has a command that deletes it, so reviving it
-* costs nothing. With it on (the graph: `ledger.dag.remove` is a command a person really uses) base decides:
+* `propagateDelete` decides **what an absence means**. With it off (the anonymous `by-entry` fallback) an
+* absence is "this side never had it": the entry comes back, because the generic driver cannot know whether
+* the record's owner has a delete command, so reviving it costs nothing. With it on (the graph, lines, and
+* instructions: `dag rm`, `cycle rm`, `instruction rm`) base decides:
 *
 *   base has it, one side deleted it, the other left it alone   -> deleted (not in the result)
 *   base has it, one side deleted it, the other edited it       -> a conflict (delete vs edit)
@@ -6991,6 +7042,21 @@ const GROUPS = {
 				}],
 				"group": "cycle",
 				"summary": "Take a node signal out of the way (retries): rewrite it as pending, or --drop to leave no ticket at all"
+			},
+			{
+				"word": "rm",
+				"prog": "cycle rm",
+				"description": "Remove one or more unstarted cycles from `state.json` (all-or-nothing batch). Refuses any cycle holding nodes, carrying walked `path` history, or already `archived`. Colored-but-unstarted nodes return to `unassigned`, `current` is cleared if pointed at a removed cycle, and removed ids may be reused.",
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true,
+					"nargs": "+",
+					"help": "Cycle id(s) to remove"
+				}],
+				"options": [],
+				"group": "cycle",
+				"summary": "Remove unstarted cycle(s) from state.json"
 			}
 		]
 	},
@@ -11845,8 +11911,8 @@ function isTerminal(value) {
 *   machines coloring different work into one line is two claims, not a disagreement.
 * - legacy `status` keys left by older records are dropped on merge rather than conflicting, and so are the
 *   retired `tags` keys.
-* - line entries are never deleted: neither side's engine has a command that deletes one, so an absent entry is
-*   "this side never had it" and it comes back (`propagateDelete` off).
+* - line deletions propagate: one side removing an unstarted line (`cycle rm`) while the other leaves it
+*   alone drops it, and removing vs editing it is a delete-vs-edit conflict (`propagateDelete` on).
 */
 /** The line account: the `cycles` list is walked entry by entry, the remaining fields follow the ordinary rules. */
 function mergeState(base, ours, theirs, report) {
@@ -11854,6 +11920,7 @@ function mergeState(base, ours, theirs, report) {
 		key: "cycles",
 		resolveEntry: mergeCycle,
 		indexOf: indexCycles,
+		propagateDelete: true,
 		asList: true
 	}] });
 }
@@ -12425,6 +12492,12 @@ const cycleRenameVerb = run("cycle rename", async (call) => {
 	const id = call.at(0);
 	const record = await superworker.ledger.cycles.rename(id, values.title);
 	return { stdout: `RENAMED: "${record.id}" → "${record.title}"` };
+});
+const cycleRmVerb = run("cycle rm", async (call) => {
+	const { positionals, superworker } = call;
+	const ids = (positionals[0] ?? []).filter((id) => id !== "");
+	if (ids.length === 0) return refuse("cycle rm names at least one cycle id. Nothing was changed.", EXIT.refused);
+	return { stdout: (await superworker.ledger.cycles.remove(ids)).map((record) => `REMOVED: cycle "${record.id}"`).join("\n") };
 });
 const cycleListVerb = run("cycle list", async (call) => {
 	const { superworker, root } = call;
@@ -13447,6 +13520,7 @@ const HANDLERS = {
 	"cycle show": cycleShowVerb,
 	"cycle close": cycleCloseVerb,
 	"cycle retry": cycleRetryVerb,
+	"cycle rm": cycleRmVerb,
 	"dag add": dagAddVerb,
 	"dag split": dagSplitVerb,
 	"dag rm": dagRmVerb,
