@@ -5,17 +5,20 @@
  * else in the target ends up an exact copy of this source tree — files the source no longer
  * has are removed.
  *
- *   node scripts/sync-install.mjs
+ *   node scripts/sync-install.mjs [--lang en|zh]
  *
  * Env:
  * - `AG_PLUGIN_INSTALL_DIR`  target directory
  *                            (default: `~/.gemini/config/plugins/antigravity-superworker`)
+ * - `SW_SKILL_LANG`          override skill language (`en` or `zh`; default: auto-detect from
+ *                            system locale — `zh*` -> `zh`, otherwise `en`)
  */
 import { existsSync } from 'node:fs'
 import { cp, mkdir, readFile, readdir, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveSkillLang, syncSkillsInto } from './sync-skills.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const target = resolve(process.env.AG_PLUGIN_INSTALL_DIR
@@ -67,6 +70,7 @@ async function removeStale(dir, prefix, keep) {
 }
 
 async function main() {
+  const skillLang = resolveSkillLang({ argv: process.argv.slice(2), env: process.env })
   const sourcePlugin = JSON.parse(await readFile(join(repoRoot, 'plugin.json'), 'utf8'))
   const targetPluginPath = join(target, 'plugin.json')
   if (!existsSync(targetPluginPath)) {
@@ -89,7 +93,12 @@ async function main() {
     await cp(join(repoRoot, ...parts), dest)
     copied += 1
   }
-  console.log(`[sync-install] mirrored ${copied} files into ${target} (removed ${removed} stale entries, preserved: ${[...PRESERVED].join(', ')})`)
+  const skills = await syncSkillsInto({
+    vendorPluginsDir: join(repoRoot, 'sidecars', 'superworker', 'vendor', 'superworker-core', 'plugins'),
+    skillsDir: join(target, 'skills'),
+    lang: skillLang,
+  })
+  console.log(`[sync-install] mirrored ${copied} files into ${target} (removed ${removed} stale entries, preserved: ${[...PRESERVED].join(', ')}, skills lang: ${skills.lang})`)
 }
 
 main().then(

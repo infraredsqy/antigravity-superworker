@@ -20,6 +20,7 @@ import { createHash } from 'node:crypto'
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { syncSkillsInto } from './sync-skills.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const coreDir = resolve(process.env.SW_CORE_DIR ?? join(repoRoot, '..', 'dsh-superworker', 'packages', 'superworker-core'))
@@ -94,7 +95,13 @@ async function main() {
   }
   await writeFile(join(vendorRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
 
-  console.log(`[sync-engine] inlined superworker-core ${pkg.version}: ${manifest.files.length} files -> ${vendorRoot}`)
+  const skills = await syncSkillsInto({
+    vendorPluginsDir: join(vendorRoot, 'plugins'),
+    skillsDir: join(repoRoot, 'skills'),
+    lang: 'en',
+  })
+
+  console.log(`[sync-engine] inlined superworker-core ${pkg.version}: ${manifest.files.length} files -> ${vendorRoot} (synced ${skills.synced.length} en skills)`)
 }
 
 main().then(

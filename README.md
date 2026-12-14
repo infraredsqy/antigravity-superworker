@@ -12,9 +12,10 @@ entrance.
 - `skills/sw-conduct-autonomous/SKILL.md` — The autonomous entrance: start, carry and stop a line with the sidecar's own conductor, no DSH involved.
 - `sidecars/superworker/` — The Phase 3 sidecar with the Phase 4 native web UI (see below).
 - `skills/sw-conduct-dispatch-dsh/SKILL.md` — Reverse handoff discipline for Antigravity sessions dispatching into DSH.
-- `scripts/sync-engine.mjs` — Rebuilds the engine package in the dsh-superworker checkout and inlines its `dist` and shipped `plugins` folder into `sidecars/superworker/vendor/superworker-core/` with a sha256 manifest. Repeatable: same source tree, same vendor bytes.
+- `scripts/sync-engine.mjs` — Rebuilds the engine package in the dsh-superworker checkout, inlines its `dist` and shipped `plugins` folder (including both `en` and `zh` skills) into `sidecars/superworker/vendor/superworker-core/` with a sha256 manifest, and keeps the repo's `skills/` synced in `en`. Repeatable: same source tree, same vendor bytes.
+- `scripts/sync-skills.mjs` — Extracts the vendored `superworker-core` skills (`sw-route`, `sw-conduct`, `sw-instruct`, `sw-issue-*`, `sw-review`, `sw-split`, `sw-test-audit`) into `skills/` in the chosen language (`en` or `zh`, auto-detected from system locale or overridden via `--lang` / `SW_SKILL_LANG`), leaving the three bridge skills untouched.
 - `scripts/sync-ui.mjs` — Syncs the standalone browser UI product from the dsh-superworker checkout (`lib/standalone-ui/`) into `sidecars/superworker/vendor/superworker-ui/` with a sha256 manifest. Builds by default; `SW_UI_NO_BUILD=1` syncs the bytes already on disk.
-- `scripts/sync-install.mjs` — Mirrors this repository into the installed plugin directory; the runtime `data/` directory there is preserved.
+- `scripts/sync-install.mjs` — Mirrors this repository into the installed plugin directory (preserving runtime `data/`) and installs the vendored core skills in the system locale's language (`zh*` → `zh`, otherwise `en`; overridable via `--lang en|zh` or `SW_SKILL_LANG=en|zh`).
 
 ## Sidecar control plane
 
@@ -93,8 +94,11 @@ The UI face is one protocol face shared by both roads:
   empty — no live transcript exists to show, so none is drawn.
 
 The vendor pipeline: `node scripts/sync-engine.mjs && node scripts/sync-ui.mjs` land the engine
-(dist + plugins) and the standalone panel product under `sidecars/superworker/vendor/`, each with
-a sha256 manifest; `node scripts/sync-install.mjs` mirrors the tree into the installed plugin.
+(dist + plugins, carrying both `en` and `zh` skills) and the standalone panel product under
+`sidecars/superworker/vendor/`, each with a sha256 manifest, and keep the repo's checked-in
+`skills/` synced in `en` by default. `node scripts/sync-install.mjs` mirrors the tree into the
+installed plugin and automatically selects `zh` or `en` core skills from the system locale
+(override with `node scripts/sync-install.mjs --lang en|zh` or `SW_SKILL_LANG=en|zh`).
 
 ## Autonomous conductor (a line that runs without DSH)
 

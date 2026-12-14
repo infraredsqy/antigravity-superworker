@@ -19,9 +19,9 @@ const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const UI_VENDOR = join(REPO_ROOT, 'sidecars', 'superworker', 'vendor', 'superworker-ui')
 const CORE_VENDOR = join(REPO_ROOT, 'sidecars', 'superworker', 'vendor', 'superworker-core')
 
-function runScript(script, env) {
+function runScript(script, env, args = []) {
   return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [join(REPO_ROOT, 'scripts', script)], {
+    const child = spawn(process.execPath, [join(REPO_ROOT, 'scripts', script), ...args], {
       env: { ...process.env, ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -127,6 +127,86 @@ test('sync-install mirrors the new UI modules and vendor into an install, preser
     assert.equal(JSON.parse(await readFile(join(target, 'plugin.json'), 'utf8')).name, 'antigravity-superworker')
     assert.equal(existsSync(join(target, 'sidecars', 'superworker', 'stale-remote.mjs')), false, 'a stale entry is removed')
     assert.equal(await readFile(join(target, 'data', 'projects.json'), 'utf8'), '{"protocolVersion":"1","projects":[]}', 'the runtime data directory is preserved')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}, { timeout: 20000 })
+
+test('resolveSkillLang and detectSystemLang follow CLI > SW_SKILL_LANG > system locale and reject unsupported languages', async () => {
+  const { detectSystemLang, resolveSkillLang } = await import('../scripts/sync-skills.mjs')
+
+  assert.equal(detectSystemLang({}, 'zh-CN'), 'zh')
+  assert.equal(detectSystemLang({ LC_ALL: 'zh_TW.UTF-8' }, 'en-US'), 'zh')
+  assert.equal(detectSystemLang({ LANG: 'en_US.UTF-8' }, 'zh-CN'), 'en')
+  assert.equal(detectSystemLang({ LANG: 'C' }, 'zh-CN'), 'zh')
+  assert.equal(detectSystemLang({}, 'en-US'), 'en')
+
+  assert.equal(resolveSkillLang({ argv: ['--lang', 'zh'], env: { SW_SKILL_LANG: 'en' }, fallbackLocale: 'en-US' }), 'zh')
+  assert.equal(resolveSkillLang({ argv: ['--lang=en'], env: { SW_SKILL_LANG: 'zh' }, fallbackLocale: 'zh-CN' }), 'en')
+  assert.equal(resolveSkillLang({ argv: [], env: { SW_SKILL_LANG: 'zh' }, fallbackLocale: 'en-US' }), 'zh')
+  assert.equal(resolveSkillLang({ argv: [], env: {}, fallbackLocale: 'zh-CN' }), 'zh')
+
+  assert.throws(() => resolveSkillLang({ argv: ['--lang', 'fr'], env: {} }), /unsupported skill language/)
+  assert.throws(() => resolveSkillLang({ argv: [], env: { SW_SKILL_LANG: 'jp' } }), /unsupported skill language/)
+})
+
+test('checked-in skills/ carries English vendored core skills alongside the three bridge skills', async () => {
+  const skillsDir = join(REPO_ROOT, 'skills')
+  const entries = (await readdir(skillsDir, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
+
+  assert.deepEqual(entries, [
+    'sw-conduct',
+    'sw-conduct-autonomous',
+    'sw-conduct-dispatch-dsh',
+    'sw-conduct-executor',
+    'sw-instruct',
+    'sw-issue-discuss',
+    'sw-issue-repair',
+    'sw-issue-scan',
+    'sw-review',
+    'sw-route',
+    'sw-split',
+    'sw-test-audit',
+  ])
+
+  const enRoute = await readFile(join(CORE_VENDOR, 'plugins', 'pipeline', 'skills', 'en', 'sw-route', 'SKILL.md'), 'utf8')
+  assert.equal(await readFile(join(skillsDir, 'sw-route', 'SKILL.md'), 'utf8'), enRoute)
+  assert.equal(existsSync(join(skillsDir, 'sw-conduct', 'docs', 'startup.md')), true, 'nested docs are synced')
+  assert.equal(existsSync(join(skillsDir, 'sw-split', 'tools', 'slice.mjs')), true, 'nested tools are synced')
+})
+
+test('sync-install installs zh or en core skills via --lang / SW_SKILL_LANG and preserves bridge skills', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-sync-lang-'))
+  const target = join(root, 'install')
+  try {
+    await mkdir(target, { recursive: true })
+    await writeFile(join(target, 'plugin.json'), JSON.stringify({ name: 'antigravity-superworker', version: '0.0.1' }), 'utf8')
+
+    const zhRun = await runScript('sync-install.mjs', { AG_PLUGIN_INSTALL_DIR: target }, ['--lang', 'zh'])
+    assert.equal(zhRun.code, 0, zhRun.stderr)
+    const zhRoute = await readFile(join(CORE_VENDOR, 'plugins', 'pipeline', 'skills', 'zh', 'sw-route', 'SKILL.md'), 'utf8')
+    assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), zhRoute)
+    assert.equal(
+      await readFile(join(target, 'skills', 'sw-conduct-autonomous', 'SKILL.md'), 'utf8'),
+      await readFile(join(REPO_ROOT, 'skills', 'sw-conduct-autonomous', 'SKILL.md'), 'utf8'),
+    )
+
+    const envZhRun = await runScript('sync-install.mjs', { AG_PLUGIN_INSTALL_DIR: target, SW_SKILL_LANG: 'zh' })
+    assert.equal(envZhRun.code, 0, envZhRun.stderr)
+    assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), zhRoute)
+
+    const enRun = await runScript('sync-install.mjs', { AG_PLUGIN_INSTALL_DIR: target }, ['--lang', 'en'])
+    assert.equal(enRun.code, 0, enRun.stderr)
+    const enRoute = await readFile(join(CORE_VENDOR, 'plugins', 'pipeline', 'skills', 'en', 'sw-route', 'SKILL.md'), 'utf8')
+    assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), enRoute)
+
+    const badRun = await runScript('sync-install.mjs', { AG_PLUGIN_INSTALL_DIR: target }, ['--lang', 'fr'])
+    assert.notEqual(badRun.code, 0)
+    assert.match(badRun.stderr, /unsupported skill language/)
+    assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), enRoute, 'failed run does not mutate target')
   } finally {
     await rm(root, { recursive: true, force: true })
   }
