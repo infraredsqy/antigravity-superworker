@@ -1,0 +1,34 @@
+{
+  "name": "code",
+  "summary": "the code-engineering kit this workspace mounts: its knobs state whether the work is code work, how it is verified, and whether docs are kept in step",
+  "enable_knob": "code",
+  "knobs": {
+    "code": {
+      "kind": "switch",
+      "default": "off",
+      "summary": "whether this workspace, line or node carries the code-engineering kit: off means the work is not code work, and every plugin that requires this one stays silent"
+    },
+    "test_tier": {
+      "kind": "word",
+      "values": ["full", "minimal"],
+      "default": "full",
+      "summary": "how this project is verified: full runs the whole suite, minimal runs only the few checks the project names"
+    },
+    "doc_sync": {
+      "kind": "switch",
+      "default": "on",
+      "summary": "whether a node's wrap-up keeps the docs in step with the code it changed"
+    }
+  },
+  "guides": {
+    "code-kit": {
+      "path": "docs/{lang}/code.md",
+      "summary": "the kit's knob readings and the test-tier contract, read by sw-conduct only while code = on"
+    },
+    "doc-sync": {
+      "path": "docs/{lang}/doc-sync.md",
+      "when_knob": "doc_sync",
+      "summary": "the doc-sync subagent's role card, dispatched at close while code = on and doc_sync = on"
+    }
+  }
+}

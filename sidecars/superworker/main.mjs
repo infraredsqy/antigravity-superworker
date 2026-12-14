@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SidecarRegistry, nowSeconds } from './registry.mjs'
 import { createRequestHandler } from './control-plane.mjs'
 import { createAgentApiExecutor } from './executor-agentapi.mjs'
+import { createUiGateway, serveUi } from './ui-gateway.mjs'
 
 /**
  * The superworker sidecar's entry: a loopback-only, per-process-token HTTP control plane. At start
@@ -26,6 +27,8 @@ import { createAgentApiExecutor } from './executor-agentapi.mjs'
  *                                              inbound door): one door file scanned alone, else a
  *                                              doors directory, else the default
  *                                              `<home>/.dsh/superworker/doors`
+ * - `SW_UI_PORT`                               the standalone UI server's port (default: random;
+ *                                              only the no-`sidecar_sdk` road listens on its own)
  */
 
 const PLUGIN_NAME = 'antigravity-superworker'
@@ -33,14 +36,17 @@ const PROTOCOL_VERSION = '1'
 const MAX_BODY_BYTES = 1_000_000
 const sidecarDir = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_VENDOR_ROOT = join(sidecarDir, 'vendor', 'superworker-core')
+const PACKAGE_ROOT = resolve(sidecarDir, '..', '..')
 
 export function resolveConfig(env = process.env) {
   const dataDir = env.SW_SIDECAR_DATA_DIR ?? env.PLUGIN_DATA
     ?? join(env.HOME ?? env.USERPROFILE ?? '.', '.gemini', 'config', 'plugins', PLUGIN_NAME, 'data')
   const port = env.SW_SIDECAR_PORT !== undefined ? Number(env.SW_SIDECAR_PORT) : 0
+  const uiPort = env.SW_UI_PORT !== undefined ? Number(env.SW_UI_PORT) : 0
   return {
     host: env.SW_SIDECAR_HOST ?? '127.0.0.1',
     port: Number.isInteger(port) && port >= 0 && port <= 65_535 ? port : 0,
+    uiPort: Number.isInteger(uiPort) && uiPort >= 0 && uiPort <= 65_535 ? uiPort : 0,
     token: typeof env.SW_SIDECAR_TOKEN === 'string' && env.SW_SIDECAR_TOKEN.length >= 16 ? env.SW_SIDECAR_TOKEN : null,
     protocolVersion: env.SW_SIDECAR_PROTOCOL_VERSION ?? PROTOCOL_VERSION,
     dataDir,
@@ -119,6 +125,67 @@ function serve(server, handle) {
   })
 }
 
+/**
+ * The native Web UI face, shared by both roads: the page a webview renders and the page a test
+ * reads are the same bytes, whichever server answers.
+ */
+function uiGatewayOf(config, registry, executor) {
+  return createUiGateway({
+    vendorRoot: config.vendorRoot,
+    dataDir: config.dataDir,
+    registry,
+    executor,
+    packageRoot: PACKAGE_ROOT,
+  })
+}
+
+/** The no-`sidecar_sdk` road: the gateway on its own loopback server, zero dependencies. */
+async function startStandaloneUi(gateway, config) {
+  const ui = await serveUi(gateway, { host: config.host, port: config.uiPort })
+  process.stderr.write(`${JSON.stringify({ event: 'ui-ready', pid: process.pid, port: ui.port, host: config.host })}\n`)
+  return async () => ui.close()
+}
+
+/** The host road: the same gateway mounted on `sidecar_sdk`, both entry pages plus the static and
+ * JSON faces. `run` resolves once the listener is ready, and the app is never closed — a close
+ * after `run` reads to the host as an early exit. */
+async function startSdkUi(gateway) {
+  const { SidecarApp, Response } = await import('sidecar_sdk')
+  const app = new SidecarApp()
+  const pageOf = (path) => async () => {
+    const answer = await gateway.handle('GET', path, new URLSearchParams(), '', undefined)
+    return new Response(answer.body, { contentType: answer.contentType, status: answer.status, headers: answer.headers })
+  }
+  for (const path of gateway.pages) app.page(path, pageOf(path))
+  for (const path of ['/theme.css', '/shell.js', '/preload.js', '/app.js', '/app.css']) app.page(path, pageOf(path))
+  /* The SDK hands an api handler one `data` argument; its exact shape is not part of a published
+   * contract, so both spellings seen in the wild merge defensively — a flat bag of strings for the
+   * query, a nested `body` object for the JSON payload. */
+  const paramsOf = (data) => {
+    const search = new URLSearchParams()
+    const source = data !== null && typeof data === 'object'
+      ? { ...(data.query !== null && typeof data.query === 'object' ? data.query : {}), ...data }
+      : {}
+    for (const [key, value] of Object.entries(source)) {
+      if (typeof value === 'string') search.set(key, value)
+    }
+    return search
+  }
+  const bodyOf = (data) => JSON.stringify(
+    data !== null && typeof data === 'object' && data.body !== null && typeof data.body === 'object' ? data.body : (data ?? {}),
+  )
+  const jsonAnswer = (answer) => new Response(answer.body, { contentType: answer.contentType, status: answer.status })
+  for (const path of ['/api/ui/frame', '/api/ui/version', '/api/ui/workspaces', '/api/ui/prefs', '/api/ui/config', '/api/ui/health']) {
+    app.api(path, async (data) => jsonAnswer(await gateway.handle('GET', path, paramsOf(data), '', undefined)), 'GET')
+  }
+  for (const path of ['/api/ui/prefs', '/api/ui/config', '/api/ui/preset', '/api/ui/instruction', '/api/ui/spark', '/api/ui/open']) {
+    app.api(path, async (data) => jsonAnswer(await gateway.handle('POST', path, new URLSearchParams(), bodyOf(data), undefined)), 'POST')
+  }
+  await app.run()
+  process.stderr.write(`${JSON.stringify({ event: 'ui-ready', pid: process.pid, via: 'sidecar_sdk' })}\n`)
+  return async () => {}
+}
+
 async function main() {
   const config = resolveConfig(process.env)
   await mkdir(config.dataDir, { recursive: true })
@@ -147,11 +214,17 @@ async function main() {
 
   const startedAtMs = Date.now()
   let shuttingDown = false
+  let closeUi = async () => {}
   const server = http.createServer()
   const shutdown = async (code = 0) => {
     if (shuttingDown) return
     shuttingDown = true
     server.close()
+    try {
+      await closeUi()
+    } catch {
+      /* the UI road is already gone */
+    }
     try {
       await unlink(config.discoveryFile)
     } catch {
@@ -195,6 +268,22 @@ async function main() {
     process.stdin.on('close', () => shutdown(0))
     process.stdin.on('error', () => {})
   }
+
+  // The native Web UI: the host's road when it asks for it (`ANTIGRAVITY_SIDECAR_WEB_PORT`),
+  // the zero-dependency loopback road when it cannot — the control plane above keeps its own
+  // port, token and discovery file either way.
+  const gateway = uiGatewayOf(config, registry, executor)
+  if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
+    try {
+      closeUi = await startSdkUi(gateway)
+    } catch (error) {
+      process.stderr.write(`superworker sidecar: sidecar_sdk unavailable (${error?.message ?? error}); serving the UI on the loopback road\n`)
+      closeUi = await startStandaloneUi(gateway, config)
+    }
+  } else {
+    closeUi = await startStandaloneUi(gateway, config)
+  }
+
   process.on('SIGINT', () => shutdown(0))
   process.on('SIGTERM', () => shutdown(0))
   process.on('exit', () => {

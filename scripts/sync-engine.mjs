@@ -1,7 +1,12 @@
 /**
  * Rebuild the engine package (`superworker-core`) in the dsh-superworker checkout and inline its
- * `dist` into this plugin's sidecar vendor directory. Repeatable by construction: same source
- * tree, same vendor bytes — the manifest carries sha256 hashes and file sizes, never timestamps.
+ * `dist` plus its shipped `plugins` folder into this plugin's sidecar vendor directory. Repeatable
+ * by construction: same source tree, same vendor bytes — the manifest carries sha256 hashes and
+ * file sizes, never timestamps.
+ *
+ * The plugins folder rides with the dist because the engine's words layer answers the shipped
+ * plugins' verbs (`instruction`, `spark`, …) only when it can scan their folder — the panel's
+ * record writes go through those verbs, so a vendor without them refuses every write.
  *
  *   node scripts/sync-engine.mjs
  *
@@ -74,6 +79,7 @@ async function main() {
   await mkdir(join(vendorRoot, 'dist'), { recursive: true })
   await cp(join(coreDir, 'dist'), join(vendorRoot, 'dist'), { recursive: true })
   await cp(join(coreDir, 'package.json'), join(vendorRoot, 'package.json'))
+  await cp(join(coreDir, 'plugins'), join(vendorRoot, 'plugins'), { recursive: true })
 
   const manifest = { name: pkg.name, version: pkg.version, files: [] }
   for (const rel of await listFiles(join(vendorRoot, 'dist'))) {
@@ -82,6 +88,10 @@ async function main() {
   }
   const pkgBytes = await readFile(join(vendorRoot, 'package.json'))
   manifest.files.push({ path: 'package.json', bytes: pkgBytes.length, sha256: sha256(pkgBytes) })
+  for (const rel of await listFiles(join(vendorRoot, 'plugins'))) {
+    const bytes = await readFile(join(vendorRoot, 'plugins', rel))
+    manifest.files.push({ path: `plugins/${rel}`, bytes: bytes.length, sha256: sha256(bytes) })
+  }
   await writeFile(join(vendorRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
 
   console.log(`[sync-engine] inlined superworker-core ${pkg.version}: ${manifest.files.length} files -> ${vendorRoot}`)

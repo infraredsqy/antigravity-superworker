@@ -1,0 +1,404 @@
+import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { projectKeyOf, nowSeconds } from './registry.mjs'
+import { createRecordReader } from './ui-reading.mjs'
+import { createWordsFace } from './ui-words.mjs'
+import { createSessionDoors } from './ui-doors.mjs'
+import { THEME_STYLESHEET } from './ui-theme.mjs'
+
+/**
+ * The native Web UI's one protocol face: one (method, pathname, query, body) in, one `{ status,
+ * contentType, body }` out. The standalone loopback server in `main.mjs` and the `sidecar_sdk`
+ * adapter both drive this one place, so the page a webview renders and the page a test reads are
+ * the same bytes.
+ *
+ * The face serves three things: the two entry pages (`/` aux pane, `/full` sidebar — one document,
+ * both entrances), the static half (the vendored standalone panel, the theme bridge, this road's
+ * own browser shell), and the JSON API the shell calls — the five-record frame with its
+ * directory-change version, the workspace list, the panel's own preferences, and the fixed
+ * record-write doors. No route takes a word line from the browser: every write names an action the
+ * backend composes, the way the DSH host's endpoints do.
+ */
+
+const MAX_BODY_BYTES = 1_000_000
+
+/** The entry pages, aux pane first. The sidecar declares both in `sidecar.json`. */
+export const UI_PAGES = ['/', '/full']
+
+const CONTENT_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+}
+
+function json(body, status = 200) {
+  return { status, contentType: 'application/json; charset=utf-8', body: `${JSON.stringify(body)}\n` }
+}
+
+const ok = (body) => json({ ok: true, ...body })
+const fail = (status, error) => json({ ok: false, error }, status)
+
+function htmlOf() {
+  return { status: 200, contentType: CONTENT_TYPES['.html'], body: `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Superworker</title>
+<script src="/preload.js"></script>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/app.css">
+<style>html,body{margin:0;height:100%;background:var(--background,#151517);color:var(--foreground,#f9fafb)}</style>
+</head>
+<body style="background:var(--background,#151517);color:var(--foreground,#f9fafb)">
+<div id="superworker-root"></div>
+<script src="/app.js"></script>
+<script src="/shell.js"></script>
+</body>
+</html>
+` }
+}
+
+/** The standalone stand-in for the host's own `/preload.js`: same path, a no-op body, so the page
+ * this road serves never carries a failing request. The sidecar_sdk road serves the host's real one. */
+const PRELOAD_STUB = '/* served by the sidecar host when this page runs inside Antigravity */\n'
+
+function extOf(path) {
+  const dot = path.lastIndexOf('.')
+  return dot === -1 ? '' : path.slice(dot)
+}
+
+/** One vendored static file with its ETag: hashed once, answered 304 on a matching If-None-Match. */
+function createStaticFile(name) {
+  let cache = null
+  return {
+    async answer(headers) {
+      if (cache === null) {
+        const { readFile } = await import('node:fs/promises')
+        const { createHash } = await import('node:crypto')
+        const bytes = await readFile(name)
+        cache = { bytes, etag: `"${createHash('sha256').update(bytes).digest('hex')}"` }
+      }
+      if (typeof headers?.['if-none-match'] === 'string' && headers['if-none-match'].trim() === cache.etag) {
+        return { status: 304, contentType: CONTENT_TYPES[extOf(name)] ?? 'application/octet-stream', body: '' }
+      }
+      return {
+        status: 200,
+        contentType: CONTENT_TYPES[extOf(name)] ?? 'application/octet-stream',
+        body: cache.bytes,
+        headers: { ETag: cache.etag },
+      }
+    },
+  }
+}
+
+function titleOf(path) {
+  const name = basename(path)
+  return name.length > 0 ? name : path
+}
+
+const sidecarDir = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * The UI face of one sidecar. `prefsOf` hands the panel's own disabled-plugin list to the words and
+ * doors faces at call time; the preferences document itself lives in the data directory the way the
+ * registries do — machine-local, never inside a workspace's records.
+ */
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, homeDir, packageRoot }) {
+  const prefsFile = join(dataDir, 'ui-prefs.json')
+  let prefsCache = null
+  const prefsDoc = async () => {
+    if (prefsCache !== null) return prefsCache
+    const { readFile } = await import('node:fs/promises')
+    try {
+      const parsed = JSON.parse(await readFile(prefsFile, 'utf8'))
+      prefsCache = {
+        revision: typeof parsed.revision === 'number' ? parsed.revision : 0,
+        fields: parsed.fields !== null && typeof parsed.fields === 'object' && !Array.isArray(parsed.fields) ? parsed.fields : {},
+      }
+    } catch {
+      prefsCache = { revision: 0, fields: {} }
+    }
+    return prefsCache
+  }
+  const savePrefs = async () => {
+    const { mkdir, rename, writeFile } = await import('node:fs/promises')
+    const { randomBytes } = await import('node:crypto')
+    await mkdir(dirname(prefsFile), { recursive: true })
+    const tmp = `${prefsFile}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+    await writeFile(tmp, `${JSON.stringify(prefsCache, null, 2)}\n`, 'utf8')
+    await rename(tmp, prefsFile)
+  }
+  /** The panel's own switches, as the engine-facing faces read them (the disabled-plugin list). */
+  const prefsOf = async () => (await prefsDoc()).fields
+
+  const reader = createRecordReader({ vendorRoot })
+  const words = createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf })
+  const doors = createSessionDoors({ vendorRoot, executor, registry, homeDir, pluginsDir: words.pluginsDir, prefsOf })
+  const uiVendorRoot = join(dirname(vendorRoot), 'superworker-ui')
+  const appJs = createStaticFile(join(uiVendorRoot, 'superworker-ui.js'))
+  const appCss = createStaticFile(join(uiVendorRoot, 'superworker-ui.css'))
+  const shellJs = createStaticFile(join(sidecarDir, 'shell.js'))
+  const themeAnswer = async () => ({ status: 200, contentType: CONTENT_TYPES['.css'], body: THEME_STYLESHEET })
+  const preloadAnswer = async () => ({ status: 200, contentType: CONTENT_TYPES['.js'], body: PRELOAD_STUB })
+
+  const rootOf = (search, body) => {
+    const raw = search.has('root') ? search.get('root') : (typeof body.root === 'string' ? body.root : undefined)
+    return typeof raw === 'string' ? raw : null
+  }
+
+  /** The frame of no root at all: the ordinary empty reading, never a refusal and never a read off
+   * the process's own working directory — an absent workspace is "nothing happened here". */
+  const emptyVersion = 'empty'
+  const emptyFrameOf = (root) => ({
+    workspaceRoot: root,
+    at: Date.now(),
+    reading: {
+      workspaceRoot: root,
+      recordPath: '.superworker',
+      state: 'records',
+      sources: { nodes: 'missing', cycles: 'missing', instructions: 'missing', issues: 'missing', sparks: 'missing' },
+      poolWeights: null,
+      nodes: {}, cycles: [], instructions: [], issues: {}, sparks: {},
+    },
+    sessions: { workspaceRoot: root, recordPath: '.superworker', state: 'missing', notes: {}, claims: {}, tickets: {}, alive: null },
+  })
+
+  const writeRootOf = (body) => (typeof body.root === 'string' && body.root.length > 0 ? body.root : null)
+
+  async function workspacesAnswer() {
+    const items = []
+    if (registry !== undefined) {
+      const byProject = new Map()
+      for (const session of registry.sessions.values()) {
+        const key = projectKeyOf(session.project)
+        const list = byProject.get(key) ?? []
+        list.push(session.id)
+        byProject.set(key, list)
+      }
+      const projects = [...registry.projects.values()].sort((a, b) => (a.path < b.path ? -1 : 1))
+      for (const project of projects) {
+        items.push({
+          workspaceId: project.path,
+          path: project.path,
+          title: titleOf(project.path),
+          sessionIds: byProject.get(projectKeyOf(project.path)) ?? [],
+        })
+      }
+    }
+    return ok({ items })
+  }
+
+  async function api(method, pathname, search, bodyText) {
+    let body = {}
+    if (method === 'POST') {
+      if (typeof bodyText === 'string' && bodyText.length > 0) {
+        try {
+          body = JSON.parse(bodyText)
+        } catch {
+          return fail(400, 'invalid_json')
+        }
+        if (body === null || typeof body !== 'object' || Array.isArray(body)) return fail(400, 'invalid_body')
+      }
+    }
+
+    switch (pathname) {
+      case '/api/ui/frame': {
+        if (method !== 'GET') return fail(405, 'method_not_allowed')
+        const root = rootOf(search, body)
+        if (root === null) return fail(400, 'invalid_root')
+        if (root.length === 0) return ok({ version: emptyVersion, frame: emptyFrameOf(root) })
+        const [reading, sessions, version] = await Promise.all([reader.reading(root), reader.sessions(root), reader.version(root)])
+        return ok({ version, frame: { workspaceRoot: root, at: Date.now(), reading, sessions } })
+      }
+
+      case '/api/ui/version': {
+        if (method !== 'GET') return fail(405, 'method_not_allowed')
+        const root = rootOf(search, body)
+        if (root === null) return fail(400, 'invalid_root')
+        if (root.length === 0) return ok({ version: emptyVersion })
+        return ok({ version: await reader.version(root) })
+      }
+
+      case '/api/ui/workspaces': {
+        if (method !== 'GET') return fail(405, 'method_not_allowed')
+        return workspacesAnswer()
+      }
+
+      case '/api/ui/prefs': {
+        if (method === 'GET') {
+          const doc = await prefsDoc()
+          return ok({ doc: doc.fields, revision: doc.revision })
+        }
+        if (method !== 'POST') return fail(405, 'method_not_allowed')
+        const field = typeof body.field === 'string' ? body.field : ''
+        if (field.length === 0 || field.length > 64) return fail(400, 'invalid_body')
+        const doc = await prefsDoc()
+        doc.fields[field] = body.value === undefined ? null : body.value
+        doc.revision += 1
+        await savePrefs()
+        return ok({ doc: doc.fields, revision: doc.revision })
+      }
+
+      case '/api/ui/config': {
+        if (method === 'GET') {
+          const root = rootOf(search, body)
+          if (root === null) return fail(400, 'invalid_root')
+          const layer = search.get('layer') ?? 'project'
+          const cycle = search.get('cycle') ?? undefined
+          const reading = layer === 'global'
+            ? await words.readGlobalConfig(root)
+            : layer === 'cycle'
+              ? await words.readLineConfig(root, cycle ?? '')
+              : await words.readConfig(root)
+          return ok({ config: reading })
+        }
+        if (method !== 'POST') return fail(405, 'method_not_allowed')
+        const root = writeRootOf(body)
+        if (root === null) return fail(400, 'invalid_root')
+        const layer = body.layer === 'global' || body.layer === 'cycle' ? body.layer : 'project'
+        const outcome = body.action === 'unset'
+          ? await words.unsetConfig(root, layer, typeof body.cycle === 'string' ? body.cycle : undefined, body.key)
+          : body.action === 'set'
+            ? await words.setConfig(root, layer, typeof body.cycle === 'string' ? body.cycle : undefined, body.key, body.value)
+            : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+      }
+
+      case '/api/ui/preset': {
+        if (method !== 'POST') return fail(405, 'method_not_allowed')
+        const root = writeRootOf(body)
+        if (root === null) return fail(400, 'invalid_root')
+        const outcome = body.action === 'apply'
+          ? await words.applyGlobalPreset(root, body.preset)
+          : body.action === 'reset'
+            ? await words.resetGlobalConfig(root)
+            : body.action === 'backfill'
+              ? await words.backfillProjectPreset(root, body.preset)
+              : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+      }
+
+      case '/api/ui/instruction': {
+        if (method !== 'POST') return fail(405, 'method_not_allowed')
+        const root = writeRootOf(body)
+        if (root === null) return fail(400, 'invalid_root')
+        const outcome = body.action === 'add'
+          ? await words.instructionAdd(root, { text: body.text, scope: body.scope, cycle: body.cycle })
+          : ['archive', 'revive', 'remove'].includes(body.action)
+            ? await words.instructionWrite(root, body.action, body.id)
+            : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+      }
+
+      case '/api/ui/spark': {
+        if (method !== 'POST') return fail(405, 'method_not_allowed')
+        const root = writeRootOf(body)
+        if (root === null) return fail(400, 'invalid_root')
+        const outcome = body.action === 'add'
+          ? await words.sparkAdd(root, { title: body.title, note: body.note })
+          : body.action === 'drop'
+            ? await words.sparkDrop(root, body.id)
+            : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+      }
+
+      case '/api/ui/open': {
+        if (method !== 'POST') return fail(405, 'method_not_allowed')
+        const root = writeRootOf(body)
+        if (root === null) return fail(400, 'invalid_root')
+        const outcome = body.kind === 'node'
+          ? await doors.openNode(root, { cycle: body.cycle, node: body.node, model: body.model })
+          : ['route', 'conduct', 'migration', 'unassigned'].includes(body.kind)
+            ? await doors.consult(root, body.kind)
+            : { ok: false, code: 'arg-not-allowed', detail: 'kind' }
+        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+      }
+
+      case '/api/ui/health': {
+        if (method !== 'GET') return fail(405, 'method_not_allowed')
+        return ok({ pid: process.pid, at: nowSeconds() })
+      }
+
+      default:
+        return fail(404, 'not_found')
+    }
+  }
+
+  return {
+    /** The pages this face serves, aux pane first (the sidecar's declared views). */
+    pages: UI_PAGES,
+
+    /** One request in, one answer out — the shape both the standalone server and the SDK adapter drive. */
+    async handle(method, pathname, search, bodyText, headers) {
+      if (typeof bodyText === 'string' && bodyText.length > MAX_BODY_BYTES) {
+        return fail(413, 'payload_too_large')
+      }
+      if (method !== 'GET' && method !== 'POST') return fail(405, 'method_not_allowed')
+
+      switch (pathname) {
+        case '/':
+        case '/full':
+          if (method !== 'GET') return fail(405, 'method_not_allowed')
+          return htmlOf()
+        case '/theme.css':
+          if (method !== 'GET') return fail(405, 'method_not_allowed')
+          return themeAnswer()
+        case '/shell.js':
+          if (method !== 'GET') return fail(405, 'method_not_allowed')
+          return shellJs.answer(headers)
+        case '/preload.js':
+          if (method !== 'GET') return fail(405, 'method_not_allowed')
+          return preloadAnswer()
+        case '/app.js':
+          if (method !== 'GET') return fail(405, 'method_not_allowed')
+          return appJs.answer(headers)
+        case '/app.css':
+          if (method !== 'GET') return fail(405, 'method_not_allowed')
+          return appCss.answer(headers)
+        default:
+          if (pathname.startsWith('/api/')) return api(method, pathname, search, bodyText)
+          return fail(404, 'not_found')
+      }
+    },
+  }
+}
+
+/** The standalone loopback server around one gateway: plain `node:http`, no dependencies. */
+export async function serveUi(gateway, { host, port }) {
+  const http = await import('node:http')
+  const server = http.createServer((req, res) => {
+    const chunks = []
+    let bytes = 0
+    let tooLarge = false
+    req.on('data', (chunk) => {
+      bytes += chunk.length
+      if (bytes > MAX_BODY_BYTES) {
+        tooLarge = true
+        chunks.length = 0
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('error', () => {})
+    req.on('end', async () => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const answer = tooLarge
+        ? fail(413, 'payload_too_large')
+        : await gateway.handle(req.method, url.pathname, url.searchParams, Buffer.concat(chunks).toString('utf8'), req.headers)
+          .catch(() => fail(500, 'internal_error'))
+      res.writeHead(answer.status, { 'Content-Type': answer.contentType, ...(answer.headers ?? {}) })
+      res.end(answer.body)
+    })
+  })
+  await new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen)
+    server.listen(port, host, () => resolveListen())
+  })
+  return {
+    server,
+    port: server.address().port,
+    close: () => new Promise((resolveClose) => server.close(() => resolveClose())),
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "superworker-ui",
+  "source": "dsh-superworker/lib/standalone-ui",
+  "files": [
+    {
+      "path": "superworker-ui.css",
+      "bytes": 252180,
+      "sha256": "f8f3a2319b67ae3dbb9b4bc67181bf58bd2dd0194127a16216d7c452bf7c13b1"
+    },
+    {
+      "path": "superworker-ui.js",
+      "bytes": 1004249,
+      "sha256": "becb6633914eb8601d27af5a131a00a35c4a669b931f3cd035836b545772ad74"
+    }
+  ]
+}

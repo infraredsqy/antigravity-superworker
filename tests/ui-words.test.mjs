@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
+import { createWordsFace } from '../sidecars/superworker/ui-words.mjs'
+
+/**
+ * The record-write face, driven the way the panel drives it: every write composed here lands through
+ * the engine's own words layer (the plugin's own locks and refusals), every settings read comes off
+ * the engine's own chain — so the records a sidecar panel writes are byte-for-byte the records a
+ * DSH panel writes, and nothing here touches `.superworker/` directly.
+ */
+
+const VENDOR_ROOT = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-core', import.meta.url))
+
+async function workspaceOf(root, name) {
+  const project = join(root, name)
+  await mkdir(project, { recursive: true })
+  const engine = open(project, { homeDir: join(root, `${name}-home`) })
+  await engine.ledger.init()
+  return { project, engine }
+}
+
+test('instruction add/archive/revive/remove ride the words layer with the plugin judging the scope', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-instr-'))
+  const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  try {
+    const { project } = await workspaceOf(root, 'notes')
+    const said = await words.instructionAdd(project, { text: 'keep the record whole', scope: 'global' })
+    assert.equal(said.ok, true, `the add lands: ${said.detail ?? ''}`)
+    assert.ok(said.text.length > 0, 'the words layer says what landed')
+
+    const refused = await words.instructionAdd(project, { text: 'no such scope', scope: 'never-declared' })
+    assert.equal(refused.ok, false)
+    assert.equal(refused.code, 'scope-unknown')
+    const empty = await words.instructionAdd(project, { text: '   ', scope: 'global' })
+    assert.equal(empty.ok, false)
+    assert.equal(empty.code, 'empty-text')
+
+    const recordDir = join(project, '.superworker')
+    const docOf = async () => JSON.parse(await readFile(join(recordDir, 'instructions.json'), 'utf8'))
+    const added = (await docOf()).instructions.find((entry) => entry.text === 'keep the record whole')
+    assert.ok(added, 'the sentence is on the record')
+    assert.equal(added.scope, 'global')
+
+    const archived = await words.instructionWrite(project, 'archive', added.id)
+    assert.equal(archived.ok, true)
+    const archivedEntry = (await docOf()).instructions.find((entry) => entry.id === added.id)
+    assert.equal(archivedEntry.state, 'withdrawn', 'the panel archive is the record resolve')
+
+    const revived = await words.instructionWrite(project, 'revive', added.id)
+    assert.equal(revived.ok, true)
+    const revivedEntry = (await docOf()).instructions.find((entry) => entry.id === added.id)
+    assert.notEqual(revivedEntry.state, 'withdrawn')
+
+    const removed = await words.instructionWrite(project, 'remove', added.id)
+    assert.equal(removed.ok, true)
+    assert.equal((await docOf()).instructions.some((entry) => entry.id === added.id), false, 'the removal takes the sentence with it')
+
+    const unknownVerb = await words.instructionWrite(project, 'explode', added.id)
+    assert.equal(unknownVerb.ok, false)
+    assert.equal(unknownVerb.code, 'arg-not-allowed')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('spark add/drop round-trip through the pool with its note and its refusals', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-spark-'))
+  const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  try {
+    const { project } = await workspaceOf(root, 'pool')
+    const noTitle = await words.sparkAdd(project, { title: '  ' })
+    assert.equal(noTitle.ok, false)
+    assert.equal(noTitle.code, 'arg-not-allowed')
+
+    const said = await words.sparkAdd(project, { title: '--dash-opening idea', note: 'from the panel' })
+    assert.equal(said.ok, true, `the park lands: ${said.detail ?? ''}`)
+
+    const { readFile } = await import('node:fs/promises')
+    const doc = JSON.parse(await readFile(join(project, '.superworker', 'sparks.json'), 'utf8'))
+    const spark = Object.values(doc.sparks)[0]
+    assert.equal(spark.title, '--dash-opening idea', 'a dash-opening title is still the positional argument')
+    assert.equal(spark.note, 'from the panel')
+
+    const dropped = await words.sparkDrop(project, spark.id)
+    assert.equal(dropped.ok, true)
+    const reread = JSON.parse(await readFile(join(project, '.superworker', 'sparks.json'), 'utf8'))
+    assert.equal(reread.sparks[spark.id].status, 'dropped')
+
+    const unknown = await words.sparkDrop(project, 'no-such-id')
+    assert.equal(unknown.ok, false)
+    assert.equal(unknown.code, 'tool-refused', 'the pool refuses with its own words, carried as the words layer gives them')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('settings read off the engine chain and write through the words layer, layer by layer', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-cfg-'))
+  const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  try {
+    const { project, engine } = await workspaceOf(root, 'settings')
+
+    const wide = await words.readConfig(project)
+    assert.equal(wide.ok, true)
+    assert.equal(wide.entries.code.layer, 'project', 'init lands the preset fields on the project layer')
+    assert.ok(Array.isArray(wide.entries.code.layers) && wide.entries.code.layers.includes('global'), 'the declaration rides the entry')
+    assert.ok(wide.preset, 'the preset standing rides the project door')
+
+    const recordless = await words.readConfig(join(root, 'never-inited'))
+    assert.equal(recordless.ok, false)
+    assert.equal(recordless.refusal.code, 'tool-refused')
+
+    const set = await words.setConfig(project, 'project', undefined, 'max_agents', '5')
+    assert.equal(set.ok, true)
+    const reread = await words.readConfig(project)
+    assert.equal(reread.entries.max_agents.value, '5')
+    assert.equal(reread.entries.max_agents.layer, 'project')
+    const unset = await words.unsetConfig(project, 'project', undefined, 'max_agents')
+    assert.equal(unset.ok, true)
+    const afterUnset = await words.readConfig(project)
+    assert.equal(afterUnset.entries.max_agents.layer, 'default', 'the factory default shows through again')
+
+    // One line's own layer: the chain named at the line, its policies included.
+    const node = await engine.ledger.dag.add({ title: 'line knob probe' })
+    await engine.ledger.cycles.start({ id: 'demo', title: 'Demo', nodes: [node.id] })
+    const lineSet = await words.setConfig(project, 'cycle', 'demo', 'parallel', '3')
+    assert.equal(lineSet.ok, true, `the line policy lands: ${lineSet.detail ?? ''}`)
+    const lineRead = await words.readLineConfig(project, 'demo')
+    assert.equal(lineRead.ok, true)
+    assert.equal(lineRead.entries.parallel.layer, 'cycle')
+    const unknownLine = await words.readLineConfig(project, 'no-such-line')
+    assert.equal(unknownLine.ok, false, "a line that is not on the record is the engine's refusal")
+
+    // The machine layer: written beside no project at all, read with its own preset answer.
+    const globalSet = await words.setConfig(project, 'global', undefined, 'starter_preset', 'code')
+    assert.equal(globalSet.ok, true)
+    const globalRead = await words.readGlobalConfig(project)
+    assert.equal(globalRead.ok, true)
+    assert.equal(globalRead.presetMode, 'code')
+    const globalUnset = await words.unsetConfig(project, 'global', undefined, 'starter_preset')
+    assert.equal(globalUnset.ok, true)
+    const globalReset = await words.readGlobalConfig(project)
+    assert.equal(globalReset.presetMode, 'general', 'the factory default answers again')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the three preset gates land whole or name what refused', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-preset-'))
+  const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  try {
+    const { project } = await workspaceOf(root, 'presets')
+
+    const unknownPreset = await words.applyGlobalPreset(project, 'no-such-preset')
+    assert.equal(unknownPreset.ok, false)
+    assert.equal(unknownPreset.code, 'arg-not-allowed')
+
+    const applied = await words.applyGlobalPreset(project, 'general')
+    assert.equal(applied.ok, true, `the preset lands: ${applied.detail ?? ''}`)
+    const standing = await words.readGlobalConfig(project)
+    assert.equal(standing.presetMode, 'general')
+
+    const appliedCode = await words.applyGlobalPreset(project, 'code')
+    assert.equal(appliedCode.ok, true)
+    const codeStanding = await words.readGlobalConfig(project)
+    assert.equal(codeStanding.presetMode, 'code')
+    const machineLayer = codeStanding.entries.worktree_mode
+    assert.ok(machineLayer === undefined || machineLayer.layer !== 'global', 'switching to code unsets the machine worktree_mode')
+
+    const reset = await words.resetGlobalConfig(project)
+    assert.equal(reset.ok, true)
+    const resetStanding = await words.readGlobalConfig(project)
+    assert.equal(resetStanding.presetMode, 'general', 'every machine override is back to factory')
+
+    const backfilled = await words.backfillProjectPreset(project, 'general')
+    assert.equal(backfilled.ok, true)
+    const projectReading = await words.readConfig(project)
+    assert.ok(projectReading.preset.projectPreset === 'general', 'the project states the preset whole again')
+
+    const custom = await words.backfillProjectPreset(project, 'custom')
+    assert.equal(custom.ok, true, "the machine's own effective fields land verbatim")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the knob declaration table carries options, layers and the declaring plugin', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-knobs-'))
+  const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  try {
+    const knobs = await words.declaredKnobs()
+    assert.ok(knobs.worktree_mode, 'the built-in worktree knob is declared')
+    assert.deepEqual(knobs.worktree_mode.options, ['off', 'fork', 'reuse'])
+    const declared = Object.entries(knobs).filter(([, cell]) => cell.plugin !== undefined)
+    assert.ok(declared.length > 0, 'plugin-declared knobs carry their folder')
+    for (const [key, cell] of declared) {
+      assert.ok(Array.isArray(cell.layers), `${key} names its layers`)
+      break
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("the disabled-plugin switch moves the engine's view without a restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-disable-'))
+  try {
+    const { project } = await workspaceOf(root, 'disabled')
+    let disabled = []
+    const prefsOf = async () => ({ disabledPlugins: disabled })
+    const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home'), prefsOf })
+    const withPlugin = await words.declaredKnobs()
+    const fileSplitKnobs = Object.entries(withPlugin).filter(([, cell]) => cell.plugin === 'file-split').map(([key]) => key)
+    assert.ok(fileSplitKnobs.length > 0, 'file-split declares a knob here')
+    disabled = ['file-split']
+    const narrowed = await words.declaredKnobs()
+    const fileSplitGone = fileSplitKnobs.every((key) => narrowed[key] === undefined)
+    assert.equal(fileSplitGone, true, "the disabled plugin's knobs leave the table")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

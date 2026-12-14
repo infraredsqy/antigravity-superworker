@@ -1,0 +1,27 @@
+{
+  "name": "pipeline",
+  "summary": "the pipeline's own instruction sheets: it carries text only and inserts nothing at the close",
+  "timing": "close",
+  "action": "insert",
+  "knobs": {
+    "answer": {
+      "kind": "word",
+      "values": ["technical", "plain"],
+      "default": "plain",
+      "layers": ["project", "global"],
+      "summary": "whether the concept name in a report to a person carries one sentence unfolding it"
+    }
+  },
+  "guides": {
+    "review-fix": {
+      "path": "skills/{lang}/sw-conduct/docs/review-fix.md",
+      "when_knob": "node_review_rounds",
+      "summary": "the on-demand review-and-fix loop a node runs while its review rounds are not zero"
+    },
+    "worktree": {
+      "path": "skills/{lang}/sw-conduct/docs/git-and-worktree.md",
+      "when_knob": "worktree_mode",
+      "summary": "the git sync and worktree runbook, in force while a node gets a worktree of its own"
+    }
+  }
+}

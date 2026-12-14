@@ -1,0 +1,360 @@
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+/**
+ * The record-write face and the settings doors, all answered by the vendored engine — the words
+ * layer for every write (one road, the plugin's own locks and refusals, the same argv the DSH host
+ * spells), the settings namespace for every read (structured values and sources, no printed line to
+ * parse a second time). No JSON is assembled here and nothing under `.superworker/` is touched
+ * directly.
+ *
+ * The lines the panel spells for the instruction and spark verbs are composed here, beside the
+ * write path, instead of being taken raw from a browser: `instruction add` checks the scope word
+ * against the plugin's own vocabulary first, `spark add` carries the title after `--` so a
+ * dash-opening sentence is still the positional argument. Key and value of a settings write pass
+ * through as-is — the words layer's value parser is the only judge, and its refusal travels back
+ * verbatim as the outcome's detail.
+ *
+ * The plugin declarations the readings ride on (the instruction scope vocabulary, the issue pool's
+ * weight table via `ui-reading.mjs`, the knob list) are read off the vendored plugins' own storage
+ * modules and the engine's one merge — never copied into a second table here.
+ */
+
+async function engineAt(vendorRoot) {
+  return import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
+}
+
+/** Which plugin each declared knob belongs to, keyed by knob name: the folder the engine's own
+ * gate-fold folds for it (`declaredKnobSpecs([folder])` is exactly the set that folder really
+ * contributes), so a cell the gate turns away claims no name — the same first-claim rule the
+ * merged table folds by. */
+function knobOwnersOf(engine, folders) {
+  const out = new Map()
+  for (const folder of folders) {
+    if (folder.decl === null) continue
+    const requires = Array.isArray(folder.decl.requires)
+      ? folder.decl.requires.filter((word) => typeof word === 'string' && word !== '')
+      : []
+    for (const key of Object.keys(engine.declaredKnobSpecs([folder]))) {
+      if (out.has(key)) continue
+      out.set(key, { plugin: folder.name, requires })
+    }
+  }
+  return out
+}
+
+/**
+ * The words face of one vendor root. `prefsOf` hands in the panel's own disabled-plugin list at
+ * call time (the panel's switches move the engine's view without a restart), and `homeDir` pins the
+ * machine layer for tests; production leaves it to the engine's own default.
+ */
+export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
+  const enginePromise = engineAt(vendorRoot)
+  const pluginsDir = join(vendorRoot, 'plugins')
+
+  const disabledOf = async () => {
+    const prefs = typeof prefsOf === 'function' ? await prefsOf() : null
+    const list = prefs?.disabledPlugins
+    return Array.isArray(list) ? list.filter((word) => typeof word === 'string' && word !== '') : []
+  }
+
+  const ioOf = (root, disabledPlugins) => ({
+    root,
+    pluginsDir,
+    ...(homeDir !== undefined ? { homeDir } : {}),
+    ...(packageRoot !== undefined ? { packageRoot } : {}),
+    ...(disabledPlugins !== undefined && disabledPlugins.length > 0 ? { disabledPlugins } : {}),
+  })
+
+  const openOf = async (root) => {
+    const engine = await enginePromise
+    const disabled = await disabledOf()
+    return engine.open(root, {
+      pluginsDir,
+      ...(homeDir !== undefined ? { homeDir } : {}),
+      ...(disabled.length > 0 ? { disabledPlugins: disabled } : {}),
+    })
+  }
+
+  const handle = {
+    engine: () => enginePromise,
+    pluginsDir,
+
+    /** Run one word line: the engine answers in-process, a non-zero answer is a refusal with its own words. */
+    async run(root, argv) {
+      const engine = await enginePromise
+      const settled = await engine.answer(argv, ioOf(root, await disabledOf()))
+      if (settled.code === 0) return { ok: true, text: settled.stdout.trim() }
+      const detail = [settled.stderr, settled.stdout].join('\n').trim()
+      return { ok: false, code: 'tool-refused', ...(detail.length > 0 ? { detail } : {}) }
+    },
+
+    /** The instruction account's scope vocabulary, read off the plugin's own storage layer. */
+    async instructionScopes() {
+      try {
+        const storage = await import(pathToFileURL(join(pluginsDir, 'instruction', 'tools', 'storage.mjs')).href)
+        const valid = storage.VALID_SCOPES
+        const retired = storage.RETIRED_SCOPES
+        const isList = (value) => Array.isArray(value) && value.every((word) => typeof word === 'string')
+        if (!isList(valid) || valid.length === 0 || !isList(retired)) return null
+        return { valid: [...valid], retired: [...retired] }
+      } catch {
+        return null
+      }
+    },
+
+    /**
+     * The `instruction add` line for one sentence: the scope word judged by the plugin's own
+     * vocabulary (`null` filters nothing — a degraded installation hands the word through and the
+     * words layer refuses it at the record), `--text` last so a dash-opening sentence is a sentence.
+     */
+    async instructionAdd(root, { text, scope, cycle }) {
+      const scopes = await this.instructionScopes()
+      const word = typeof scope === 'string' ? scope : ''
+      if (word.length === 0 || (scopes !== null && !scopes.valid.includes(word))) {
+        return { ok: false, code: 'scope-unknown', detail: word }
+      }
+      const said = typeof text === 'string' ? text : ''
+      if (said.trim().length === 0) return { ok: false, code: 'empty-text', detail: '' }
+      const argv = ['instruction', 'add', '--scope', word]
+      if (word === 'cycle' && typeof cycle === 'string' && cycle.length > 0) argv.push('--cycle', cycle)
+      argv.push('--text', said)
+      return this.run(root, argv)
+    },
+
+    /** Archive / revive / remove one instruction by the id the record gave it. */
+    async instructionWrite(root, verb, id) {
+      const named = typeof id === 'string' ? id : ''
+      if (named.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'id' }
+      const lines = {
+        archive: ['instruction', 'resolve', named, '--state', 'withdrawn'],
+        revive: ['instruction', 'revive', named],
+        remove: ['instruction', 'rm', named],
+      }
+      const argv = lines[verb]
+      if (argv === undefined) return { ok: false, code: 'arg-not-allowed', detail: 'verb' }
+      return this.run(root, argv)
+    },
+
+    /** Park one idea in the spark pool: the user's words verbatim, the note only when one was written. */
+    async sparkAdd(root, { title, note }) {
+      const said = typeof title === 'string' ? title : ''
+      if (said.trim().length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'title' }
+      const argv = ['spark', 'add']
+      if (typeof note === 'string' && note.length > 0) argv.push('--note', note)
+      argv.push('--', said)
+      return this.run(root, argv)
+    },
+
+    /** Set one parked idea aside, by the id the pool gave it. */
+    async sparkDrop(root, id) {
+      const named = typeof id === 'string' ? id : ''
+      if (named.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'id' }
+      return this.run(root, ['spark', 'drop', '--', named])
+    },
+
+    /**
+     * The knob declaration table, read off the engine's one merge of the built-ins and the shipped
+     * plugins' declarations: candidate words, accepted layers, and the declaring plugin's own
+     * identity with the parents it names. A key absent from this table is one nothing declared here.
+     */
+    async declaredKnobs() {
+      const engine = await enginePromise
+      const scan = await engine.loadPlugins(pluginsDir, await disabledOf())
+      const specs = engine.knobSpecs(engine.declaredKnobSpecs(scan.folders))
+      const owners = knobOwnersOf(engine, scan.folders)
+      const out = {}
+      for (const [key, spec] of Object.entries(specs)) {
+        const cell = { layers: [...engine.acceptedLayers(spec)] }
+        const withWords = spec.values !== undefined && spec.values.length > 0 ? { ...cell, options: [...spec.values] } : cell
+        const owner = owners.get(key)
+        out[key] = owner === undefined
+          ? withWords
+          : {
+              ...withWords,
+              plugin: owner.plugin,
+              ...(owner.requires.length > 0 ? { requires: [...owner.requires] } : {}),
+            }
+      }
+      return out
+    },
+
+    /**
+     * One settings reading: the values in force and the layer each came from, read off the engine's
+     * own chain (`config.list`), each entry laid onto its key's declaration. A recordless root (or
+     * a line that is not on the record) is the engine's refusal, carried on the same reading shape
+     * as every other failed read.
+     */
+    async configReading(root, at) {
+      const base = { workspaceRoot: root, ok: false, text: '', refusal: null, entries: {} }
+      try {
+        const handle = await openOf(root)
+        const listed = await handle.config.list(at ?? undefined, root)
+        const declared = await this.declaredKnobs()
+        const entries = {}
+        for (const [key, reading] of Object.entries(listed)) {
+          const entry = {
+            value: String(reading.value),
+            layer: reading.source === 'builtin' ? 'default' : reading.source === 'node' ? null : reading.source,
+          }
+          const knob = declared[key]
+          entries[key] = knob === undefined
+            ? entry
+            : {
+                ...entry,
+                ...(knob.options === undefined ? {} : { options: knob.options }),
+                ...(knob.plugin === undefined ? {} : { plugin: knob.plugin }),
+                ...(knob.requires === undefined ? {} : { requires: knob.requires }),
+                layers: knob.layers,
+              }
+        }
+        return { ...base, ok: true, entries }
+      } catch (error) {
+        return { ...base, refusal: { code: 'tool-refused', detail: error instanceof Error ? error.message : String(error) } }
+      }
+    },
+
+    /** The project settings: the wide chain, the machine layer beside it, and the preset standing. */
+    async readConfig(root) {
+      const engine = await enginePromise
+      const [reading, globalReading, preset] = await Promise.all([
+        this.configReading(root),
+        this.configReading(root, { global: true }),
+        engine.starterPresetStanding(root, homeDir !== undefined ? { homeDir } : undefined),
+      ])
+      return {
+        ...reading,
+        ...(globalReading.ok ? { globalEntries: globalReading.entries } : {}),
+        preset,
+      }
+    },
+
+    /** What one line can see: the chain named at that line, its own policies included. */
+    async readLineConfig(root, cycle) {
+      return this.configReading(root, typeof cycle === 'string' && cycle.length > 0 ? { cycle } : undefined)
+    },
+
+    /** The machine layer alone: the person's own defaults, before any project states anything. */
+    async readGlobalConfig(root) {
+      const engine = await enginePromise
+      const [reading, standing] = await Promise.all([
+        this.configReading(root, { global: true }),
+        engine.starterPresetStanding(root, homeDir !== undefined ? { homeDir } : undefined),
+      ])
+      return { ...reading, presetMode: standing.globalPreset }
+    },
+
+    /** Write one setting onto exactly the named layer; the words layer judges key, value and layer. */
+    async setConfig(root, layer, cycle, key, value) {
+      const named = typeof key === 'string' ? key : ''
+      if (named.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'key' }
+      if (typeof value !== 'string') return { ok: false, code: 'arg-not-allowed', detail: 'value' }
+      if (layer === 'global') return this.run(root, ['config', 'set', named, value, '--global'])
+      if (layer === 'cycle') {
+        if (typeof cycle !== 'string' || cycle.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'cycle' }
+        return this.run(root, ['config', 'set', named, value, '--cycle', cycle])
+      }
+      return this.run(root, ['config', 'set', named, value])
+    },
+
+    /** Take one setting off exactly the named layer, so the next layer shows through. */
+    async unsetConfig(root, layer, cycle, key) {
+      const named = typeof key === 'string' ? key : ''
+      if (named.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'key' }
+      if (layer === 'global') return this.run(root, ['config', 'unset', named, '--global'])
+      if (layer === 'cycle') {
+        if (typeof cycle !== 'string' || cycle.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'cycle' }
+        return this.run(root, ['config', 'unset', named, '--cycle', cycle])
+      }
+      return this.run(root, ['config', 'unset', named])
+    },
+
+    /**
+     * One stretch of settings lines, landed and read whole: every line is attempted, and the answer
+     * names both halves — the keys that landed and the keys the words layer refused, with its own
+     * words — so a refusal never strands a silent half state.
+     */
+    async landAll(root, lines) {
+      const said = []
+      const landed = []
+      const refused = []
+      for (const line of lines) {
+        const outcome = await this.run(root, line)
+        const key = line[2] ?? ''
+        if (outcome.ok) {
+          if (outcome.text.length > 0) said.push(outcome.text)
+          landed.push(key)
+        } else {
+          refused.push({ key, detail: outcome.detail ?? '(the words layer said nothing)' })
+        }
+      }
+      return { said: said.join('\n'), landed, refused }
+    },
+
+    /** The refusal a partially landed stretch answers with: which keys landed, and what the words layer said about the rest. */
+    landingRefused(landed, refused) {
+      const said = [
+        landed.length === 0 ? 'nothing landed' : `landed: ${landed.join(', ')}`,
+        `refused: ${refused.map((one) => `${one.key} — ${one.detail}`).join(', ')}`,
+      ]
+      return { ok: false, code: 'tool-refused', detail: said.join('; ') }
+    },
+
+    /**
+     * Apply a starter preset onto the machine layer: every field line is attempted, and the preset
+     * cell is the stretch's last word — it lands only when every field did. Switching to `code`
+     * unsets the machine's `worktree_mode`, the way the field table itself states.
+     */
+    async applyGlobalPreset(root, preset) {
+      const engine = await enginePromise
+      if (typeof preset !== 'string' || !(engine.STARTER_PRESET_NAMES ?? []).includes(preset)) {
+        return { ok: false, code: 'arg-not-allowed', detail: 'preset' }
+      }
+      const fields = Object.entries(engine.STARTER_PRESETS[preset]).map(([key, value]) => ['config', 'set', key, String(value), '--global'])
+      const fieldsLanding = await this.landAll(root, fields)
+      if (fieldsLanding.refused.length > 0) return this.landingRefused(fieldsLanding.landed, fieldsLanding.refused)
+      const tail = [
+        ['config', 'set', 'starter_preset', preset, '--global'],
+        ...(preset === 'code' ? [['config', 'unset', 'worktree_mode', '--global']] : []),
+      ]
+      const tailLanding = await this.landAll(root, tail)
+      if (tailLanding.refused.length > 0) return this.landingRefused([...fieldsLanding.landed, ...tailLanding.landed], tailLanding.refused)
+      const said = [fieldsLanding.said, tailLanding.said].filter((text) => text.length > 0)
+      return { ok: true, text: said.join('\n') }
+    },
+
+    /** Reset every machine-layer override back to factory defaults, one key at a time. */
+    async resetGlobalConfig(root) {
+      const keys = new Set(['starter_preset'])
+      const listed = await this.configReading(root, { global: true })
+      if (listed.ok) {
+        for (const [key, entry] of Object.entries(listed.entries)) {
+          if (entry.layer === 'global') keys.add(key)
+        }
+      }
+      const lines = [...keys].map((key) => ['config', 'unset', key, '--global'])
+      const landing = await this.landAll(root, lines)
+      if (landing.refused.length > 0) return this.landingRefused(landing.landed, landing.refused)
+      return { ok: true, text: landing.said }
+    },
+
+    /**
+     * Land a starter preset's fields onto the project layer — the one-click backfill for a workspace
+     * whose config states no explicit preset. `custom` lands the machine's own effective starter
+     * fields, read off the engine.
+     */
+    async backfillProjectPreset(root, preset) {
+      const engine = await enginePromise
+      const known = (engine.STARTER_PRESET_NAMES ?? []).includes(preset)
+      if (preset !== 'custom' && !known) return { ok: false, code: 'arg-not-allowed', detail: 'preset' }
+      const table = preset === 'custom'
+        ? await engine.effectiveGlobalStarterFields(homeDir)
+        : engine.STARTER_PRESETS[preset]
+      const lines = Object.entries(table).map(([key, value]) => ['config', 'set', key, String(value)])
+      const landing = await this.landAll(root, lines)
+      if (landing.refused.length > 0) return this.landingRefused(landing.landed, landing.refused)
+      return { ok: true, text: landing.said }
+    },
+  }
+  return handle
+}

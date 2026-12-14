@@ -1,0 +1,340 @@
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { readFile, readdir, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+/**
+ * The record reading face the panel draws from, read straight off a workspace's own `.superworker/`
+ * tree with plain Node file calls — the same five records, the same session side and the same shape
+ * judgements the DSH host serves, so one panel draws identically on both hosts.
+ *
+ * Everything here is a read; every write goes through the words layer (`ui-words.mjs`). The record
+ * schema is the engine's, never respelled: the directory name and the legacy-recognition judgement
+ * are imported from the vendored engine, the weight table and the instruction scope vocabulary are
+ * read off the shipped plugins' own storage modules (`declarationAt`), and the collections are
+ * copied field-for-field with the one judge `readReading` applies.
+ *
+ * The version snapshot is the directory-change face of the same read set: a fingerprint over exactly
+ * the files the panel reads (the five records, the session notes, the dispatch claims, the handoff
+ * tickets), valued by `mtime` and size. A client that polls this one cheap number knows when the
+ * next full frame is worth fetching — there is no push channel to fabricate on a plain HTTP road,
+ * and this is the honest substitute.
+ */
+
+const RECORD_SOURCES = {
+  nodes: 'ideas.json',
+  cycles: 'state.json',
+  instructions: 'instructions.json',
+  issues: 'issues/issues.json',
+  sparks: 'sparks.json',
+}
+
+/** The record layers a frame's session side reads, relative to the record directory. */
+const SESSIONS_DIR = 'meta/sessions'
+const LAUNCH_DIR = 'meta/launch'
+const SIGNALS_DIR = 'signals'
+
+/** One plugin's declared constants, read off its own storage module; cached per folder for the process. */
+const declarationCaches = new Map()
+
+async function declarationAt(vendorRoot, plugin, judge) {
+  const folder = join(vendorRoot, 'plugins')
+  const key = `${folder}::${plugin}`
+  const known = declarationCaches.get(key)
+  if (known !== undefined) return known
+  const reading = (async () => {
+    try {
+      const loaded = await import(pathToFileURL(join(folder, plugin, 'tools', 'storage.mjs')).href)
+      return judge(loaded ?? {})
+    } catch {
+      return null
+    }
+  })()
+  declarationCaches.set(key, reading)
+  return reading
+}
+
+/** Whether a value is a usable weight table: a non-empty plain object of finite numbers. */
+function isWeights(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const entries = Object.values(value)
+  return entries.length > 0 && entries.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+}
+
+/** Whether a value is a usable scope list: an array of words, issuing at least one. */
+function isScopeList(value) {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+}
+
+function isMapLike(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Load the vendored engine once per vendor root; the module cache makes repeat calls free. */
+async function engineAt(vendorRoot) {
+  return import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
+}
+
+/** List every file under a directory, relative to it, sorted; a missing directory answers `null`. */
+async function walkFiles(dir) {
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return null
+  }
+  const files = []
+  for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      for (const child of (await walkFiles(full)) ?? []) files.push(`${entry.name}/${child}`)
+    } else if (entry.isFile()) {
+      files.push(entry.name)
+    }
+  }
+  return files
+}
+
+/**
+ * Collect one record source into its slot: key names as in the records, entries copied
+ * field-for-field, ill-shaped pieces sinking only their own source. The instruction rows pass the
+ * one door where a retired scope word is judged — the row stays on disk, the reading carries no
+ * trace of it.
+ */
+function collect(key, parsed, instructionScopes, into) {
+  if (!isMapLike(parsed)) return false
+  if (key === 'cycles' || key === 'instructions') {
+    const value = parsed[key]
+    if (!Array.isArray(value)) return false
+    const items = []
+    for (const item of value) {
+      if (!isMapLike(item)) return false
+      items.push({ ...item })
+    }
+    if (key === 'cycles') into.cycles.push(...items)
+    else {
+      for (const instruction of items) {
+        const retired = instructionScopes !== null
+          && typeof instruction.scope === 'string'
+          && instructionScopes.retired.includes(instruction.scope)
+        if (!retired) into.instructions.push(instruction)
+      }
+    }
+    return true
+  }
+  const value = parsed[key]
+  if (!isMapLike(value)) return false
+  for (const [id, item] of Object.entries(value)) {
+    if (key === 'nodes') {
+      // One bad cell drops alone; the engine's own node-table reading keeps the table the same way.
+      if (!isMapLike(item)) continue
+      into.nodes[id] = { ...item }
+    } else {
+      if (!isMapLike(item)) return false
+      into[key][id] = { ...item }
+    }
+  }
+  return true
+}
+
+/**
+ * The record reader of one vendor root: `reading` (the five records), `sessions` (the session side)
+ * and `version` (the cheap change fingerprint) — the three reads a UI frame is made of.
+ */
+export function createRecordReader({ vendorRoot }) {
+  const enginePromise = engineAt(vendorRoot)
+  const poolWeightsPromise = declarationAt(vendorRoot, 'issue', (declared) => {
+    const table = declared.SEVERITY_WEIGHTS
+    return isWeights(table) ? { ...table } : null
+  })
+  const instructionScopesPromise = declarationAt(vendorRoot, 'instruction', (declared) => {
+    const valid = declared.VALID_SCOPES
+    const retired = declared.RETIRED_SCOPES
+    if (!isScopeList(valid) || valid.length === 0 || !isScopeList(retired)) return null
+    return { valid: [...valid], retired: [...retired] }
+  })
+
+  const emptyReading = (root, state) => ({
+    workspaceRoot: root,
+    recordPath: '.superworker',
+    state,
+    sources: { nodes: state === 'legacy' ? 'legacy' : 'missing', cycles: state === 'legacy' ? 'legacy' : 'missing', instructions: state === 'legacy' ? 'legacy' : 'missing', issues: state === 'legacy' ? 'legacy' : 'missing', sparks: state === 'legacy' ? 'legacy' : 'missing' },
+    poolWeights: null,
+    nodes: Object.create(null),
+    cycles: [],
+    instructions: [],
+    issues: Object.create(null),
+    sparks: Object.create(null),
+  })
+
+  return {
+    /** The plugin declarations this reader reads, for callers that must spell them (a diagnostic). */
+    declarations: {
+      poolWeights: () => poolWeightsPromise,
+      instructionScopes: () => instructionScopesPromise,
+    },
+
+    /** The issue pool's weight table and the instruction scope vocabulary, as the plugins declare them. */
+    async declarationsOf() {
+      const [poolWeights, instructionScopes] = await Promise.all([poolWeightsPromise, instructionScopesPromise])
+      return { poolWeights, instructionScopes }
+    },
+
+    /** The five records of one workspace, shaped the way the panel draws them. */
+    async reading(root) {
+      const engine = await enginePromise
+      const { poolWeights, instructionScopes } = await this.declarationsOf()
+      const recordDir = join(root, engine.RECORD_DIR_NAME)
+      if (!existsSync(recordDir)) {
+        let legacy = false
+        try {
+          legacy = engine.isRecognizableLegacyRecord(root)
+        } catch {
+          legacy = false
+        }
+        return legacy ? emptyReading(root, 'legacy') : emptyReading(root, 'records')
+      }
+      const into = {
+        nodes: Object.create(null),
+        cycles: [],
+        instructions: [],
+        issues: Object.create(null),
+        sparks: Object.create(null),
+      }
+      const sources = { nodes: 'missing', cycles: 'missing', instructions: 'missing', issues: 'missing', sparks: 'missing' }
+      for (const [key, file] of Object.entries(RECORD_SOURCES)) {
+        let text
+        try {
+          text = await readFile(join(recordDir, ...file.split('/')), 'utf8')
+        } catch (error) {
+          sources[key] = error?.code === 'ENOENT' ? 'missing' : 'unusable'
+          continue
+        }
+        let parsed
+        try {
+          parsed = JSON.parse(text)
+        } catch {
+          sources[key] = 'unusable'
+          continue
+        }
+        sources[key] = collect(key, parsed, instructionScopes, into) ? 'read' : 'unusable'
+      }
+      return {
+        workspaceRoot: root,
+        recordPath: engine.RECORD_DIR_NAME,
+        state: 'records',
+        sources,
+        poolWeights,
+        nodes: into.nodes,
+        cycles: into.cycles,
+        instructions: into.instructions,
+        issues: into.issues,
+        sparks: into.sparks,
+      }
+    },
+
+    /** The session side of one workspace: per-node notes verbatim, dispatch claims, handoff tickets. */
+    async sessions(root) {
+      const engine = await enginePromise
+      const recordDir = join(root, engine.RECORD_DIR_NAME)
+      const notes = Object.create(null)
+      const noteFiles = await walkFiles(join(recordDir, ...SESSIONS_DIR.split('/')))
+      if (noteFiles !== null) {
+        for (const name of noteFiles) {
+          if (!name.endsWith('.json')) continue
+          try {
+            notes[name] = await readFile(join(recordDir, ...SESSIONS_DIR.split('/'), ...name.split('/')), 'utf8')
+          } catch {
+            /* One unreadable page is skipped; the rest move. */
+          }
+        }
+      }
+      const claims = Object.create(null)
+      const launchFiles = await walkFiles(join(recordDir, ...LAUNCH_DIR.split('/')))
+      if (launchFiles !== null) {
+        for (const name of launchFiles) {
+          const parts = name.split('/')
+          if (parts.length === 3 && parts[2] === 'started') claims[parts[1]] = parts[0]
+        }
+      }
+      const tickets = Object.create(null)
+      const ticketFiles = await walkFiles(join(recordDir, ...SIGNALS_DIR.split('/')))
+      if (ticketFiles !== null) {
+        for (const name of ticketFiles) {
+          if (!name.endsWith('.json')) continue
+          let raw
+          try {
+            raw = await readFile(join(recordDir, ...SIGNALS_DIR.split('/'), ...name.split('/')), 'utf8')
+          } catch {
+            continue
+          }
+          let parsed
+          try {
+            parsed = JSON.parse(raw)
+          } catch {
+            continue
+          }
+          const status = isMapLike(parsed) ? parsed.status : undefined
+          if (typeof status === 'string' && status.length > 0 && status !== 'pending') {
+            tickets[name.slice(0, -'.json'.length).split('/').pop()] = status
+          }
+        }
+      }
+      return {
+        workspaceRoot: root,
+        recordPath: engine.RECORD_DIR_NAME,
+        state: noteFiles === null ? 'missing' : 'read',
+        notes,
+        claims,
+        tickets,
+        alive: null,
+      }
+    },
+
+    /**
+     * The directory-change fingerprint over exactly the read set: the five record files, the
+     * session notes, the dispatch cells and the handoff tickets, each valued by `mtime` and size,
+     * plus the record directory's own presence (the legacy judgement included — a migrated tree
+     * must read as changed). Same bytes and moments, same fingerprint.
+     */
+    async version(root) {
+      const engine = await enginePromise
+      const recordDir = join(root, engine.RECORD_DIR_NAME)
+      const lines = []
+      let legacy = false
+      try {
+        legacy = !existsSync(recordDir) && engine.isRecognizableLegacyRecord(root)
+      } catch {
+        legacy = false
+      }
+      lines.push(`record-dir:${existsSync(recordDir) ? 'present' : legacy ? 'legacy' : 'absent'}`)
+      const fingerprintFiles = async (relDir) => {
+        const files = (await walkFiles(join(recordDir, ...relDir.split('/')))) ?? []
+        for (const name of files) {
+          let info = null
+          try {
+            info = await stat(join(recordDir, ...relDir.split('/'), ...name.split('/')))
+          } catch {
+            info = null
+          }
+          lines.push(`${relDir}/${name}:${info ? `${Math.round(info.mtimeMs)}:${info.size}` : 'unreadable'}`)
+        }
+      }
+      for (const file of Object.values(RECORD_SOURCES)) {
+        const rel = file
+        let info = null
+        try {
+          info = await stat(join(recordDir, ...rel.split('/')))
+        } catch {
+          info = null
+        }
+        lines.push(`${rel}:${info ? `${Math.round(info.mtimeMs)}:${info.size}` : 'absent'}`)
+      }
+      await fingerprintFiles(SESSIONS_DIR)
+      await fingerprintFiles(LAUNCH_DIR)
+      await fingerprintFiles(SIGNALS_DIR)
+      return createHash('sha256').update(lines.join('\n')).digest('hex')
+    },
+  }
+}
