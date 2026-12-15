@@ -163,15 +163,15 @@ test('the API face reads frames and workspaces, keeps preferences, and writes re
     }
 
     // Preferences: machine-local, revisioned, persisted past this gateway instance.
-    const prefsWrite = await call('POST', '/api/ui/prefs', JSON.stringify({ field: 'lastTab', value: 'nodes' }))
+    const prefsWrite = await call('POST', '/api/ui/prefs', JSON.stringify({ field: 'inboundDoor', value: false }))
     assert.equal(prefsWrite.body.ok, true)
-    assert.equal(prefsWrite.body.doc.lastTab, 'nodes')
+    assert.equal(prefsWrite.body.doc.inboundDoor, false)
     assert.equal(prefsWrite.body.revision, 1)
     const prefsRead = await call('GET', '/api/ui/prefs')
-    assert.equal(prefsRead.body.doc.lastTab, 'nodes')
+    assert.equal(prefsRead.body.doc.inboundDoor, false)
     const again = createUiGateway({ vendorRoot: VENDOR_ROOT, dataDir, registry, executor })
     const persisted = await again.handle('GET', '/api/ui/prefs', new URLSearchParams(), '', undefined).then((answer) => JSON.parse(answer.body))
-    assert.equal(persisted.doc.lastTab, 'nodes', 'the document lives in the data directory')
+    assert.equal(persisted.doc.inboundDoor, false, 'the document lives in the data directory')
 
     // The write doors: instruction, spark, config — each reflected in the next frame.
     const instruction = await call('POST', '/api/ui/instruction', JSON.stringify({ root: project, action: 'add', text: 'hold the line', scope: 'global' }))

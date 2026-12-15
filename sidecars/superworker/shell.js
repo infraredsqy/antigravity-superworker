@@ -292,17 +292,8 @@
       write: function (field, value) {
         var key = ui.PANEL_PREF_FIELDS[field]
         if (key === undefined) return Promise.resolve(false)
-        var optimistic = Object.assign({}, snapshot.prefs)
-        optimistic[field] = value
-        var previous = snapshot
-        put({
-          prefs: optimistic,
-          status: snapshot.status,
-          settled: true,
-          revision: snapshot.revision,
-          writable: true,
-          refused: false,
-        })
+        /* No local provisional value and no rollback path: the last confirmed prefs stay on screen
+         * until the server answers with the document it actually stored. */
         return post('/api/ui/prefs', { field: key, value: value }).then(function (answer) {
           put({
             prefs: prefsFromDoc(answer.doc),
@@ -314,7 +305,7 @@
           })
           return true
         }, function () {
-          put(Object.assign({}, previous, { refused: true }))
+          put(Object.assign({}, snapshot, { refused: true }))
           return false
         })
       },
