@@ -337,15 +337,15 @@ export async function createConductor(options = {}) {
       host,
     })
     if (!reused && registry !== undefined) {
-      const entry = registry.registerProject(root)
+      registry.registerProject(root)
       await registry.saveProjects()
       if (host === 'antigravity') {
         const session = {
           id: sessionId,
           project: root,
           state: 'running',
-          createdAt: entry.registeredAt,
-          updatedAt: entry.registeredAt,
+          createdAt: nowSeconds(),
+          updatedAt: nowSeconds(),
           ...(typeof prompt === 'string' && prompt.length > 0 ? { lastPrompt: prompt } : {}),
         }
         registry.putSession(session)

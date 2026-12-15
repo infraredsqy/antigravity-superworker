@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { nowSeconds } from './registry.mjs'
 
 /**
  * The session-opening doors: the one-click node session and the standing consult entrances
@@ -35,13 +36,13 @@ export function createSessionDoors({ vendorRoot, executor, registry, homeDir, pl
 
   const track = async (root, result, prompt) => {
     if (registry !== undefined) {
-      const entry = registry.registerProject(root)
+      registry.registerProject(root)
       const session = {
         id: result.sessionId,
         project: root,
         state: 'running',
-        createdAt: entry.registeredAt,
-        updatedAt: entry.registeredAt,
+        createdAt: nowSeconds(),
+        updatedAt: nowSeconds(),
         ...(typeof prompt === 'string' && prompt.length > 0 ? { lastPrompt: prompt } : {}),
       }
       registry.putSession(session)
