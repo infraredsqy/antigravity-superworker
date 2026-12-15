@@ -243,8 +243,7 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
     assert.equal(health.body.sessions, 0)
     assert.deepEqual(health.body.capabilities, ['models'])
     assert.equal(health.body.requireExplicitModel, true)
-    const { capabilities: _cap, requireExplicitModel: _reqModel, ...baseHealth } = health.body
-    if (validate) assert.deepEqual(validate(await schemaOf('control-plane-response'), baseHealth), [])
+    if (validate) assert.deepEqual(validate(await schemaOf('control-plane-response'), health.body), [])
 
     // ── project registration: refusals, success, idempotence ──
     const relative = await request(port, token, 'POST', '/projects/register', { path: 'relative/path' })
