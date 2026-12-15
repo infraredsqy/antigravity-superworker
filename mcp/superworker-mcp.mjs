@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises'
+import http from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -32,6 +34,142 @@ export function isHelpOnly(args = {}, argv = []) {
   if (word === undefined || word === 'help') return true
   const last = argv[argv.length - 1]
   return last === '--help' || last === '-h'
+}
+
+function pidIsAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+function sidecarDiscoveryCandidates(env = process.env, home = homedir()) {
+  if (typeof env.SW_SIDECAR_DISCOVERY_FILE === 'string' && env.SW_SIDECAR_DISCOVERY_FILE.length > 0) {
+    return [env.SW_SIDECAR_DISCOVERY_FILE]
+  }
+  if (typeof env.SW_SIDECAR_DATA_DIR === 'string' && env.SW_SIDECAR_DATA_DIR.length > 0) {
+    return [join(env.SW_SIDECAR_DATA_DIR, 'sidecar-discovery.json')]
+  }
+  if (typeof env.PLUGIN_DATA === 'string' && env.PLUGIN_DATA.length > 0) {
+    return [join(env.PLUGIN_DATA, 'sidecar-discovery.json')]
+  }
+  const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  return [
+    join(home, '.gemini', 'antigravity', 'plugin_data', 'antigravity-superworker', 'sidecar-discovery.json'),
+    join(pluginRoot, 'data', 'sidecar-discovery.json'),
+  ]
+}
+
+async function discoverLiveSidecar(env = process.env, home = homedir()) {
+  for (const file of sidecarDiscoveryCandidates(env, home)) {
+    let parsed
+    try {
+      parsed = JSON.parse(await readFile(file, 'utf8'))
+    } catch {
+      continue
+    }
+    if (
+      parsed?.kind === 'superworker-sidecar'
+      && Number.isInteger(parsed?.pid) && parsed.pid >= 1 && pidIsAlive(parsed.pid)
+      && Number.isInteger(parsed?.port) && parsed.port >= 1 && parsed.port <= 65_535
+      && typeof parsed?.token === 'string' && parsed.token.length >= 16
+    ) {
+      return { port: parsed.port, token: parsed.token }
+    }
+  }
+  return null
+}
+
+function loopbackPost(port, path, token, body) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const payload = JSON.stringify(body)
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method: 'POST',
+        agent: false,
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(payload),
+          authorization: `Bearer ${token}`,
+        },
+        timeout: 15_000,
+      },
+      (res) => {
+        const chunks = []
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => chunks.push(chunk))
+        res.on('end', () => {
+          try {
+            resolvePromise({ status: res.statusCode ?? 0, body: JSON.parse(chunks.join('')) })
+          } catch {
+            resolvePromise({ status: res.statusCode ?? 0, body: null })
+          }
+        })
+      },
+    )
+    req.on('timeout', () => req.destroy(new Error('sidecar request timed out')))
+    req.on('error', rejectPromise)
+    req.write(payload)
+    req.end()
+  })
+}
+
+function parseConductArgs(argv, word) {
+  const rest = argv.slice(1)
+  const out = {}
+  const positionals = []
+  let wantsJson = false
+  let dryRun = false
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]
+    if (arg === '--json') {
+      wantsJson = true
+      continue
+    }
+    if (arg === '--dry-run') {
+      dryRun = true
+      continue
+    }
+    if ((arg === '--cycle' || arg === '-c') && i + 1 < rest.length) {
+      out.cycle = rest[++i]
+      continue
+    }
+    if ((arg === '--node' || arg === '-n') && i + 1 < rest.length) {
+      out.node = rest[++i]
+      continue
+    }
+    if (arg === '--model' && i + 1 < rest.length) {
+      out.model = rest[++i]
+      continue
+    }
+    if (arg === '--host' && i + 1 < rest.length) {
+      out.host = rest[++i]
+      continue
+    }
+    if (!arg.startsWith('-')) {
+      positionals.push(arg)
+    }
+  }
+  if (word === 'dispatch') {
+    if (out.node === undefined && positionals.length >= 1) {
+      if (positionals.length >= 2 && out.cycle === undefined) {
+        out.cycle = positionals[0]
+        out.node = positionals[1]
+      } else {
+        out.node = positionals[0]
+      }
+    }
+  } else if (word === 'advance') {
+    if (out.cycle === undefined && positionals.length >= 1) {
+      out.cycle = positionals[0]
+    }
+  }
+  return { ...out, wantsJson, dryRun }
 }
 
 export function toolDescriptionOf(engine) {
@@ -144,16 +282,44 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
       const toolArgs = params.arguments && typeof params.arguments === 'object' ? params.arguments : {}
       const argv = argvOf(toolArgs)
       const helpOnly = isHelpOnly(toolArgs, argv)
+      const noCwdNeeded = helpOnly || argv[0] === 'hosts'
       const rawCwd = typeof toolArgs.cwd === 'string' ? toolArgs.cwd.trim() : ''
       const validCwd = rawCwd.length > 0 && isAbsolute(rawCwd)
 
-      if (!helpOnly && !validCwd) {
+      if (!noCwdNeeded && !validCwd) {
         return jsonRpcResult(id, toolError('cwd is required and must be an absolute path to the workspace root'))
       }
 
       const root = validCwd ? rawCwd : (homeDir ?? homedir())
 
       try {
+        if (!helpOnly && (argv[0] === 'advance' || argv[0] === 'dispatch')) {
+          const parsed = parseConductArgs(argv, argv[0])
+          if (!parsed.dryRun) {
+            const sidecar = await discoverLiveSidecar(process.env, homeDir ?? homedir())
+            if (sidecar !== null) {
+              const route = argv[0] === 'dispatch' ? '/conduct/dispatch' : '/conduct/advance'
+              const payload = {
+                root,
+                ...(parsed.cycle ? { cycle: parsed.cycle } : {}),
+                ...(parsed.node ? { node: parsed.node } : {}),
+                ...(parsed.model ? { model: parsed.model } : {}),
+                ...(parsed.host ? { host: parsed.host } : {}),
+              }
+              const res = await loopbackPost(sidecar.port, route, sidecar.token, payload)
+              if (res.status === 200 && res.body !== null) {
+                if (res.body.ok === true) {
+                  const text = parsed.wantsJson
+                    ? JSON.stringify(res.body, null, 2)
+                    : `${argv[0]}: ${res.body.plan ?? res.body.action ?? 'ok'} (host=${res.body.host ?? 'sidecar'}${res.body.cycle ? `, cycle=${res.body.cycle}` : ''})`
+                  return jsonRpcResult(id, { content: [{ type: 'text', text }] })
+                }
+                return jsonRpcResult(id, toolError(`${argv[0]} refused: ${res.body.error ?? 'conduct_refused'}`))
+              }
+            }
+          }
+        }
+
         const engine = await getEngine()
         const outcome = await engine.answer(argv, {
           root,

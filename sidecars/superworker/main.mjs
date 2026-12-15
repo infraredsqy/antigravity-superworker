@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import http from 'node:http'
-import { unlinkSync } from 'node:fs'
+import { unlinkSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -159,6 +159,26 @@ async function readInboundDoorPref(dataDir) {
 }
 
 /**
+ * Superworker-scoped AG default model: `SW_AG_DEFAULT_MODEL` env > `<dataDir>/conductor.json` "model" > null.
+ * Never touches global AG Settings or DSH dispatches.
+ */
+function createDefaultModelReader(dataDir, env = process.env) {
+  const file = join(dataDir, 'conductor.json')
+  return () => {
+    const fromEnv = typeof env.SW_AG_DEFAULT_MODEL === 'string' && env.SW_AG_DEFAULT_MODEL.trim().length > 0
+      ? env.SW_AG_DEFAULT_MODEL.trim()
+      : null
+    if (fromEnv !== null) return fromEnv
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
+      return typeof parsed?.model === 'string' && parsed.model.trim().length > 0 ? parsed.model.trim() : null
+    } catch {
+      return null
+    }
+  }
+}
+
+/**
  * The panel's own disabled-plugin list, read off the preferences document the UI face keeps in the
  * data directory. Read on demand (a switch moves without a restart), the same reading the UI's words
  * and doors faces make — so an autonomous dispatch runs exactly the plugin set the panel shows.
@@ -242,7 +262,8 @@ async function main() {
   const token = config.token ?? randomBytes(24).toString('hex')
   const registry = new SidecarRegistry(config.dataDir)
   await registry.load()
-  let executor = createAgentApiExecutor({ agentApiPath: process.env.SW_AGENTAPI_BIN })
+  const defaultModelOf = createDefaultModelReader(config.dataDir, process.env)
+  let executor = createAgentApiExecutor({ agentApiPath: process.env.SW_AGENTAPI_BIN, defaultModelOf })
   if (config.executorScript) {
     const module = await import(pathToFileURL(config.executorScript).href)
     executor = module.createExecutor({ ...process.env })
@@ -316,6 +337,7 @@ async function main() {
     registry,
     executor,
     conduct,
+    defaultModelOf,
     inboundEnabledOf: () => inboundEnabled,
     readProjectRecords: engine.readProjectRecords,
     startedAtMs,

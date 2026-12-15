@@ -1,11 +1,12 @@
 import { basename, dirname, join, resolve } from "node:path";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
-import { mkdir, open as open$1, readFile, rename, rm, unlink } from "node:fs/promises";
+import { mkdir, open as open$1, readFile, readdir, rename, rm, unlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
+import http from "node:http";
 // src/clock.ts
 /**
 * The record timestamp "now": the microsecond shape the graph (node records) uses,
@@ -2473,7 +2474,8 @@ async function cycleWhenShelved(root, options = {}) {
 async function cycleModel(root, options = {}) {
 	const value = (await resolveConfig(root, {
 		homeDir: options.homeDir,
-		cycle: options.cycle
+		cycle: options.cycle,
+		...options.node === void 0 ? {} : { node: options.node }
 	}))["model"]?.value;
 	return typeof value === "string" && value !== "" ? value : void 0;
 }
@@ -3169,8 +3171,12 @@ const BUILTIN_KNOBS = {
 	model: {
 		kind: "word",
 		default: null,
-		layers: ["cycle", "project"],
-		summary: "which model the sessions this line opens use (`provider/model`, carried whole to the opener; a call's own --model wins over it); a line that states none inherits the project layer, and unset everywhere leaves the call and the host's own default in charge"
+		layers: [
+			"node",
+			"cycle",
+			"project"
+		],
+		summary: "which model the sessions this node or line opens use (opaque host-specific string; resolves node > cycle > project, and a call's own --model wins over it; unset everywhere leaves the call and the host's own default in charge)"
 	},
 	host: {
 		kind: "word",
@@ -5129,6 +5135,102 @@ async function presetChecks(root, options = {}) {
 	});
 	return cells;
 }
+// src/preflight.ts
+function worstSeverity(severities) {
+	if (severities.includes("block")) return "block";
+	if (severities.includes("warn")) return "warn";
+	return "ok";
+}
+/**
+* Read-only preflight over all unfinished nodes in a cycle, grouped by effective host.
+* Never mutates records or starts sessions; external host checks run only through the
+* caller-supplied `preflightHost` probe.
+*/
+async function preflightCycle(root, cycle, options = {}) {
+	const paths = recordPaths(root);
+	const cycleId = String(cycle.id ?? "");
+	const graph = await readGraphSnapshot(paths);
+	const chainOpts = {
+		homeDir: options.homeDir,
+		cycle: cycleId
+	};
+	const fallbackHost = options.drivingHost ?? "default";
+	const groups = /* @__PURE__ */ new Map();
+	for (const nodeId of cycle.nodes ?? []) {
+		const node = graph.nodes[nodeId];
+		if (node === void 0) continue;
+		if (node.status === "completed" || node.status === "shelved") continue;
+		const host = await cycleHost(root, {
+			...chainOpts,
+			node: nodeId
+		}) ?? fallbackHost;
+		const model = await cycleModel(root, {
+			...chainOpts,
+			node: nodeId
+		});
+		let group = groups.get(host);
+		if (group === void 0) {
+			group = {
+				nodeIds: [],
+				models: /* @__PURE__ */ new Set()
+			};
+			groups.set(host, group);
+		}
+		group.nodeIds.push(nodeId);
+		if (model !== void 0 && model !== "") group.models.add(model);
+	}
+	const hosts = [];
+	for (const [host, group] of groups) {
+		const models = [...group.models];
+		const checks = [];
+		if (host === "antigravity" && models.some((model) => model.includes("/"))) checks.push({
+			check: "model-format",
+			severity: "warn",
+			summary: `antigravity nodes carry provider/model route(s) (${models.filter((m) => m.includes("/")).join(", ")}) instead of Antigravity's own model alias`,
+			remediation: "Check node/cycle model configuration or leave unset to use Antigravity default."
+		});
+		if (options.preflightHost !== void 0) try {
+			const probed = await options.preflightHost({
+				host,
+				workspaceRoot: root,
+				models,
+				nodeIds: group.nodeIds
+			});
+			checks.push(...probed);
+		} catch (error) {
+			checks.push({
+				check: "probe-error",
+				severity: "warn",
+				summary: `host preflight probe failed for "${host}": ${messageOf(error)}`
+			});
+		}
+		else if (host !== "default" && host !== options.drivingHost) checks.push({
+			check: "host-probe-unavailable",
+			severity: "warn",
+			summary: `no host probe is wired in this process for "${host}"`,
+			remediation: `Verify "${host}" is running and accepts this workspace before launching.`
+		});
+		else checks.push({
+			check: "host-static",
+			severity: "ok",
+			summary: `static check passed for "${host}" (${group.nodeIds.length} unfinished node(s))`
+		});
+		hosts.push({
+			host,
+			nodes: group.nodeIds,
+			models,
+			checks
+		});
+	}
+	const status = worstSeverity(hosts.flatMap((entry) => entry.checks.map((check) => check.severity)));
+	return {
+		cycle: cycleId,
+		ok: status !== "block",
+		status,
+		workspaceRoot: root,
+		hosts
+	};
+}
 // src/plugins/types.ts
 /** The (timing, action) cells the core really serves; a declaration outside this table is a declaration problem. */
 const TIMING_ACTION_CELLS = [
@@ -6510,6 +6612,7 @@ const TOP = {
 		"dispatch",
 		"clean-temp",
 		"handoff",
+		"hosts",
 		"merge-ledger"
 	],
 	"groups": [
@@ -6830,6 +6933,17 @@ const COMMANDS = {
 		"description": "Print which package this is, its version, and the directory it was read from.",
 		"options": []
 	},
+	"hosts": {
+		"word": "hosts",
+		"prog": "hosts",
+		"summary": "list online local hosts and their model format",
+		"description": "Probe live local superworker host doors (such as antigravity and dsh) and report each host's name, model format, example, and current default model. Use this before configuring per-node or per-cycle host and model settings.",
+		"positionals": [],
+		"options": [{
+			"flags": ["--json"],
+			"help": "Print raw JSON"
+		}]
+	},
 	"merge-ledger": {
 		"word": "merge-ledger",
 		"prog": "merge-ledger",
@@ -7085,6 +7199,23 @@ const GROUPS = {
 				"options": [],
 				"group": "cycle",
 				"summary": "Remove unstarted cycle(s) from state.json"
+			},
+			{
+				"word": "preflight",
+				"prog": "cycle preflight",
+				"description": "Read-only preflight over all unfinished nodes in a cycle, grouped by effective host. Checks host reachability, workspace registration, execution policy, and obvious config mismatches without starting any session or background probe.",
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": false,
+					"help": "Cycle id (default: the single running cycle)"
+				}],
+				"options": [{
+					"flags": ["--json"],
+					"help": "Print raw JSON"
+				}],
+				"group": "cycle",
+				"summary": "Read-only preflight over unfinished cycle nodes by effective host"
 			}
 		]
 	},
@@ -10507,11 +10638,12 @@ function createConductorNamespace(root, executor, options = {}) {
 	* `model` takes a wide layer, so no folded policy set carries it, and one reading answers both the
 	* line's own slot and the project's fall-through.
 	*/
-	async function modelOf(line, named) {
+	async function modelOf(line, nodeId, named) {
 		if (named !== void 0 && named !== "") return named;
 		const policy = await cycleModel(root, {
 			homeDir: options.homeDir,
-			cycle: String(line.id ?? "")
+			cycle: String(line.id ?? ""),
+			node: nodeId
 		});
 		if (policy !== void 0) return policy;
 		return envModel();
@@ -10547,15 +10679,25 @@ function createConductorNamespace(root, executor, options = {}) {
 		}
 		const plan = await planNext(root, { cycle: cycleId }, chainOptions);
 		const dispatches = [];
-		if (plan.action === "dispatch" && options.openSessions && options.dispatch !== void 0) for (const cell of plan.nodes) dispatches.push({
-			node_id: cell.node_id,
-			receipt: await options.dispatch(cell.node_id)
-		});
+		const failures = [];
+		if (plan.action === "dispatch" && options.openSessions && options.dispatch !== void 0) for (const cell of plan.nodes) try {
+			dispatches.push({
+				node_id: cell.node_id,
+				receipt: await options.dispatch(cell.node_id)
+			});
+		} catch (error) {
+			failures.push({
+				node_id: cell.node_id,
+				error: messageOf(error)
+			});
+		}
+		const after = await planNext(root, { cycle: cycleId }, chainOptions);
 		return {
 			cycle: cycleId,
 			pinned,
 			dispatches,
-			plan: await planNext(root, { cycle: cycleId }, chainOptions)
+			...failures.length > 0 ? { failures } : {},
+			plan: after
 		};
 	}
 	const base = {
@@ -10634,7 +10776,7 @@ function createConductorNamespace(root, executor, options = {}) {
 				if (slot === void 0 || slot.node_id !== nodeId) throw new Error(`node ${nodeId} is not on this dispatch's list (not in hand, its session is already out, or it already filed a ticket); nothing was prepared`);
 				material = slot;
 			}
-			const model = await modelOf(cycle, input?.model);
+			const model = await modelOf(cycle, nodeId, input?.model);
 			const host = await hostOf(cycle, nodeId, input?.host);
 			const dryRun = envSpawnDryRun();
 			const request = {
@@ -10680,7 +10822,7 @@ function createConductorNamespace(root, executor, options = {}) {
 			});
 			const blocked = await collectGates("dispatch", ctx, folders, warnings, true, assembly);
 			const prompt = launchPromptPath(paths, cycleId, nodeId);
-			const model = await modelOf(cycle, input?.model);
+			const model = await modelOf(cycle, nodeId, input?.model);
 			const host = await hostOf(cycle, nodeId, input?.host);
 			return {
 				action: "dispatch",
@@ -10835,6 +10977,14 @@ function createConductorNamespace(root, executor, options = {}) {
 				ok: checks.every((check) => check.ok),
 				checks
 			};
+		},
+		preflight: async (input) => {
+			assertLedgerInitialized(paths);
+			return preflightCycle(root, await resolveCycle(input?.cycle), {
+				homeDir: options.homeDir,
+				drivingHost: options.drivingHost,
+				preflightHost: options.preflightHost
+			});
 		}
 	};
 	/**
@@ -11240,7 +11390,9 @@ function open(root, options = {}) {
 		conductor: createConductorNamespace(root, options.executor, {
 			homeDir: options.homeDir,
 			pluginsDir: options.pluginsDir,
-			disabledPlugins: options.disabledPlugins
+			disabledPlugins: options.disabledPlugins,
+			preflightHost: options.preflightHost,
+			drivingHost: options.drivingHost
 		}),
 		config: createConfigNamespace(root, {
 			homeDir: options.homeDir,
@@ -11526,7 +11678,9 @@ function handleOf(root, io) {
 		executor: io.executor,
 		...io.homeDir === void 0 ? {} : { homeDir: io.homeDir },
 		...io.pluginsDir === void 0 ? {} : { pluginsDir: io.pluginsDir },
-		...io.disabledPlugins === void 0 ? {} : { disabledPlugins: io.disabledPlugins }
+		...io.disabledPlugins === void 0 ? {} : { disabledPlugins: io.disabledPlugins },
+		...io.preflightHost === void 0 ? {} : { preflightHost: io.preflightHost },
+		...io.drivingHost === void 0 ? {} : { drivingHost: io.drivingHost }
 	});
 }
 /**
@@ -12639,6 +12793,29 @@ const cycleRetryVerb = run("cycle retry", async (call) => {
 	const ticket = superworker.locations.signal(String(id), String(node));
 	return { stdout: values.drop === true ? `Signal dropped (no ticket left): ${ticket}` : `Signal cleared and rewritten as pending: ${ticket}` };
 });
+/** `cycle preflight [id] [--json]`: read-only check of unfinished nodes by effective host. */
+const cyclePreflightVerb = run("cycle preflight", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	const report = await superworker.conductor.preflight({ ...id === void 0 || id === "" ? {} : { cycle: id } });
+	if (values.json === true) return {
+		...report.ok ? {} : { code: EXIT.refused },
+		stdout: pyIndented(report)
+	};
+	const lines = [`PREFLIGHT: ${report.cycle} [${report.status}]`];
+	if (report.hosts.length === 0) lines.push("  (no unfinished nodes in this cycle)");
+	for (const host of report.hosts) {
+		lines.push(`  host ${host.host} (${host.nodes.length} unfinished node(s)):`);
+		for (const check of host.checks) {
+			lines.push(`    [${check.severity}] ${check.check}: ${check.summary}`);
+			if (check.remediation !== void 0 && check.remediation !== "") lines.push(`      -> ${check.remediation}`);
+		}
+	}
+	return {
+		...report.ok ? {} : { code: EXIT.refused },
+		stdout: lines.join("\n")
+	};
+});
 /**
 * The one reading of a row file: the file resolved by the caller (against the project root), its bytes
 * parsed as the JSON array of rows a batch takes. The two batch words (`dag add --from-file` and
@@ -13198,6 +13375,141 @@ const mergeLedgerVerb = run("merge-ledger", async (call) => {
 		stderr: err.join("")
 	};
 });
+// src/words/hosts.ts
+const PROBE_TIMEOUT_MS = 2e3;
+function pidIsAlive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error?.code === "EPERM";
+	}
+}
+function loopbackGet(port, path, token) {
+	return new Promise((resolvePromise, rejectPromise) => {
+		const req = http.request({
+			host: "127.0.0.1",
+			port,
+			path,
+			method: "GET",
+			agent: false,
+			headers: { authorization: `Bearer ${token}` },
+			timeout: PROBE_TIMEOUT_MS
+		}, (res) => {
+			const chunks = [];
+			res.setEncoding("utf8");
+			res.on("data", (chunk) => chunks.push(chunk));
+			res.on("end", () => resolvePromise({
+				status: res.statusCode ?? 0,
+				text: chunks.join("")
+			}));
+		});
+		req.on("timeout", () => {
+			req.destroy(/* @__PURE__ */ new Error("timeout"));
+		});
+		req.on("error", rejectPromise);
+		req.end();
+	});
+}
+function nonEmptyString(value) {
+	return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+async function readJsonSafe(filePath) {
+	try {
+		const parsed = JSON.parse(await readFile(filePath, "utf8"));
+		return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+async function probeDoorRecord(record, expectedKind, fallbackHost) {
+	if (record === null || record["kind"] !== expectedKind) return null;
+	const pid = record["pid"];
+	const port = record["port"];
+	const token = record["token"];
+	if (typeof pid !== "number" || !Number.isInteger(pid) || pid < 1 || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== "string" || token.length === 0) return null;
+	if (!pidIsAlive(pid)) return null;
+	let health;
+	try {
+		health = await loopbackGet(port, "/health", token);
+	} catch {
+		return null;
+	}
+	if (health.status !== 200) return null;
+	let body;
+	try {
+		const parsed = JSON.parse(health.text);
+		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		body = parsed;
+	} catch {
+		return null;
+	}
+	if (body["ok"] !== true || body["pid"] !== pid) return null;
+	return {
+		host: nonEmptyString(body["host"]) ?? fallbackHost,
+		pid,
+		port,
+		modelFormat: nonEmptyString(body["modelFormat"]),
+		modelExample: nonEmptyString(body["modelExample"]),
+		defaultModel: nonEmptyString(body["defaultModel"])
+	};
+}
+async function probeAntigravityHost(home, env) {
+	const explicit = nonEmptyString(env.SW_SIDECAR_DISCOVERY_FILE);
+	const candidates = explicit !== null ? [explicit] : [join(home, ".gemini", "antigravity", "plugin_data", "antigravity-superworker", "sidecar-discovery.json"), join(home, ".gemini", "config", "plugins", "antigravity-superworker", "data", "sidecar-discovery.json")];
+	for (const file of candidates) {
+		const cap = await probeDoorRecord(await readJsonSafe(file), "superworker-sidecar", "antigravity");
+		if (cap !== null) return cap;
+	}
+	return null;
+}
+async function probeDshHost(home, env) {
+	const explicitFile = nonEmptyString(env.SW_DSH_DOOR_FILE);
+	if (explicitFile !== null) return probeDoorRecord(await readJsonSafe(explicitFile), "superworker-dsh-door", "dsh");
+	const explicitDir = nonEmptyString(env.SW_DSH_DOORS_DIR);
+	const dshHome = nonEmptyString(env.DSH_HOME);
+	const doorsDir = explicitDir ?? (dshHome !== null ? join(dshHome, "superworker", "doors") : join(home, ".dsh", "superworker", "doors"));
+	let entries;
+	try {
+		entries = (await readdir(doorsDir)).filter((name) => name.endsWith(".json"));
+	} catch {
+		return null;
+	}
+	const records = [];
+	for (const name of entries) {
+		const record = await readJsonSafe(join(doorsDir, name));
+		if (record === null || record["kind"] !== "superworker-dsh-door") continue;
+		const startedAt = nonEmptyString(record["startedAt"]) ?? "";
+		records.push({
+			startedAt,
+			record
+		});
+	}
+	records.sort((a, b) => a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0);
+	for (const { record } of records) {
+		const cap = await probeDoorRecord(record, "superworker-dsh-door", "dsh");
+		if (cap !== null) return cap;
+	}
+	return null;
+}
+async function discoverOnlineHosts(homeDir, env = process.env) {
+	const home = homeDir ?? nonEmptyString(env.HOME) ?? nonEmptyString(env.USERPROFILE) ?? homedir();
+	return (await Promise.all([probeAntigravityHost(home, env), probeDshHost(home, env)])).filter((item) => item !== null);
+}
+const hostsVerb = run("hosts", async (call) => {
+	const { values, io } = call;
+	const hosts = await discoverOnlineHosts(io.homeDir);
+	if (values.json === true) return { stdout: pyIndented({ hosts }) };
+	if (hosts.length === 0) return { stdout: "no online superworker hosts discovered on this machine." };
+	const lines = ["Online hosts:"];
+	for (const h of hosts) {
+		lines.push(`  ${h.host}  (pid ${h.pid}, port ${h.port})`);
+		if (h.modelFormat !== null) lines.push(`    modelFormat:  ${h.modelFormat}`);
+		if (h.modelExample !== null) lines.push(`    modelExample: ${h.modelExample}`);
+		lines.push(`    defaultModel: ${h.defaultModel ?? "(host default)"}`);
+	}
+	return { stdout: lines.join("\n") };
+});
 // src/words/holder.ts
 /** The line a closing call started without `--cycle`, or the sentence that says why there is none. */
 async function lineHoldingOf(superworker, nodeId) {
@@ -13373,6 +13685,8 @@ function receiptText(receipt, spawnError) {
 	const { opened, skipped } = openedAndSkipped(receipt.dispatches);
 	lines.push(`spawned: ${opened.length === 0 ? "[]" : pyList(opened.map((cell) => String(cell.receipt.session?.sessionId ?? cell.node_id)))}`);
 	if (skipped.length > 0) lines.push(`spawn_skipped: ${pyList(skipped.map((cell) => String(cell.node_id)))}`);
+	const failures = receipt.failures ?? [];
+	for (const failure of failures) lines.push(`FAILED: ${short(failure.node_id)} ${failure.error}`);
 	if (spawnError !== void 0) lines.push(`spawn_error: ${spawnError}`);
 	if (receipt.plan !== void 0) lines.push("", actionText(receipt.plan));
 	return lines.join("\n");
@@ -13403,18 +13717,26 @@ const advanceVerb = run("advance", async (call) => {
 		return { stdout: receiptText(receipt, sentence) };
 	}
 	const receipt = await superworker.conductor.advance(named);
+	const allFailed = (receipt.failures?.length ?? 0) > 0 && receipt.dispatches.length === 0;
 	if (asJson) {
 		const { opened, skipped } = openedAndSkipped(receipt.dispatches);
-		return { stdout: pyIndented({
-			action: "advance",
-			cycle: receipt.cycle,
-			pinned: receipt.pinned,
-			spawned: opened.map((cell) => cell.receipt.session?.sessionId ?? cell.node_id),
-			spawn_skipped: skipped.map((cell) => cell.node_id),
-			plan: receipt.plan
-		}) };
+		return {
+			...allFailed ? { code: EXIT.noSession } : {},
+			stdout: pyIndented({
+				action: "advance",
+				cycle: receipt.cycle,
+				pinned: receipt.pinned,
+				spawned: opened.map((cell) => cell.receipt.session?.sessionId ?? cell.node_id),
+				spawn_skipped: skipped.map((cell) => cell.node_id),
+				...receipt.failures !== void 0 ? { failures: receipt.failures } : {},
+				plan: receipt.plan
+			})
+		};
 	}
-	return { stdout: receiptText(receipt) };
+	return {
+		...allFailed ? { code: EXIT.noSession } : {},
+		stdout: receiptText(receipt)
+	};
 });
 /** The sentence a process without an opener answers: no session opens here, and where the material goes. */
 function noOpenerSentence(superworker, cycleId, nodeIds) {
@@ -13550,6 +13872,7 @@ const HANDLERS = {
 	dispatch: dispatchVerb,
 	"clean-temp": cleanTempVerb,
 	handoff: handoffVerb,
+	hosts: hostsVerb,
 	doctor: doctorVerb,
 	version: versionVerb,
 	"merge-ledger": mergeLedgerVerb,
@@ -13565,6 +13888,7 @@ const HANDLERS = {
 	"cycle close": cycleCloseVerb,
 	"cycle retry": cycleRetryVerb,
 	"cycle rm": cycleRmVerb,
+	"cycle preflight": cyclePreflightVerb,
 	"dag add": dagAddVerb,
 	"dag split": dagSplitVerb,
 	"dag rm": dagRmVerb,

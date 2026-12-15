@@ -153,15 +153,23 @@ function firstWords(result) {
   return result.error ? `: ${result.error.message}` : ''
 }
 
+function nonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
 export function createAgentApiExecutor(options = {}) {
   const bin = resolveAgentApiBin(options.agentApiPath)
   const timeoutMs = options.timeoutMs ?? SPAWN_TIMEOUT_MS
   const promptOf = (value) => (typeof value === 'string' && value.length > 0 ? value : ' ')
+  const resolveDefaultModel = () =>
+    (typeof options.defaultModelOf === 'function' ? nonEmptyString(options.defaultModelOf()) : null)
+    ?? nonEmptyString(options.defaultModel)
   return {
     name: 'agentapi',
     async create({ project, prompt, model }) {
       const args = ['new-conversation']
-      if (typeof model === 'string' && model.length > 0) args.push(`--model=${model}`)
+      const effectiveModel = nonEmptyString(model) ?? resolveDefaultModel()
+      if (effectiveModel !== null) args.push(`--model=${effectiveModel}`)
       const promptText = promptOf(prompt)
       args.push(promptText)
       const cwd = typeof project === 'string' && project.length > 0 ? project : undefined
@@ -188,5 +196,8 @@ export function createAgentApiExecutor(options = {}) {
 }
 
 export function createExecutor(env = process.env) {
-  return createAgentApiExecutor({ agentApiPath: env.SW_AGENTAPI_BIN })
+  return createAgentApiExecutor({
+    agentApiPath: env.SW_AGENTAPI_BIN,
+    defaultModel: env.SW_AG_DEFAULT_MODEL,
+  })
 }

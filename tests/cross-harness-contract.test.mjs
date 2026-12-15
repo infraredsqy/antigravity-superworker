@@ -4,7 +4,6 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { readDiscovery } from '../hooks/stop-bridge.mjs'
 
 const DEFAULT_FIXTURES_DIR = resolve('c:/Users/inf_NAS/dsh-superworker/packages/superworker-core/fixtures/cross-harness')
 const fixturesDir = process.env.SW_FIXTURES_DIR ? resolve(process.env.SW_FIXTURES_DIR) : DEFAULT_FIXTURES_DIR
@@ -40,11 +39,8 @@ test('cross-harness fixture records and vocabulary satisfy their schemas', async
     }
   }
 
-  /* Verify words.json contains the canonical status & termination words used by the bridge. */
+  /* Verify words.json contains the canonical status & termination words. */
   const words = JSON.parse(await readFile(join(fixturesDir, 'words.json'), 'utf8'))
   assert.equal(typeof words, 'object')
   assert.ok(words !== null)
-
-  /* Verify stop-bridge discovery helper is callable and keeps its strict schema contract. */
-  assert.equal(typeof readDiscovery, 'function')
 })

@@ -289,6 +289,7 @@ export async function createConductor(options = {}) {
    * hard boundary — so it answers `null` and the caller opens a fresh session instead.
    */
   async function reuseSession(root, cell, request, host) {
+    if (host === 'dsh') return null
     const known = cellSessions.get(cell)
     if (known === undefined) return null
     if (known.host !== host) return null
@@ -316,19 +317,23 @@ export async function createConductor(options = {}) {
       : { ok: false, error: answer.error ?? 'executor_failed' }
   }
 
-  /** Hand one already-running session its next instruction (the rework verb on both hosts). */
+  /** Hand one already-running AG session its next instruction (local rework only). */
   async function wakeSession(sessionId, prompt, host) {
-    if (host === 'dsh') {
-      const answer = await dsh.wake({ sessionId, message: prompt })
-      return answer.ok ? { ok: true } : { ok: false, error: answer.code, detail: answer.detail }
-    }
+    if (host === 'dsh') return { ok: false, error: 'dsh_wake_removed' }
     if (executor === undefined) return { ok: false, error: 'executor_unavailable' }
     const answer = await executor.wake({ sessionId, prompt })
     return answer.ok ? { ok: true } : { ok: false, error: answer.error ?? 'wake_failed' }
   }
 
-  /** Register one session: this process's table, the sidecar registry, and the machine-local record. */
+  /** Register one session: AG sessions join ownership/conduct-stop.json; DSH sessions are fire-and-forget. */
   async function adopt(sessionId, { root, cycle, node, host, prompt, model, reused }) {
+    if (host === 'dsh') {
+      if (!reused && registry !== undefined) {
+        registry.registerProject(root)
+        await registry.saveProjects()
+      }
+      return
+    }
     ownership.set(sessionId, {
       root,
       ...(typeof cycle === 'string' && cycle.length > 0 ? { cycle } : {}),

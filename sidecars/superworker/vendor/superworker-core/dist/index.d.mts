@@ -76,6 +76,202 @@ export declare class SimulatedExecutor implements Executor {
   dispatch(request: DispatchRequest): Promise<OpenedSession>;
 }
 /**
+ * The frozen record types: node, line, issue, handoff ticket, session file.
+ *
+ * Key names and value vocabularies are written as `.superworker` records are on disk (snake_case key names
+ * included): whatever a record on disk looks like, the interface here looks the same. Optional keys land
+ * only when their condition holds, and by default no key is written — whatever shape the record has on
+ * disk is the shape it has here.
+ *
+ * There are two timestamp shapes, both UTC with a literal `Z`:
+ * - the microsecond shape (`2026-01-01T00:00:00.000000Z`): used by the graph (node records) and by the
+ *   records a plugin keeps of its own;
+ * - the seconds shape (`2026-01-01T00:00:00Z`): used by lines (state.json), handoff tickets and
+ *   session files.
+ */
+/** A seconds-shape timestamp (`2026-01-01T00:00:00Z`). */
+type SecondsTimestamp = string;
+/** A microsecond-shape timestamp (`2026-01-01T00:00:00.000000Z`). */
+type MicroTimestamp = string;
+/** Node status: `todo` is on the books and not delivered, `shelved` is off the books waiting for someone, `completed` is delivered. */
+type NodeStatus = 'todo' | 'shelved' | 'completed';
+/** Node mode: `manual` is the discussion slot; `checkpoint` stops at the end of the line and waits for someone to continue; `auto` opens the next node by itself. */
+type NodeMode = 'manual' | 'checkpoint' | 'auto';
+/** Node weight: `light` is implemented by the conductor alone; `standard` takes the standard path. A missing key means standard. */
+type NodeWeight = 'light' | 'standard';
+/** A node record (a value of the `nodes` table in ideas.json). */
+interface NodeRecord {
+  title: string;
+  status: NodeStatus;
+  mode: NodeMode;
+  /** The ids of the nodes it depends on (the edges on the graph). */
+  dependencies: string[];
+  created_at: MicroTimestamp;
+  updated_at: MicroTimestamp;
+  /**
+   * The plugin that put this node on the graph (its folder name, or the dedupe identity the
+   * plugin handed in with its offer). Lands only for nodes a close-time or drain-time plugin
+   * inserted; a node a person added carries no such key.
+   */
+  inserted_by?: string;
+  /** Lands only for light; standard does not write this key. */
+  weight?: NodeWeight;
+  /** Present only while status is completed; leaving completed takes it off. */
+  completed_at?: MicroTimestamp;
+  /** When a person approved this delivery; present only once approved. An approval only counts for a delivery after the completion timestamp. */
+  approved_at?: MicroTimestamp;
+}
+/** The verdict word of one step of work: completed / failed / stopped. */
+type NodeResult = 'completed' | 'failed' | 'stopped';
+/** One current claim of a line: one node appears on only one line's roster at a time. */
+interface CycleHolding {
+  id: string;
+  since: SecondsTimestamp | null;
+}
+/** One step a line walked; one settle lands one entry. */
+interface CyclePathStep {
+  node: string;
+  started_at: SecondsTimestamp | null;
+  ended_at: SecondsTimestamp | null;
+  result: NodeResult;
+}
+/** The policy layer a line declares itself; besides the core keys these are knobs a plugin declares, which land on this layer under the same name. */
+interface CyclePolicies {
+  /** When a node is put down without being delivered: stop the line and wait for someone, or record it as shelved and keep picking. Defaults to stop. */
+  when_shelved?: 'stop' | 'continue';
+  /** How many nodes this line claims at once and how many sessions it opens. It is a ceiling: whether they can run in parallel is up to the graph. A line that states none inherits the chain (project layer, machine layer, factory 1). */
+  parallel?: number;
+  /** The model route the sessions this line opens use, as `provider/model`. A line that states none inherits the project layer, then the call's own `--model`, the machine's `DSH_CONDUCT_MODEL` and the host's default. */
+  model?: string;
+  /** The harness that opens sessions for this line (e.g. `dsh`, `antigravity`). A line that states none inherits the project layer, and unset everywhere leaves the driving host in charge. */
+  host?: string;
+  /** Knobs a plugin declares and that are allowed to be declared on the line layer. */
+  [key: string]: unknown;
+}
+/**
+ * A line (an entry of the `cycles` table in state.json): one work line. Its subgraph is colored in
+ * explicitly (the `nodes` set) — nothing is picked by a filter at runtime; running, waiting, paused,
+ * finished and archived are all derived readings (of the graph, the claims, the walked path and the
+ * explicit pause bit), never stored.
+ */
+interface CycleRecord {
+  id: string;
+  title: string;
+  /** The nodes it holds right now (its claims). */
+  holding: CycleHolding[];
+  /** Every step walked. */
+  path: CyclePathStep[];
+  created_at: SecondsTimestamp;
+  updated_at: SecondsTimestamp;
+  /**
+   * The subgraph this line colors in: the ids of the nodes it may schedule. Explicit ownership is
+   * the one path to execution — a node no line colors in is `unassigned` and never auto-runs.
+   * Present only when non-empty; exclusive: an unfinished node belongs to at most one line.
+   */
+  nodes?: string[];
+  /** The explicit pause bit; lands only when paused. A paused line claims and opens nothing new. */
+  paused?: true;
+  /** The policy layer the line declares itself. */
+  policies?: CyclePolicies;
+}
+/** Issue severity: P0 is the heaviest (one P0 outweighs eight P3s). */
+type IssueSeverity = 'P0' | 'P1' | 'P2' | 'P3';
+/** The disposal decision: fix it here / handle it outside / not decided yet. */
+type IssueDecision = 'autofix' | 'external' | 'unknown';
+/** Where it came from: found by a scan / registered by hand / debt a working session reported along the way. */
+type IssueSource = 'scan' | 'manual' | 'conduct';
+/** Issue status: open → acknowledged → resolving → resolved; or rejected, not to be fixed. */
+type IssueStatus = 'open' | 'acknowledged' | 'resolving' | 'resolved' | 'rejected';
+/** An issue record (a value of the `issues` table in issues.json). */
+interface IssueRecord {
+  id: string;
+  severity: IssueSeverity;
+  module: string;
+  title: string;
+  decision: IssueDecision;
+  source: IssueSource;
+  status: IssueStatus;
+  discovered: MicroTimestamp;
+  updated_at: MicroTimestamp;
+  /** How many times it has been hit by a scan; 1 the first time. */
+  check_count: number;
+  files: string[];
+  functions: string[];
+  description: string;
+  suggestion: string;
+  /** A one-line reason the registrar gave; may be null. */
+  reason: string | null;
+  /** Where the fix plan lives; may be null. */
+  plan_path: string | null;
+}
+/** The whole issues.json document. */
+interface IssueLedger {
+  version: 1;
+  issues: Record<string, IssueRecord>;
+}
+/** A handoff ticket (signals/<cycle>/<node>.json): the verdict sheet one step of work hands back, these six keys only. */
+interface HandoffRecord {
+  cycle: string;
+  node: string;
+  status: NodeResult;
+  summary: string;
+  outputs: Record<string, unknown>;
+  timestamp: SecondsTimestamp;
+}
+/** The host that opens sessions: this engine opens DSH sessions and nothing else, so the vocabulary is this one word. */
+type SessionHost = 'dsh';
+/** One entry of a session file: which session, which host opened it, when (null when unknown, no timestamp is made up). */
+interface SessionNoteEntry {
+  session: string;
+  /**
+   * The host this engine opens sessions with. A note may still carry an older word (another
+   * implementation writes those records too): it stays on disk as written, and reading it is never
+   * an error — every entry reads and shows as the DSH host (see `src/sessions.ts`).
+   */
+  host: SessionHost;
+  at: SecondsTimestamp | null;
+  /** Marks where the value came from when it was taken over from an older field. */
+  source?: string;
+}
+/** A session file (meta/sessions/<node id>.json): which session gave birth to this node, which sessions ran it. */
+interface SessionNoteRecord {
+  v: 1;
+  discussion: SessionNoteEntry[];
+  run: SessionNoteEntry[];
+}
+type PreflightSeverity = 'ok' | 'warn' | 'block';
+interface HostPreflightCheck {
+  readonly check: string;
+  readonly severity: PreflightSeverity;
+  readonly summary: string;
+  readonly remediation?: string;
+}
+interface HostPreflightInput {
+  readonly host: string;
+  readonly workspaceRoot: string;
+  readonly models: readonly string[];
+  readonly nodeIds: readonly string[];
+}
+type HostPreflightProbe = (input: HostPreflightInput) => Promise<readonly HostPreflightCheck[]>;
+interface CyclePreflightHostReport {
+  readonly host: string;
+  readonly nodes: readonly string[];
+  readonly models: readonly string[];
+  readonly checks: readonly HostPreflightCheck[];
+}
+interface CyclePreflightReport {
+  readonly cycle: string;
+  readonly ok: boolean;
+  readonly status: PreflightSeverity;
+  readonly workspaceRoot: string;
+  readonly hosts: readonly CyclePreflightHostReport[];
+}
+interface CyclePreflightOptions {
+  readonly homeDir?: string;
+  readonly drivingHost?: string;
+  readonly preflightHost?: HostPreflightProbe;
+}
+/**
  * Settings: reading and writing along one resolution chain — the same set of knobs is written on the
  * narrower layer and resolved by the chain into the value in use. The layers, narrowest first;
  * narrow overrides wide, whoever states it first wins:
@@ -683,170 +879,6 @@ interface CleanTempReport {
   readonly running: readonly CleanTempEntry[];
   /** The directories really deleted (only filled under `remove`). */
   readonly removed: readonly CleanTempEntry[];
-}
-/**
- * The frozen record types: node, line, issue, handoff ticket, session file.
- *
- * Key names and value vocabularies are written as `.superworker` records are on disk (snake_case key names
- * included): whatever a record on disk looks like, the interface here looks the same. Optional keys land
- * only when their condition holds, and by default no key is written — whatever shape the record has on
- * disk is the shape it has here.
- *
- * There are two timestamp shapes, both UTC with a literal `Z`:
- * - the microsecond shape (`2026-01-01T00:00:00.000000Z`): used by the graph (node records) and by the
- *   records a plugin keeps of its own;
- * - the seconds shape (`2026-01-01T00:00:00Z`): used by lines (state.json), handoff tickets and
- *   session files.
- */
-/** A seconds-shape timestamp (`2026-01-01T00:00:00Z`). */
-type SecondsTimestamp = string;
-/** A microsecond-shape timestamp (`2026-01-01T00:00:00.000000Z`). */
-type MicroTimestamp = string;
-/** Node status: `todo` is on the books and not delivered, `shelved` is off the books waiting for someone, `completed` is delivered. */
-type NodeStatus = 'todo' | 'shelved' | 'completed';
-/** Node mode: `manual` is the discussion slot; `checkpoint` stops at the end of the line and waits for someone to continue; `auto` opens the next node by itself. */
-type NodeMode = 'manual' | 'checkpoint' | 'auto';
-/** Node weight: `light` is implemented by the conductor alone; `standard` takes the standard path. A missing key means standard. */
-type NodeWeight = 'light' | 'standard';
-/** A node record (a value of the `nodes` table in ideas.json). */
-interface NodeRecord {
-  title: string;
-  status: NodeStatus;
-  mode: NodeMode;
-  /** The ids of the nodes it depends on (the edges on the graph). */
-  dependencies: string[];
-  created_at: MicroTimestamp;
-  updated_at: MicroTimestamp;
-  /**
-   * The plugin that put this node on the graph (its folder name, or the dedupe identity the
-   * plugin handed in with its offer). Lands only for nodes a close-time or drain-time plugin
-   * inserted; a node a person added carries no such key.
-   */
-  inserted_by?: string;
-  /** Lands only for light; standard does not write this key. */
-  weight?: NodeWeight;
-  /** Present only while status is completed; leaving completed takes it off. */
-  completed_at?: MicroTimestamp;
-  /** When a person approved this delivery; present only once approved. An approval only counts for a delivery after the completion timestamp. */
-  approved_at?: MicroTimestamp;
-}
-/** The verdict word of one step of work: completed / failed / stopped. */
-type NodeResult = 'completed' | 'failed' | 'stopped';
-/** One current claim of a line: one node appears on only one line's roster at a time. */
-interface CycleHolding {
-  id: string;
-  since: SecondsTimestamp | null;
-}
-/** One step a line walked; one settle lands one entry. */
-interface CyclePathStep {
-  node: string;
-  started_at: SecondsTimestamp | null;
-  ended_at: SecondsTimestamp | null;
-  result: NodeResult;
-}
-/** The policy layer a line declares itself; besides the core keys these are knobs a plugin declares, which land on this layer under the same name. */
-interface CyclePolicies {
-  /** When a node is put down without being delivered: stop the line and wait for someone, or record it as shelved and keep picking. Defaults to stop. */
-  when_shelved?: 'stop' | 'continue';
-  /** How many nodes this line claims at once and how many sessions it opens. It is a ceiling: whether they can run in parallel is up to the graph. A line that states none inherits the chain (project layer, machine layer, factory 1). */
-  parallel?: number;
-  /** The model route the sessions this line opens use, as `provider/model`. A line that states none inherits the project layer, then the call's own `--model`, the machine's `DSH_CONDUCT_MODEL` and the host's default. */
-  model?: string;
-  /** The harness that opens sessions for this line (e.g. `dsh`, `antigravity`). A line that states none inherits the project layer, and unset everywhere leaves the driving host in charge. */
-  host?: string;
-  /** Knobs a plugin declares and that are allowed to be declared on the line layer. */
-  [key: string]: unknown;
-}
-/**
- * A line (an entry of the `cycles` table in state.json): one work line. Its subgraph is colored in
- * explicitly (the `nodes` set) — nothing is picked by a filter at runtime; running, waiting, paused,
- * finished and archived are all derived readings (of the graph, the claims, the walked path and the
- * explicit pause bit), never stored.
- */
-interface CycleRecord {
-  id: string;
-  title: string;
-  /** The nodes it holds right now (its claims). */
-  holding: CycleHolding[];
-  /** Every step walked. */
-  path: CyclePathStep[];
-  created_at: SecondsTimestamp;
-  updated_at: SecondsTimestamp;
-  /**
-   * The subgraph this line colors in: the ids of the nodes it may schedule. Explicit ownership is
-   * the one path to execution — a node no line colors in is `unassigned` and never auto-runs.
-   * Present only when non-empty; exclusive: an unfinished node belongs to at most one line.
-   */
-  nodes?: string[];
-  /** The explicit pause bit; lands only when paused. A paused line claims and opens nothing new. */
-  paused?: true;
-  /** The policy layer the line declares itself. */
-  policies?: CyclePolicies;
-}
-/** Issue severity: P0 is the heaviest (one P0 outweighs eight P3s). */
-type IssueSeverity = 'P0' | 'P1' | 'P2' | 'P3';
-/** The disposal decision: fix it here / handle it outside / not decided yet. */
-type IssueDecision = 'autofix' | 'external' | 'unknown';
-/** Where it came from: found by a scan / registered by hand / debt a working session reported along the way. */
-type IssueSource = 'scan' | 'manual' | 'conduct';
-/** Issue status: open → acknowledged → resolving → resolved; or rejected, not to be fixed. */
-type IssueStatus = 'open' | 'acknowledged' | 'resolving' | 'resolved' | 'rejected';
-/** An issue record (a value of the `issues` table in issues.json). */
-interface IssueRecord {
-  id: string;
-  severity: IssueSeverity;
-  module: string;
-  title: string;
-  decision: IssueDecision;
-  source: IssueSource;
-  status: IssueStatus;
-  discovered: MicroTimestamp;
-  updated_at: MicroTimestamp;
-  /** How many times it has been hit by a scan; 1 the first time. */
-  check_count: number;
-  files: string[];
-  functions: string[];
-  description: string;
-  suggestion: string;
-  /** A one-line reason the registrar gave; may be null. */
-  reason: string | null;
-  /** Where the fix plan lives; may be null. */
-  plan_path: string | null;
-}
-/** The whole issues.json document. */
-interface IssueLedger {
-  version: 1;
-  issues: Record<string, IssueRecord>;
-}
-/** A handoff ticket (signals/<cycle>/<node>.json): the verdict sheet one step of work hands back, these six keys only. */
-interface HandoffRecord {
-  cycle: string;
-  node: string;
-  status: NodeResult;
-  summary: string;
-  outputs: Record<string, unknown>;
-  timestamp: SecondsTimestamp;
-}
-/** The host that opens sessions: this engine opens DSH sessions and nothing else, so the vocabulary is this one word. */
-type SessionHost = 'dsh';
-/** One entry of a session file: which session, which host opened it, when (null when unknown, no timestamp is made up). */
-interface SessionNoteEntry {
-  session: string;
-  /**
-   * The host this engine opens sessions with. A note may still carry an older word (another
-   * implementation writes those records too): it stays on disk as written, and reading it is never
-   * an error — every entry reads and shows as the DSH host (see `src/sessions.ts`).
-   */
-  host: SessionHost;
-  at: SecondsTimestamp | null;
-  /** Marks where the value came from when it was taken over from an older field. */
-  source?: string;
-}
-/** A session file (meta/sessions/<node id>.json): which session gave birth to this node, which sessions ran it. */
-interface SessionNoteRecord {
-  v: 1;
-  discussion: SessionNoteEntry[];
-  run: SessionNoteEntry[];
 }
 /** What registering a node takes: the title is required, the rest has defaults. */
 interface DagAddInput {
@@ -2011,6 +2043,10 @@ interface ConductorAdvanceInput extends ConductorTarget {
  * executor (with their receipts), whether it turned the line out of service, and the plan read after the
  * steps — the line's state as the next caller will read it.
  */
+interface AdvanceFailure {
+  readonly node_id: string;
+  readonly error: string;
+}
 interface AdvanceReceipt {
   readonly cycle: string;
   /** The nodes this call pinned (empty when there was no free slot, a stop gate applies, or nothing in the picking range). */
@@ -2020,6 +2056,8 @@ interface AdvanceReceipt {
     node_id: string;
     receipt: DispatchReceipt;
   }>;
+  /** Cells whose dispatch failed in this wave; absent when every cell opened or was already open. */
+  readonly failures?: readonly AdvanceFailure[];
   /** The plan read after these steps. */
   readonly plan: NextPlan;
 }
@@ -2161,6 +2199,10 @@ interface ConductorNamespaceOptions {
   readonly disabledPlugins?: readonly string[];
   /** The bound on one git question the check-up asks (milliseconds); `DOCTOR_GIT_TIMEOUT_MS` by default — a caller that cannot wait it out (a test standing in a git that never answers) hands in a much smaller one. */
   readonly gitTimeoutMs?: number;
+  /** Optional read-only host preflight probe invoked by `preflight()`. */
+  readonly preflightHost?: HostPreflightProbe;
+  /** Host name of the driving process when node/cycle/project layers leave `host` unset. */
+  readonly drivingHost?: string;
 }
 interface ConductorNamespace {
   /** Read what the next step is: a plan (dispatch / pin / stop / wait / ask a person / no line yet). */
@@ -2225,6 +2267,10 @@ interface ConductorNamespace {
   handoffForm(input?: ConductorTarget): Promise<HandoffForm>;
   /** Check-up: the installed plugins are listed one by one, the records are complete, no reference dangles, nothing cycles; the merge-driver cell is asked with the git handed in on this call (without one it is not asked). */
   doctor(options?: ConductorDoctorOptions): Promise<DoctorReport>;
+  /** Read-only preflight over a cycle's unfinished nodes, grouped by resolved host. */
+  preflight(input?: {
+    readonly cycle?: string;
+  }): Promise<CyclePreflightReport>;
 }
 /** One row of the session file listing: the node, its title on the graph, and the note this machine holds. */
 interface SessionNoteSummary {
@@ -2278,6 +2324,10 @@ interface RecordOpenOptions {
   readonly pluginsDir?: string;
   /** Plugin folder names disabled by the caller; omitted from scanning, hooks, commands, and knobs. */
   readonly disabledPlugins?: readonly string[];
+  /** Optional read-only host preflight probe for `conductor.preflight` / `cycle preflight`. */
+  readonly preflightHost?: HostPreflightProbe;
+  /** Host name of the process opening this handle, used when node/cycle/project do not pin one. */
+  readonly drivingHost?: string;
 }
 /** The superworker handle: the project root plus four namespaces and where the record tree lives. */
 interface Superworker {
@@ -2442,6 +2492,10 @@ interface WordsIO {
    * fallbacks answer alone.
    */
   readonly language?: string;
+  /** Optional read-only host preflight probe for `cycle preflight`. */
+  readonly preflightHost?: HostPreflightProbe;
+  /** Host name of the driving process when node/cycle/project layers leave `host` unset. */
+  readonly drivingHost?: string;
 }
 /** The listing rows of the words this layer carries, static part. */
 interface WordsIndex {
@@ -2608,4 +2662,4 @@ export declare const CONSULT_PROMPT = "/sw-route 本工作区的记录目录已�
  * session's own conversation with its reader.
  */
 export declare const UNASSIGNED_PROMPT: string;
-export { type AddedNode, type AdvanceReceipt, everyRow as COMMANDS, type CleanTempEntry, type CleanTempOptions, type CleanTempReport, type ConductorAdvanceInput, type ConductorDispatchInput, type ConductorDoctorOptions, type ConductorHandoffInput, type ConductorNamespace, type ConductorNamespaceOptions, type ConductorPluginCommandInput, type ConductorTarget, type ConfigDefault, type ConfigLayer, type ConfigLayerName, type ConfigNamespace, type ConfigReading, type ConfigSource, type ConfigValue, type CycleCloseInput, type CycleCreateInput, type CycleHolder, type CycleHolding, type CyclePathStep, type CyclePolicies, type CyclePolicySet, type CyclePolicyValue, type CycleRecord, type CycleStanding, type CycleStandingSignal, type CycleStandingStep, type CycleStartInput, type CyclesNamespace, type DagAddInput, type DagAddManyOptions, type DagAddManyRow, type DagInfo, type DagInfoEdge, type DagInfoOptions, type DagListFilter, type DagNamespace, type DagRemoveOptions, type DagSearchHit, type DagSearchOptions, type DagSplitReading, type DagUpdateInput, type DagValidationReport, type DispatchPreview, type DispatchReceipt, type DispatchRequest, type DoctorCheck, type DoctorReport, type ExcludeReading, type Executor, groupRows as GROUPS, type HandoffForm, type HandoffFormReading, type HandoffRecord, type HostCapability, type InitPresetReading, type InitReport, type IssueDecision, type IssueLedger, type IssueRecord, type IssueSeverity, type IssueSource, type IssueStatus, type KnobSpec, type KnownGeneration, type LedgerInitOptions, type LedgerMigrateOptions, type LedgerNamespace, type LedgerRegisterOptions, type MergeDriverReading, type MicroTimestamp, type MigrationReading, type MigrationRefusal, type MigrationReport, type NextPlan, type NodeContext, type NodeContextEntry, type NodeMode, type NodeRecord, type NodeResult, type NodeStatus, type NodeSummary, type NodeWeight, type NormalizedOffer, type OpenedSession, type ParsedVerbArgs, type PluginAction, type PluginBase, type PluginCommandAnswer, type PluginCommandCell, type PluginCommandEntry, type PluginContext, type PluginDeclaration, type PluginFolder, type PluginGraphSnapshot, type PluginImplModule, type PluginInsertTarget, type PluginKnobCell, type PluginKnobKind, type PluginMetricCell, type PluginOffer, type PluginReadingCell, type PluginReadingEntry, type PluginScan, type PluginSkillFolder, type PluginSourceCell, type PluginTiming, type PreparedDispatch, type PreparedNode, type PresetValue, type RecordLocations, type RecordLockOptions, type RecordOpenOptions, type RecordPaths, type RouteSessionReading, type SecondsTimestamp, type SessionHost, type SessionNoteEntry, type SessionNoteRecord, type SessionNoteRole, type SessionNoteSummary, type SessionShow, type SessionsNamespace, type SettlePreview, type SettlePreviewSeam, type SimulationScript, type StarterPresetName, type StarterPresetStanding, type Superworker, type UsageError, type VerbFlagCell, type VerbFlagKind, type VerbRunner, type VerbSpec, type VerbSurface, type VerbSurfaceTables, type WordsIO, type WordsIndex };
+export { type AddedNode, type AdvanceFailure, type AdvanceReceipt, everyRow as COMMANDS, type CleanTempEntry, type CleanTempOptions, type CleanTempReport, type ConductorAdvanceInput, type ConductorDispatchInput, type ConductorDoctorOptions, type ConductorHandoffInput, type ConductorNamespace, type ConductorNamespaceOptions, type ConductorPluginCommandInput, type ConductorTarget, type ConfigDefault, type ConfigLayer, type ConfigLayerName, type ConfigNamespace, type ConfigReading, type ConfigSource, type ConfigValue, type CycleCloseInput, type CycleCreateInput, type CycleHolder, type CycleHolding, type CyclePathStep, type CyclePolicies, type CyclePolicySet, type CyclePolicyValue, type CyclePreflightHostReport, type CyclePreflightOptions, type CyclePreflightReport, type CycleRecord, type CycleStanding, type CycleStandingSignal, type CycleStandingStep, type CycleStartInput, type CyclesNamespace, type DagAddInput, type DagAddManyOptions, type DagAddManyRow, type DagInfo, type DagInfoEdge, type DagInfoOptions, type DagListFilter, type DagNamespace, type DagRemoveOptions, type DagSearchHit, type DagSearchOptions, type DagSplitReading, type DagUpdateInput, type DagValidationReport, type DispatchPreview, type DispatchReceipt, type DispatchRequest, type DoctorCheck, type DoctorReport, type ExcludeReading, type Executor, groupRows as GROUPS, type HandoffForm, type HandoffFormReading, type HandoffRecord, type HostCapability, type HostPreflightCheck, type HostPreflightInput, type HostPreflightProbe, type InitPresetReading, type InitReport, type IssueDecision, type IssueLedger, type IssueRecord, type IssueSeverity, type IssueSource, type IssueStatus, type KnobSpec, type KnownGeneration, type LedgerInitOptions, type LedgerMigrateOptions, type LedgerNamespace, type LedgerRegisterOptions, type MergeDriverReading, type MicroTimestamp, type MigrationReading, type MigrationRefusal, type MigrationReport, type NextPlan, type NodeContext, type NodeContextEntry, type NodeMode, type NodeRecord, type NodeResult, type NodeStatus, type NodeSummary, type NodeWeight, type NormalizedOffer, type OpenedSession, type ParsedVerbArgs, type PluginAction, type PluginBase, type PluginCommandAnswer, type PluginCommandCell, type PluginCommandEntry, type PluginContext, type PluginDeclaration, type PluginFolder, type PluginGraphSnapshot, type PluginImplModule, type PluginInsertTarget, type PluginKnobCell, type PluginKnobKind, type PluginMetricCell, type PluginOffer, type PluginReadingCell, type PluginReadingEntry, type PluginScan, type PluginSkillFolder, type PluginSourceCell, type PluginTiming, type PreflightSeverity, type PreparedDispatch, type PreparedNode, type PresetValue, type RecordLocations, type RecordLockOptions, type RecordOpenOptions, type RecordPaths, type RouteSessionReading, type SecondsTimestamp, type SessionHost, type SessionNoteEntry, type SessionNoteRecord, type SessionNoteRole, type SessionNoteSummary, type SessionShow, type SessionsNamespace, type SettlePreview, type SettlePreviewSeam, type SimulationScript, type StarterPresetName, type StarterPresetStanding, type Superworker, type UsageError, type VerbFlagCell, type VerbFlagKind, type VerbRunner, type VerbSpec, type VerbSurface, type VerbSurfaceTables, type WordsIO, type WordsIndex };

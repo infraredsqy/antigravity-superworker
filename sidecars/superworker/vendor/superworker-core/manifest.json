@@ -4,13 +4,13 @@
   "files": [
     {
       "path": "dist/index.d.mts",
-      "bytes": 147922,
-      "sha256": "fe5d713d0279b0421f127db12b4f0055858e6ad78fe7f6d64a03ef50e0611a00"
+      "bytes": 150329,
+      "sha256": "8b2f15e5ecc9786c620bd8ebd3e60f60c9c2e3912c8e6b22688d64c6d68b057b"
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 650547,
-      "sha256": "365a382b947647dae6d70ea4176c41ff4f2c70a54d2086249f8b4261b4092dca"
+      "bytes": 662048,
+      "sha256": "278dbd860f6fbebceacc5e0611c7e9a010f6e6b64dcd7413f7e1e2257d4a0feb"
     },
     {
       "path": "dist/merge-ledger.mjs",
@@ -339,8 +339,8 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/close-and-handoff.md",
-      "bytes": 4484,
-      "sha256": "8e5eee9ad70ab1e7760ae2c72f819bfa0868963b4070372737c39233df7d1abf"
+      "bytes": 4560,
+      "sha256": "d76b9736e1526858091cd3291cb956aaa21d041db53105ee2021a28ae888428a"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/conduct-dsh-dispatch.md",
@@ -409,8 +409,8 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/SKILL.md",
-      "bytes": 18372,
-      "sha256": "d35e80f3b0e4199c2cff3191bf7712030b3d1156c5ce8f40a1ceac8e5a0ca1ec"
+      "bytes": 18682,
+      "sha256": "3fa39a590f6c4b3ab70a46706fa755bb9acbeca1c85b1b13c1a67cecf0c51338"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/anti-patterns.md",
@@ -419,8 +419,8 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/docs/cycle-launch.md",
-      "bytes": 3944,
-      "sha256": "5568e75dfba3ef63f85eb7e61c3de3ad938856749ea269f97d517c0e23f6ca52"
+      "bytes": 4467,
+      "sha256": "0a53b845f784b933e54d7cf6786b367ecc6086cf21bd0d5bdd8fd90570fef71d"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/docs/node-spec.md",
@@ -454,8 +454,8 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/close-and-handoff.md",
-      "bytes": 4290,
-      "sha256": "2b0dd0acc62a113d9b3b23c46e8656ba5b3d519cffe71c741fc878598a0dae88"
+      "bytes": 4370,
+      "sha256": "dd4e306dfda51a1bcb6a783a91251c56226b01742cb9914a878770d2e8414590"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dsh-dispatch.md",
@@ -524,8 +524,8 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/SKILL.md",
-      "bytes": 17055,
-      "sha256": "cdccb6176394243ae5d402874a20fbf30ad4f03d3c118df96353825ade1be983"
+      "bytes": 17374,
+      "sha256": "31e4a5cdc720a8a26a124566479d48d4cf8d21a8c8664b5b85a1f7da7619781e"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/anti-patterns.md",
@@ -534,8 +534,8 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/docs/cycle-launch.md",
-      "bytes": 3724,
-      "sha256": "c5afba830993ab37205e5e244e9e052e754d68fa16aa095340309e1e4a9c3908"
+      "bytes": 4238,
+      "sha256": "84c1bf011c270940ad38085143b8244edc3540d962761e9d2dfa2df4d02504bf"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/docs/node-spec.md",

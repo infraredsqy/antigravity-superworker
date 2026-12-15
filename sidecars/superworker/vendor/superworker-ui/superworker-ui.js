@@ -13443,10 +13443,7 @@ var SuperworkerUI = (function(exports) {
 		dispatchHost: "dispatchHost",
 		inboundDoor: "inboundDoor",
 		antigravityLaunchCommand: "antigravityLaunchCommand",
-		antigravityApprovalHandling: "antigravityApprovalHandling",
-		antigravityErrorRetryLimit: "antigravityErrorRetryLimit",
-		antigravityErrorBackoffMs: "antigravityErrorBackoffMs",
-		antigravityFallbackModels: "antigravityFallbackModels"
+		antigravityApprovalHandling: "antigravityApprovalHandling"
 	};
 	const VIEW_IDS = [
 		"overview",
@@ -13485,10 +13482,7 @@ var SuperworkerUI = (function(exports) {
 		dispatchHost: "dsh",
 		inboundDoor: true,
 		antigravityLaunchCommand: "",
-		antigravityApprovalHandling: "warn",
-		antigravityErrorRetryLimit: 2,
-		antigravityErrorBackoffMs: 2e3,
-		antigravityFallbackModels: []
+		antigravityApprovalHandling: "warn"
 	};
 	//#endregion
 	//#region src/client/tabs.ts

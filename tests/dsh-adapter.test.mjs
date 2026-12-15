@@ -198,40 +198,6 @@ test('health and the five verbs ride the door with the bearer token and the pinn
     assert.deepEqual(calls, [], 'a bare model word never reaches the wire')
     assert.equal((await adapter.open({ prompt: 'go' })).code, 'verb-refused', 'open names no cwd')
     assert.equal((await adapter.open({ cwd: 'C:/demo/project', prompt: '   ' })).code, 'verb-refused', 'open carries no prompt')
-
-    fake.setRunning('door-1', true)
-    assert.deepEqual(await adapter.wake({ sessionId: 'door-1', message: 'rework the node' }), { ok: true })
-    assert.deepEqual(fake.state.wakes[0], { sessionId: 'door-1', message: 'rework the node' })
-    assert.deepEqual(
-      await adapter.status({ sessionId: 'door-1' }),
-      { ok: true, reading: { session: 'door-1', state: 'alive', running: true } },
-    )
-    fake.setRunning('door-1', false)
-    assert.deepEqual(
-      await adapter.status({ sessionId: 'door-1' }),
-      { ok: true, reading: { session: 'door-1', state: 'alive', running: false } },
-    )
-    assert.deepEqual(
-      await adapter.status({ sessionId: 'door-vanished' }),
-      { ok: true, reading: { session: 'door-vanished', state: 'gone' } },
-      'a session/not-found refusal is the one gone',
-    )
-    assert.deepEqual(
-      await adapter.status({ sessionId: 'door-gone' }),
-      { ok: true, reading: { session: 'door-gone', state: 'gone' } },
-      'a gone reading reads gone directly too',
-    )
-    assert.deepEqual(
-      await adapter.usage({ sessionId: 'door-1' }),
-      { ok: true, reading: { session: 'door-1', input: 15, cacheRead: 100, output: 6 } },
-    )
-    assert.deepEqual(await adapter.stop({ sessionId: 'door-1' }), { ok: true })
-    assert.deepEqual(fake.state.stops, [{ sessionId: 'door-1' }])
-
-    assert.equal((await adapter.wake({ sessionId: 'door-1' })).code, 'verb-refused', 'wake carries no message')
-    assert.equal((await adapter.status({})).code, 'verb-refused', 'status names no session')
-    assert.equal((await adapter.stop({})).code, 'verb-refused', 'stop names no session')
-    assert.equal((await adapter.usage({})).code, 'verb-refused', 'usage names no session')
     assert.equal(fake.state.refusals, 0, 'every carried call rode the door file token')
   } finally {
     await stopFake(fake)
@@ -516,41 +482,4 @@ test('dshLoopbackRequest selects https client for https:// URLs instead of throw
     () => dshLoopbackRequest(`https://127.0.0.1:${port}/open`, { method: 'POST', body: '{}' }),
     (error) => error?.code !== 'ERR_INVALID_PROTOCOL',
   )
-})
-
-test('status preserves unknown state and rejects unrecognized states instead of collapsing to alive', async () => {
-  const doorsDir = await tempDoorsDir()
-  try {
-    let customState = 'unknown'
-    const server = http.createServer((req, res) => {
-      if (req.url === '/status') {
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ ok: true, protocolVersion: '1', reading: { session: 's1', state: customState } }))
-        return
-      }
-      res.writeHead(404)
-      res.end()
-    })
-    server.listen(0, '127.0.0.1')
-    await once(server, 'listening')
-    const port = server.address().port
-    try {
-      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port, token: TOKEN_A, startedAt: isoAt(0) }))
-      const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
-
-      const unknown = await adapter.status({ sessionId: 's1' })
-      assert.deepEqual(unknown, { ok: true, reading: { session: 's1', state: 'unknown' } })
-
-      customState = 'bogus'
-      const invalid = await adapter.status({ sessionId: 's1' })
-      assert.equal(invalid.ok, false)
-      assert.equal(invalid.code, 'dsh-invalid-response')
-    } finally {
-      server.close()
-      server.closeAllConnections()
-      await once(server, 'close')
-    }
-  } finally {
-    await rm(doorsDir, { recursive: true, force: true })
-  }
 })

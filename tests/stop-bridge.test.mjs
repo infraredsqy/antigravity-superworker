@@ -6,17 +6,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { conductDiscoveryCandidates, handleStopPayload, readDiscovery } from '../hooks/stop-bridge.mjs'
+import { conductDiscoveryCandidates, handleStopPayload, readConductDiscovery } from '../hooks/stop-bridge.mjs'
 
 const HOOK_SCRIPT = fileURLToPath(new URL('../hooks/stop-bridge.mjs', import.meta.url))
 
-async function writeStopDiscovery(root, discovery) {
-  const metaDir = join(root, '.superworker', 'meta')
-  await mkdir(metaDir, { recursive: true })
-  await writeFile(join(metaDir, 'stop-callback.json'), JSON.stringify(discovery), 'utf8')
-}
-
-async function startStubBridge(handler) {
+async function startStubConduct(handler) {
   const requests = []
   const server = http.createServer((req, res) => {
     const chunks = []
@@ -26,7 +20,7 @@ async function startStubBridge(handler) {
       const entry = {
         method: req.method,
         url: req.url,
-        cookie: req.headers.cookie,
+        authorization: req.headers.authorization,
         body: text.length > 0 ? JSON.parse(text) : null,
       }
       requests.push(entry)
@@ -64,207 +58,59 @@ function runHookCli(stdinObj) {
   })
 }
 
-test('readDiscovery validates kind, port, path, cookie, token', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ag-sw-discovery-'))
-  try {
-    assert.equal(await readDiscovery(root), null)
-    await writeStopDiscovery(root, {
-      kind: 'wrong-kind',
-      port: 1234,
-      path: '/superworker/stop',
-      cookie: 'sw_stop',
-      token: 'abc',
-    })
-    assert.equal(await readDiscovery(root), null)
-
-    const valid = {
-      kind: 'superworker-stop-callback',
-      port: 4321,
-      path: '/superworker/stop',
-      cookie: 'sw_stop',
-      token: 'secret-token',
-    }
-    await writeStopDiscovery(root, valid)
-    assert.deepEqual(await readDiscovery(root), valid)
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
+test('conductDiscoveryCandidates resolves env overrides and default paths', () => {
+  const candidates = conductDiscoveryCandidates({ SW_CONDUCT_DISCOVERY_FILE: 'C:/tmp/custom.json' })
+  assert.deepEqual(candidates, ['C:/tmp/custom.json'])
 })
 
-test('fullyIdle !== true never knocks the DSH stop bridge', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ag-sw-idle-guard-'))
-  const bridge = await startStubBridge((_req, res) => {
+test('handleStopPayload knocks local conduct-stop.json only when fullyIdle === true and session is owned', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-sw-conduct-stop-'))
+  const conductFile = join(dir, 'conduct-stop.json')
+  const stub = await startStubConduct((_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ ok: true, action: 'settled' }))
   })
   try {
-    await writeStopDiscovery(root, {
-      kind: 'superworker-stop-callback',
-      port: bridge.port,
-      path: '/superworker/stop',
-      cookie: 'sw_stop',
-      token: 'tok-1',
-    })
-    const results = await handleStopPayload({
-      conversationId: 'conv-1',
-      fullyIdle: false,
-      terminationReason: 'NO_TOOL_CALL',
-      workspacePaths: [root],
-    })
-    assert.deepEqual(results, [])
-    assert.equal(bridge.requests.length, 0)
-  } finally {
-    await bridge.close()
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test('fullyIdle === true discovers stop-callback.json, sends Cookie + payload, gets 200', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ag-sw-knock-'))
-  const bridge = await startStubBridge((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ ok: true, action: 'settled' }))
-  })
-  try {
-    await writeStopDiscovery(root, {
-      kind: 'superworker-stop-callback',
-      port: bridge.port,
-      path: '/superworker/stop',
-      cookie: 'sw_stop',
-      token: 'tok-xyz',
-    })
-    const results = await handleStopPayload({
-      conversationId: 'conv-42',
-      fullyIdle: true,
-      terminationReason: 'NO_TOOL_CALL',
-      workspacePaths: [root, root],
-      cwd: root,
-    })
-    assert.equal(results.length, 1)
-    assert.equal(results[0].status, 200)
-    assert.deepEqual(results[0].body, { ok: true, action: 'settled' })
-    assert.equal(bridge.requests.length, 1)
-    assert.equal(bridge.requests[0].method, 'POST')
-    assert.equal(bridge.requests[0].url, '/superworker/stop')
-    assert.equal(bridge.requests[0].cookie, 'sw_stop=tok-xyz')
-    assert.deepEqual(bridge.requests[0].body, {
-      sessionId: 'conv-42',
-      fullyIdle: true,
-      terminationReason: 'NO_TOOL_CALL',
-    })
-  } finally {
-    await bridge.close()
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test('missing discovery file and refused port fail open silently', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ag-sw-failopen-'))
-  try {
-    const missing = await runHookCli({
-      conversationId: 'conv-missing',
-      fullyIdle: true,
-      workspacePaths: [root],
-    })
-    assert.equal(missing.code, 0)
-    assert.equal(missing.stdout.trim(), '{}')
-
-    // Bind and immediately close to get an unused port that refuses connections
-    const probe = await startStubBridge((_req, res) => res.end())
-    const closedPort = probe.port
-    await probe.close()
-
-    await writeStopDiscovery(root, {
-      kind: 'superworker-stop-callback',
-      port: closedPort,
-      path: '/superworker/stop',
-      cookie: 'sw_stop',
-      token: 'tok-closed',
-    })
-    const refused = await handleStopPayload(
-      {
-        conversationId: 'conv-refused',
-        fullyIdle: true,
-        workspacePaths: [root],
-      },
-      { timeoutMs: 500 },
+    await writeFile(
+      conductFile,
+      JSON.stringify({
+        kind: 'superworker-conduct-callback',
+        host: '127.0.0.1',
+        port: stub.port,
+        path: '/conduct/stop',
+        auth: 'bearer',
+        token: 'tok-local',
+        pid: process.pid,
+        sessions: ['ag-1'],
+      }),
+      'utf8',
     )
-    assert.equal(refused.length, 1)
-    assert.equal(refused[0].ok, false)
+    assert.ok((await readConductDiscovery(conductFile)) !== null)
+
+    const notIdle = await handleStopPayload({ conversationId: 'ag-1', fullyIdle: false }, { conductFile })
+    assert.deepEqual(notIdle, [])
+    assert.equal(stub.requests.length, 0)
+
+    const unowned = await handleStopPayload({ conversationId: 'other-1', fullyIdle: true }, { conductFile })
+    assert.deepEqual(unowned, [])
+    assert.equal(stub.requests.length, 0)
+
+    const owned = await handleStopPayload(
+      { conversationId: 'ag-1', fullyIdle: true, terminationReason: 'NO_TOOL_CALL' },
+      { conductFile },
+    )
+    assert.equal(owned.length, 1)
+    assert.equal(owned[0].road, 'conduct')
+    assert.equal(owned[0].status, 200)
+    assert.equal(stub.requests[0].authorization, 'Bearer tok-local')
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await stub.close()
+    await rm(dir, { recursive: true, force: true })
   }
 })
 
-test('CLI child process knocks bridge on stdin Stop event and outputs {}', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ag-sw-cli-'))
-  const bridge = await startStubBridge((_req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ ok: true, action: 'settled' }))
-  })
-  try {
-    await writeStopDiscovery(root, {
-      kind: 'superworker-stop-callback',
-      port: bridge.port,
-      path: '/superworker/stop',
-      cookie: 'sw_stop',
-      token: 'tok-cli',
-    })
-    const res = await runHookCli({
-      conversationId: 'conv-cli-1',
-      fullyIdle: true,
-      terminationReason: 'NO_TOOL_CALL',
-      cwd: root,
-    })
-    assert.equal(res.code, 0)
-    assert.equal(res.stdout.trim(), '{}')
-    assert.equal(bridge.requests.length, 1)
-    assert.equal(bridge.requests[0].cookie, 'sw_stop=tok-cli')
-    assert.equal(bridge.requests[0].body.sessionId, 'conv-cli-1')
-  } finally {
-    await bridge.close()
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test('empty terminationReason is omitted from the stop-bridge POST body', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ag-sw-empty-reason-'))
-  const bridge = await startStubBridge((_req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ ok: true, action: 'settled' }))
-  })
-  try {
-    await writeStopDiscovery(root, {
-      kind: 'superworker-stop-callback',
-      port: bridge.port,
-      path: '/superworker/stop',
-      cookie: 'sw_stop',
-      token: 'tok-empty-reason',
-    })
-    const results = await handleStopPayload({
-      conversationId: 'conv-empty-reason',
-      fullyIdle: true,
-      terminationReason: '',
-      error: '',
-      workspacePaths: [root],
-    })
-    assert.equal(results.length, 1)
-    assert.equal(results[0].ok, true)
-    assert.equal(bridge.requests.length, 1)
-    assert.equal('terminationReason' in bridge.requests[0].body, false)
-    assert.equal('error' in bridge.requests[0].body, false)
-  } finally {
-    await bridge.close()
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test('conductDiscoveryCandidates checks hosted plugin_data before local plugin data when env overrides are absent', () => {
-  const candidates = conductDiscoveryCandidates({ HOME: '/tmp/ag-home' })
-  assert.equal(candidates.length, 2)
-  assert.equal(
-    candidates[0],
-    join('/tmp/ag-home', '.gemini', 'antigravity', 'plugin_data', 'antigravity-superworker', 'conduct-stop.json'),
-  )
-  assert.match(candidates[1], /data[\\/]conduct-stop\.json$/)
+test('CLI fails open with {} on malformed stdin', async () => {
+  const res = await runHookCli('{not json')
+  assert.equal(res.code, 0)
+  assert.equal(res.stdout.trim(), '{}')
 })

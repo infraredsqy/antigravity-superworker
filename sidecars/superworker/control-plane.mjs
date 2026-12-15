@@ -53,12 +53,13 @@ const CONDUCT_STOP_PATH = '/conduct/stop'
 const CONDUCT_VERBS = {
   '/conduct/plan': 'plan',
   '/conduct/advance': 'advance',
+  '/conduct/dispatch': 'dispatchCell',
   '/conduct/pause': 'pause',
   '/conduct/resume': 'resume',
 }
 
-/** One conduct request's closed key set: the workspace, the line, the model and the host word. */
-const CONDUCT_KEYS = ['root', 'cycle', 'model', 'host']
+/** One conduct request's closed key set: the workspace, the line, the node, the model and the host word. */
+const CONDUCT_KEYS = ['root', 'cycle', 'node', 'model', 'host']
 
 /** The adapter refusal word each DSH road outcome maps to; anything unnamed is a plain refusal. */
 const DSH_ERROR_WORDS = {
@@ -143,7 +144,6 @@ export function createRequestHandler(ctx) {
   /** The AG → DSH road: the adapter from the caller when one is injected, else the machine's
    * door client — discovery is the adapter's own on-demand scan, so nothing is resolved here. */
   const dsh = ctx.dsh ?? createDshAdapter()
-  const dshSessions = new Map()
 
   async function readBody(bodyText) {
     if (typeof bodyText !== 'string' || bodyText.trim().length === 0) return {}
@@ -228,6 +228,7 @@ export function createRequestHandler(ctx) {
       const answer = await ctx.conduct[conductVerb]({
         root: request.root,
         ...(request.cycle === undefined ? {} : { cycle: request.cycle }),
+        ...(request.node === undefined ? {} : { node: request.node }),
         ...(request.model === undefined ? {} : { model: request.model }),
         ...(request.host === undefined ? {} : { host: request.host }),
       })
@@ -256,7 +257,16 @@ export function createRequestHandler(ctx) {
     switch (route) {
       case '/health': {
         if (!isGet) return fail(405, 'method_not_allowed')
-        return ok({ pid: process.pid, uptimeMs: Date.now() - startedAtMs, sessions: registry.sessionCount() })
+        const defaultModel = typeof ctx.defaultModelOf === 'function' ? (ctx.defaultModelOf() ?? null) : null
+        return ok({
+          pid: process.pid,
+          host: 'antigravity',
+          modelFormat: '<model_id | flash_lite | flash | pro>',
+          modelExample: 'flash',
+          defaultModel,
+          uptimeMs: Date.now() - startedAtMs,
+          sessions: registry.sessionCount(),
+        })
       }
 
       case '/projects/register': {
@@ -357,57 +367,7 @@ export function createRequestHandler(ctx) {
         const answer = await dsh.open({ cwd: target, prompt: body.prompt, model: body.model })
         if (!answer.ok) return dshFail(answer)
         const now = nowSeconds()
-        dshSessions.set(answer.sessionId, { project: target, createdAt: now })
         return ok({ session: { id: answer.sessionId, project: target, state: 'created', createdAt: now, updatedAt: now, lastPrompt: body.prompt } })
-      }
-
-      case '/dsh/sessions/wake': {
-        if (!isPost) return fail(405, 'method_not_allowed')
-        const tracked = typeof body.sessionId === 'string' ? dshSessions.get(body.sessionId) : undefined
-        if (!tracked) return fail(404, 'session_not_found')
-        const answer = await dsh.wake({ sessionId: body.sessionId, message: body.prompt })
-        if (!answer.ok) return dshFail(answer)
-        const session = { id: body.sessionId, project: tracked.project, state: 'running', createdAt: tracked.createdAt, updatedAt: nowSeconds() }
-        if (typeof body.prompt === 'string') session.lastPrompt = body.prompt
-        return ok({ session })
-      }
-
-      case '/dsh/sessions/status': {
-        if (!isGet) return fail(405, 'method_not_allowed')
-        const id = parsedUrl.searchParams.get('sessionId')
-        if (typeof id !== 'string' || id.length === 0) return fail(400, 'missing_session_id')
-        const tracked = dshSessions.get(id)
-        if (!tracked) return fail(404, 'session_not_found')
-        const answer = await dsh.status({ sessionId: id })
-        if (!answer.ok) return dshFail(answer)
-        if (answer.reading.state === 'gone') return fail(404, 'session_not_found')
-        const session = {
-          id,
-          project: tracked.project,
-          state: answer.reading.state === 'unknown' ? 'unknown' : answer.reading.running === true ? 'running' : 'idle',
-          createdAt: tracked.createdAt,
-          updatedAt: nowSeconds(),
-        }
-        return ok({ session })
-      }
-
-      case '/dsh/sessions/stop': {
-        if (!isPost) return fail(405, 'method_not_allowed')
-        const tracked = typeof body.sessionId === 'string' ? dshSessions.get(body.sessionId) : undefined
-        if (!tracked) return fail(404, 'session_not_found')
-        const answer = await dsh.stop({ sessionId: body.sessionId })
-        if (!answer.ok) return dshFail(answer)
-        return ok({ session: { id: body.sessionId, project: tracked.project, state: 'stopped', createdAt: tracked.createdAt, updatedAt: nowSeconds() } })
-      }
-
-      case '/dsh/usage': {
-        if (!isGet) return fail(405, 'method_not_allowed')
-        const id = parsedUrl.searchParams.get('sessionId')
-        if (typeof id !== 'string' || id.length === 0) return fail(400, 'missing_session_id')
-        if (!dshSessions.has(id)) return fail(404, 'session_not_found')
-        const answer = await dsh.usage({ sessionId: id })
-        if (!answer.ok) return dshFail(answer)
-        return ok({ usage: answer.reading })
       }
 
       default:

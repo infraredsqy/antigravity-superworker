@@ -396,17 +396,13 @@ test('the Stop hook routes by ownership: the sidecar knocks its own door, and DS
   assert.equal(dshKnocks.length, 0, 'DSH is never told about a session it does not hold')
   assert.equal(s.executor.created.length, 2, 'the wholly idle stop carried the line to the second leg')
 
-  /* A session the sidecar never opened keeps the road this hook always took — and only that one. */
+  /* A session the sidecar never opened is ignored — no cross-host DSH callback. */
   const dshOnly = await handleStopPayload(
     { conversationId: 'dsh-owned-1', fullyIdle: true, workspacePaths: [s.project] },
     { conductFile },
   )
-  assert.equal(dshOnly.length, 1)
-  assert.equal(dshOnly[0].road, 'dsh')
-  assert.equal(dshOnly[0].root, s.project)
-  assert.equal(dshOnly[0].status, 200)
-  assert.equal(dshKnocks.length, 1, 'the DSH door got exactly that one knock')
-  assert.equal(dshKnocks[0].cookie, 'sw_stop=dsh-token')
+  assert.deepEqual(dshOnly, [])
+  assert.equal(dshKnocks.length, 0, 'the DSH door is never knocked')
 
   /* The sidecar's door itself refuses what is not its business, behind the same bearer gate. */
   const unregistered = await httpPost(plane.port, TOKEN, CONDUCT_PATH, { sessionId: 'nobody', fullyIdle: true })
@@ -445,7 +441,7 @@ test('the control plane carries the conductor’s four words behind its own bear
   const missingRoot = await httpPost(plane.port, TOKEN, '/conduct/plan', { cycle: id })
   assert.equal(missingRoot.status, 400)
   assert.equal(missingRoot.body.error, 'invalid_body')
-  const unknownKey = await httpPost(plane.port, TOKEN, '/conduct/plan', { root: s.project, node: first.id })
+  const unknownKey = await httpPost(plane.port, TOKEN, '/conduct/plan', { root: s.project, unknownKey: 'x' })
   assert.equal(unknownKey.status, 400)
   assert.equal(unknownKey.body.error, 'invalid_body')
   const emptyWord = await httpPost(plane.port, TOKEN, '/conduct/plan', { root: s.project, cycle: '' })
@@ -536,13 +532,12 @@ test('the host knob sends a line to DSH through the inbound door instead of agen
   assert.equal(door.state.opens[0].cwd, s.project)
   assert.ok(door.state.opens[0].prompt.includes(first.id))
 
-  /* The rework verb on that host is the door's own `wake`. */
-  await s.conduct.stopNotice({ sessionId: 'door-1', fullyIdle: true })
+  /* Rework on DSH opens a fresh session via `/open` (fire-and-forget, no cross-host wake). */
   const rework = await s.conduct.dispatchCell({ root: s.project, cycle: id, node: first.id, rework: true })
   assert.equal(rework.ok, true)
-  assert.equal(rework.session, 'door-1')
-  assert.equal(door.state.opens.length, 1, 'the rework opened no second DSH session')
-  assert.deepEqual(door.state.wakes.map((call) => call.sessionId), ['door-1'])
+  assert.equal(rework.session, 'door-2')
+  assert.equal(door.state.opens.length, 2, 'the rework opened a fresh DSH session')
+  assert.deepEqual(door.state.wakes, [])
 })
 
 test('the host word resolves call over env over the data directory record over the factory', async (t) => {

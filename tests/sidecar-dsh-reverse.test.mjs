@@ -224,41 +224,15 @@ test('reverse DSH face: the sidecar drives a fake DSH door end to end; offline s
     assert.equal(bare.body.error, 'dsh_refused')
     assert.equal(fake.state.opens.length, 1, 'the refused create opened no DSH session')
 
-    // ── wake / status / stop ride the reverse face with the pinned shapes ──
-    fake.setRunning(session.id, true)
-    const wake = await request(port, token, 'POST', '/dsh/sessions/wake', { sessionId: session.id, prompt: 'rework the node' })
-    assert.equal(wake.body.ok, true)
-    assert.equal(wake.body.session.state, 'running')
-    assert.equal(wake.body.session.lastPrompt, 'rework the node')
-    assert.deepEqual(fake.state.wakes, [{ sessionId: session.id, message: 'rework the node' }])
-    const status = await request(port, token, 'GET', `/dsh/sessions/status?sessionId=${session.id}`)
-    assert.equal(status.body.ok, true)
-    assert.equal(status.body.session.state, 'running')
-    fake.setRunning(session.id, false)
-    const idleStatus = await request(port, token, 'GET', `/dsh/sessions/status?sessionId=${session.id}`)
-    assert.equal(idleStatus.body.session.state, 'idle')
-    const stop = await request(port, token, 'POST', '/dsh/sessions/stop', { sessionId: session.id })
-    assert.equal(stop.body.ok, true)
-    assert.equal(stop.body.session.state, 'stopped')
-    assert.deepEqual(fake.state.stops, [{ sessionId: session.id }])
-
-    // ── usage reads DSH's own journal through the reverse face ──
-    const usage = await request(port, token, 'GET', `/dsh/usage?sessionId=${session.id}`)
-    assert.equal(usage.body.ok, true)
-    assert.deepEqual(usage.body.usage, { session: session.id, input: 20, cacheRead: 30, output: 8 })
-    if (validate) {
-      const responseSchema = await schemaOf('control-plane-response')
-      if (responseSchema.properties?.usage !== undefined) {
-        assert.deepEqual(validate(responseSchema, usage.body), [], 'the usage envelope satisfies the supplemented contract schema')
-      }
+    // ── removed cross-host verbs return 404 ──
+    for (const removed of ['/dsh/sessions/wake', '/dsh/sessions/stop']) {
+      const res = await request(port, token, 'POST', removed, { sessionId: session.id })
+      assert.equal(res.status, 404, `${removed} is removed`)
     }
-
-    // ── sessions this sidecar process did not mint are not speakable ──
-    const stranger = await request(port, token, 'GET', '/dsh/sessions/status?sessionId=door-never')
-    assert.equal(stranger.status, 404)
-    assert.equal(stranger.body.error, 'session_not_found')
-    const missingQuery = await request(port, token, 'GET', '/dsh/sessions/status')
-    assert.equal(missingQuery.status, 400)
+    for (const removed of [`/dsh/sessions/status?sessionId=${session.id}`, `/dsh/usage?sessionId=${session.id}`]) {
+      const res = await request(port, token, 'GET', removed)
+      assert.equal(res.status, 404, `${removed} is removed`)
+    }
     const wrongMethod = await request(port, token, 'GET', '/dsh/sessions/create')
     assert.equal(wrongMethod.status, 405)
 
@@ -370,65 +344,6 @@ test('one sidecar, both directions: the DSH→AG and AG→DSH roads answer the s
   } finally {
     if (!sidecar.exited()) sidecar.child.kill()
     await fake.stop()
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test('reverse DSH status preserves unknown when the DSH door answers unknown', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ag-sw-dsh-unknown-'))
-  const doorsDir = join(root, 'doors')
-  const project = join(root, 'project')
-  await mkdir(join(project, '.superworker'), { recursive: true })
-  const executorScript = join(root, 'executor-fake.mjs')
-  await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
-  const discoveryFile = join(root, 'sidecar-discovery.json')
-
-  const door = http.createServer((req, res) => {
-    let raw = ''
-    req.on('data', (chunk) => {
-      raw += chunk
-    })
-    req.on('end', () => {
-      const body = raw ? JSON.parse(raw) : {}
-      res.writeHead(200, { 'Content-Type': 'application/json' })
-      if (req.url === '/open') {
-        res.end(JSON.stringify({ ok: true, protocolVersion: '1', sessionId: 'door-unk-1', state: 'created' }))
-        return
-      }
-      if (req.url === '/status') {
-        res.end(JSON.stringify({ ok: true, protocolVersion: '1', reading: { session: body.sessionId, state: 'unknown' } }))
-        return
-      }
-      res.end(JSON.stringify({ ok: true, protocolVersion: '1' }))
-    })
-  })
-  await new Promise((resolveListen) => door.listen(0, '127.0.0.1', resolveListen))
-  const doorPort = door.address().port
-  await layDoorFile(doorsDir, doorPort)
-
-  const sidecar = startSidecar({
-    SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
-    SW_SIDECAR_DATA_DIR: join(root, 'data'),
-    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
-    SW_SIDECAR_STDIN_SHUTDOWN: '1',
-    SW_DSH_DOORS_DIR: doorsDir,
-  })
-
-  try {
-    await within(sidecar.ready, 5000, 'sidecar never became ready')
-    const { port, token } = JSON.parse(await readFile(discoveryFile, 'utf8'))
-    await request(port, token, 'POST', '/projects/register', { path: project })
-    const created = await request(port, token, 'POST', '/dsh/sessions/create', { path: project, prompt: 'check unknown' })
-    assert.equal(created.body.ok, true)
-    const status = await request(port, token, 'GET', `/dsh/sessions/status?sessionId=${created.body.session.id}`)
-    assert.equal(status.body.ok, true)
-    assert.equal(status.body.session.state, 'unknown')
-    await request(port, token, 'POST', '/shutdown', {})
-    await within(sidecar.exitedPromise, 5000, 'sidecar never exited')
-  } finally {
-    if (!sidecar.exited()) sidecar.child.kill()
-    door.close()
-    door.closeAllConnections()
     await rm(root, { recursive: true, force: true })
   }
 })
