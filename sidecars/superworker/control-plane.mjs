@@ -1,3 +1,5 @@
+import http from 'node:http'
+import https from 'node:https'
 import { stat } from 'node:fs/promises'
 import { timingSafeEqual } from 'node:crypto'
 import { isAbsolute } from 'node:path'
@@ -67,6 +69,267 @@ const DSH_ERROR_WORDS = {
   'dsh-unauthorized': 'dsh_unauthorized',
   'dsh-config-invalid': 'dsh_config_invalid',
   'dsh-invalid-response': 'dsh_invalid_response',
+  model_required: 'model_required',
+}
+
+const DEFAULT_LS_TIMEOUT_MS = 5000
+const MAX_LS_RESPONSE_BYTES = 5 * 1024 * 1024
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+const FALLBACK_TIER_ALIASES = [
+  { id: 'flash_lite', label: 'Flash Lite (alias)', group: 'Alias' },
+  { id: 'flash', label: 'Flash (alias)', group: 'Alias' },
+  { id: 'pro', label: 'Pro (alias)', group: 'Alias' },
+]
+const FALLBACK_ALIAS_BY_ID = new Map(FALLBACK_TIER_ALIASES.map((entry) => [entry.id, entry.label]))
+const NON_TEXT_MODEL_ID_PATTERN = /^MODEL_(?:CHAT|TAB|AUTOCOMPLETE|EMBED|IMAGE)_/i
+const PROVIDER_GROUP_NAMES = {
+  GOOGLE: 'Google',
+  GOOGLE_GEMINI: 'Google',
+  ANTHROPIC: 'Anthropic',
+  OPENAI: 'OpenAI',
+  DEEPSEEK: 'DeepSeek',
+}
+
+function nonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+/**
+ * Parse `ANTIGRAVITY_LS_ADDRESS` (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`, or
+ * `http(s)://...`). Accepts loopback hosts only.
+ */
+export function parseLsAddressEnv(rawAddress) {
+  if (typeof rawAddress !== 'string') return null
+  const trimmed = rawAddress.trim()
+  if (trimmed.length === 0 || /\s/.test(trimmed)) return null
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+  let parsed
+  try {
+    parsed = new URL(hasScheme ? trimmed : `http://${trimmed}`)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null
+  if (parsed.pathname && parsed.pathname !== '/') return null
+  const hostLower = parsed.hostname.toLowerCase()
+  if (!LOOPBACK_HOSTS.has(hostLower)) return null
+  if (!parsed.port || !/^\d+$/.test(parsed.port)) return null
+  const port = Number(parsed.port)
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) return null
+  const isIpv6 = hostLower === '::1' || hostLower === '[::1]'
+  return {
+    hostname: isIpv6 ? '::1' : '127.0.0.1',
+    port,
+    ...(hasScheme ? { useTls: parsed.protocol === 'https:' } : {}),
+  }
+}
+
+function lsRpcCall({ hostname, port, useTls, csrfToken, endpoint, body, timeoutMs = DEFAULT_LS_TIMEOUT_MS }) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const payload = Buffer.from(JSON.stringify(body), 'utf8')
+    const transport = useTls ? https : http
+    let settled = false
+    let timer
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    const finishOk = (value) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolvePromise(value)
+    }
+    const finishErr = (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      rejectPromise(err)
+    }
+    const req = transport.request(
+      {
+        hostname,
+        port,
+        path: `/exa.language_server_pb.LanguageServerService/${endpoint}`,
+        method: 'POST',
+        agent: false,
+        timeout: timeoutMs,
+        ...(useTls ? { rejectUnauthorized: false } : {}),
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-codeium-csrf-token': csrfToken,
+          'Content-Length': String(payload.length),
+        },
+      },
+      (res) => {
+        const chunks = []
+        let totalBytes = 0
+        res.on('error', (error) => finishErr(error))
+        res.on('data', (chunk) => {
+          const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+          totalBytes += buf.length
+          if (totalBytes > MAX_LS_RESPONSE_BYTES) {
+            req.destroy()
+            finishErr(new Error(`LS RPC response exceeded ${MAX_LS_RESPONSE_BYTES} bytes`))
+            return
+          }
+          chunks.push(buf)
+        })
+        res.on('end', () => {
+          const status = res.statusCode ?? 0
+          const text = Buffer.concat(chunks).toString('utf8')
+          if (status < 200 || status >= 300) {
+            const err = new Error(`LS RPC HTTP ${status}`)
+            err.httpStatus = status
+            finishErr(err)
+            return
+          }
+          try {
+            finishOk(JSON.parse(text))
+          } catch {
+            finishErr(new Error('LS RPC returned invalid JSON'))
+          }
+        })
+      },
+    )
+    timer = setTimeout(() => {
+      req.destroy()
+      finishErr(new Error(`LS RPC timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+    timer.unref?.()
+    req.on('error', (error) => finishErr(error))
+    req.on('timeout', () => {
+      req.destroy()
+      finishErr(new Error(`LS RPC timed out after ${timeoutMs}ms`))
+    })
+    req.write(payload)
+    req.end()
+  })
+}
+
+function groupOfModelEntry(entry) {
+  const explicitGroup = nonEmptyString(entry.group)
+  if (explicitGroup !== null) return explicitGroup
+  const rawProvider = nonEmptyString(entry.apiProvider) ?? nonEmptyString(entry.api_provider)
+  if (rawProvider === null) return undefined
+  const stripped = rawProvider.replace(/^API_PROVIDER_/, '')
+  if (stripped.length === 0) return undefined
+  return PROVIDER_GROUP_NAMES[stripped] ?? stripped
+}
+
+function isNonTextOrImageModel(catalogId, id, modelVal, entry, imageIds) {
+  if (imageIds.has(catalogId) || imageIds.has(id) || (modelVal !== '' && imageIds.has(modelVal))) return true
+  if (entry.isImageGeneration === true || entry.is_image_generation === true || entry.supportsImagesOnly === true) return true
+  if (entry.supportsText === false || entry.supportsChat === false) return true
+  if (entry.hidden === true || entry.disabled === true || entry.isInternal === true) return true
+  if (typeof entry.modality === 'string' && !/text/i.test(entry.modality)) return true
+  if (Array.isArray(entry.outputModalities) && entry.outputModalities.length > 0) {
+    const hasText = entry.outputModalities.some((m) => typeof m === 'string' && /text/i.test(m))
+    if (!hasText) return true
+  }
+  if (Array.isArray(entry.supportedMimeTypes) && entry.supportedMimeTypes.length > 0) {
+    if (entry.supportedMimeTypes.every((m) => typeof m === 'string' && /^image\//i.test(m))) return true
+  } else if (entry.supportedMimeTypes && typeof entry.supportedMimeTypes === 'object') {
+    const mimes = Object.keys(entry.supportedMimeTypes)
+    if (mimes.length > 0 && mimes.every((m) => /^image\//i.test(m))) return true
+  }
+  if (NON_TEXT_MODEL_ID_PATTERN.test(modelVal) || NON_TEXT_MODEL_ID_PATTERN.test(id)) return true
+  const maxTokens = entry.maxTokens
+  if ((maxTokens === 0 || maxTokens === null) && nonEmptyString(entry.displayName) === null && nonEmptyString(entry.label) === null) {
+    return true
+  }
+  return false
+}
+
+function parseAvailableModelsPayload(resp, configuredDefault) {
+  if (resp === null || typeof resp !== 'object' || Array.isArray(resp)) return null
+  const container = resp.response && typeof resp.response === 'object' && !Array.isArray(resp.response) ? resp.response : resp
+  const rawModels = container.models
+  if (rawModels === undefined || rawModels === null || typeof rawModels !== 'object') return null
+
+  const rawImageIds = container.imageGenerationModelIds ?? resp.imageGenerationModelIds
+  const imageIds = new Set(
+    Array.isArray(rawImageIds) ? rawImageIds.map((id) => nonEmptyString(id)).filter((id) => id !== null) : [],
+  )
+
+  const entries = Array.isArray(rawModels) ? rawModels.map((item) => [null, item]) : Object.entries(rawModels)
+  const seen = new Set()
+  const models = []
+  for (const [catalogId, rawEntry] of entries) {
+    if (rawEntry === null || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+    const modelVal = nonEmptyString(rawEntry.model) ?? ''
+    const id = nonEmptyString(rawEntry.modelId) ?? nonEmptyString(rawEntry.model_id) ?? nonEmptyString(catalogId) ?? (modelVal || null)
+    if (id === null || seen.has(id)) continue
+    if (isNonTextOrImageModel(catalogId ?? '', id, modelVal, rawEntry, imageIds)) continue
+    seen.add(id)
+    const label = nonEmptyString(rawEntry.displayName) ?? nonEmptyString(rawEntry.label) ?? id
+    const group = groupOfModelEntry(rawEntry)
+    models.push({ id, label, ...(group === undefined ? {} : { group }) })
+  }
+
+  const lsDefault =
+    nonEmptyString(container.defaultModel)
+    ?? nonEmptyString(container.defaultModelId)
+    ?? nonEmptyString(container.defaultOverrideModelConfig?.modelOrAlias?.model)
+  const defaultId = configuredDefault ?? lsDefault
+  let defaultModel = null
+  if (defaultId !== null) {
+    const matched = models.find((m) => m.id === defaultId)
+    defaultModel = { id: defaultId, label: matched?.label ?? FALLBACK_ALIAS_BY_ID.get(defaultId) ?? defaultId }
+  }
+  return { defaultModel, models, complete: true }
+}
+
+/**
+ * Create a live model catalog reader backed by the sidecar's own `ANTIGRAVITY_LS_ADDRESS` and
+ * `ANTIGRAVITY_CSRF_TOKEN` env vars (`GetAvailableModels` Connect-RPC). Falls back gracefully to
+ * `defaultModel` + tier aliases (`complete: false`) when LS env is absent or unreachable.
+ */
+export function createModelCatalogReader({ env = process.env, defaultModelOf, timeoutMs = DEFAULT_LS_TIMEOUT_MS } = {}) {
+  const defaultOf = () => (typeof defaultModelOf === 'function' ? nonEmptyString(defaultModelOf()) : null)
+  const fallback = (defaultId) => ({
+    defaultModel: defaultId === null ? null : { id: defaultId, label: FALLBACK_ALIAS_BY_ID.get(defaultId) ?? defaultId },
+    models: defaultId !== null && !FALLBACK_ALIAS_BY_ID.has(defaultId)
+      ? [{ id: defaultId, label: defaultId, group: 'Default' }, ...FALLBACK_TIER_ALIASES]
+      : [...FALLBACK_TIER_ALIASES],
+    complete: false,
+  })
+
+  return async () => {
+    const configuredDefault = defaultOf()
+    const parsedAddress = parseLsAddressEnv(env.ANTIGRAVITY_LS_ADDRESS)
+    const csrfToken = typeof env.ANTIGRAVITY_CSRF_TOKEN === 'string' ? env.ANTIGRAVITY_CSRF_TOKEN.trim() : ''
+    if (parsedAddress === null || csrfToken.length === 0 || /\s/.test(csrfToken)) {
+      return fallback(configuredDefault)
+    }
+
+    const schemes = parsedAddress.useTls !== undefined ? [parsedAddress.useTls] : [false, true]
+    for (const useTls of schemes) {
+      try {
+        const resp = await lsRpcCall({
+          hostname: parsedAddress.hostname,
+          port: parsedAddress.port,
+          useTls,
+          csrfToken,
+          endpoint: 'GetAvailableModels',
+          body: { metadata: { ideName: 'antigravity', extensionName: 'antigravity' } },
+          timeoutMs,
+        })
+        const parsed = parseAvailableModelsPayload(resp, configuredDefault)
+        if (parsed !== null) return parsed
+        return fallback(configuredDefault)
+      } catch (error) {
+        if (error?.httpStatus === 401 || error?.httpStatus === 403 || error?.code === 'ECONNREFUSED') {
+          break
+        }
+      }
+    }
+    return fallback(configuredDefault)
+  }
 }
 
 /** Constant-time compare of the presented bearer token against the process token. */
@@ -130,6 +393,10 @@ export function validConductBody(value) {
 export function createRequestHandler(ctx) {
   const { token, protocolVersion, registry, executor, readProjectRecords } = ctx
   const inboundEnabledOf = typeof ctx.inboundEnabledOf === 'function' ? ctx.inboundEnabledOf : () => true
+  const requireExplicitModelOf = typeof ctx.requireExplicitModelOf === 'function' ? ctx.requireExplicitModelOf : () => true
+  const modelsCatalogOf = typeof ctx.modelsCatalogOf === 'function'
+    ? ctx.modelsCatalogOf
+    : createModelCatalogReader({ env: process.env, defaultModelOf: ctx.defaultModelOf })
   const startedAtMs = ctx.startedAtMs ?? Date.now()
   const ok = (body) => ({ status: 200, body: { ok: true, protocolVersion, ...body } })
   const fail = (status, error) => ({ status, body: { ok: false, protocolVersion, error } })
@@ -264,8 +531,21 @@ export function createRequestHandler(ctx) {
           modelFormat: '<model_id | flash_lite | flash | pro>',
           modelExample: 'flash',
           defaultModel,
+          capabilities: ['models'],
+          requireExplicitModel: requireExplicitModelOf() !== false,
           uptimeMs: Date.now() - startedAtMs,
           sessions: registry.sessionCount(),
+        })
+      }
+
+      case '/models': {
+        if (!isGet) return fail(405, 'method_not_allowed')
+        const catalog = await modelsCatalogOf()
+        return ok({
+          host: 'antigravity',
+          defaultModel: catalog.defaultModel ?? null,
+          models: Array.isArray(catalog.models) ? catalog.models : [],
+          complete: catalog.complete === true,
         })
       }
 
@@ -290,6 +570,9 @@ export function createRequestHandler(ctx) {
         if (!isPost) return fail(405, 'method_not_allowed')
         const project = await projectOf(body)
         if (project === null) return fail(404, 'project_not_registered')
+        if (requireExplicitModelOf() !== false && (typeof body.model !== 'string' || body.model.trim().length === 0)) {
+          return { status: 200, body: { ok: false, protocolVersion, error: 'model_required' } }
+        }
         const gate = await readProjectRecords(project)
         if (!gate.ok) return { status: 200, body: { ok: false, protocolVersion, error: gate.error ?? 'project_records_unreadable' } }
         const result = await executor.create({ project, prompt: body.prompt, model: body.model })

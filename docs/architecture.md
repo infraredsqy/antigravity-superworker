@@ -19,37 +19,62 @@ entrance.
 `sidecars/superworker/main.mjs` serves a loopback-only, token-authed HTTP control plane on a
 random port. The plugin declares the sidecar to the Antigravity plugin host in
 `sidecars/superworker/sidecar.json`; it also runs standalone under plain Node, which is how the
-tests drive it. At start it writes `sidecar-discovery.json` (pid, port, host, token, protocol
-version) atomically into the plugin data directory — where the project and session registry
-persists too — and removes the file at exit; a start that finds the discovery file recording a
-live process refuses to run. Endpoints: `GET /health`, `POST /projects/register`,
-`POST /sessions/create`, `POST /sessions/wake`, `GET /sessions/status`, `POST /sessions/stop`,
-`POST /conduct/plan`, `POST /conduct/advance`, `POST /conduct/pause`, `POST /conduct/resume`,
-`POST /conduct/stop`, `POST /shutdown` — every request needs `Authorization: Bearer <token>`. Most
-bodies are the request envelope; the four conduct verbs take `{root, cycle?, model?, host?}` instead
-(`root` is required and absolute, `cycle` names the line, `model` goes to the engine's route chain,
-`host` is the autonomous host knob's word) and delegate to the sidecar's own conductor — the same
-instance the panel's `/api/ui/conduct` drives — behind the same bearer gate; the callback takes the
-`Stop` hook's own shape (`sessionId`, `fullyIdle`, `terminationReason`, `error`). Sessions opened
-through these endpoints work on registered projects only, and a project must hold a readable
-`.superworker` record tree before a session opens. The executor is pluggable: the default drives the
-`agentapi` CLI; tests inject a fake through `SW_SIDECAR_EXECUTOR_SCRIPT`.
+tests drive it. At start, when the `inboundDoor` preference (`<dataDir>/ui-prefs.json`, default
+`true`) is enabled, it atomically double-writes both `<dataDir>/sidecar-discovery.json`
+(`SW_SIDECAR_DISCOVERY_FILE` override; `kind: "superworker-sidecar"`, `plugin`, `protocolVersion`,
+`pid`, `port`, `host`, `token`, `startedAt`) and the unified host door `antigravity-<pid>.json`
+(`kind: "superworker-door"`, `protocolVersion`, `host: "antigravity"`, `pid`, `address`, `port`,
+`token`, `startedAt`) into the unified doors directory (`SW_DOORS_DIR` >
+`<SUPERWORKER_HOME_DIR>/.superworker/doors` > `<home>/.superworker/doors`). Both files are written
+or removed together when `inboundDoor` toggles via `/api/ui/prefs` and cleaned up with ownership
+checks (`pid`, `kind`, and `token`) on shutdown and process exit; a start that finds
+`sidecar-discovery.json` recording a live process refuses to run, and disabling `inboundDoor` makes
+inbound project/session routes answer `403` `inbound_door_disabled`. Endpoints: `GET /health`,
+`GET /models`, `POST /projects/register`, `POST /sessions/create`, `POST /sessions/wake`,
+`GET /sessions/status`, `POST /sessions/stop`, `POST /conduct/plan`, `POST /conduct/advance`,
+`POST /conduct/dispatch`, `POST /conduct/pause`, `POST /conduct/resume`, `POST /conduct/stop`,
+`POST /shutdown`, plus `POST /dsh/sessions/create` — every request needs
+`Authorization: Bearer <token>`. `GET /health` reports `capabilities: ["models"]` and the current
+`requireExplicitModel` state alongside host/model hints and runtime counters. `GET /models` calls
+Antigravity's local language server (`GetAvailableModels` Connect-RPC via `ANTIGRAVITY_LS_ADDRESS`
+and `ANTIGRAVITY_CSRF_TOKEN`), filtering image-generation, non-text, and internal models to return
+`defaultModel`, `models`, and `complete: true`; when language-server env is absent or the RPC fails,
+it degrades gracefully to `defaultModel` (if configured) plus the tier aliases (`flash_lite`,
+`flash`, `pro`) with `complete: false`. `POST /sessions/create` hot-reads `requireExplicitModel`
+from `<dataDir>/ui-prefs.json` (defaulting to `true` when missing, unreadable, or non-boolean) and
+refuses external requests without a non-empty `model` (`200` `{ ok: false, error: "model_required" }`);
+local self-dispatch via `conductor.mjs` and `ui-doors.mjs` talks directly to the executor and is
+unaffected. Most bodies are the request envelope; the conduct verbs take
+`{root, cycle?, node?, model?, host?}` instead (`root` is required and absolute, `cycle` names the
+line, `node` targets one cell for `dispatch`, `model` goes to the engine's route chain, `host` is
+the autonomous host knob's word) and delegate to the sidecar's own conductor — the same instance
+the panel's `/api/ui/conduct` drives — behind the same bearer gate; the callback takes the `Stop`
+hook's own shape (`sessionId`, `fullyIdle`, `terminationReason`, `error`). Sessions opened through
+these endpoints work on registered projects only, and a project must hold a readable `.superworker`
+record tree before a session opens. The executor is pluggable: the default drives the `agentapi`
+CLI; tests inject a fake through `SW_SIDECAR_EXECUTOR_SCRIPT`.
 
-The cross-harness contract — discovery file, session shape, request and response envelopes — is
-pinned by `dsh-superworker/packages/superworker-core/fixtures/cross-harness/`.
+The cross-harness contract — discovery and unified door records, models response, session shape,
+request and response envelopes, and refusals — is pinned by
+`dsh-superworker/packages/superworker-core/fixtures/cross-harness/`.
 
 The same control plane carries the reverse face: `sidecars/superworker/dsh-adapter.mjs` is the
-AG → DSH client of the DSH host's inbound local door — the health read and the five verbs
-`open / wake / status / stop / usage`. Discovery scans `<dshHome>/superworker/doors/*.json`:
-`SW_DSH_DOOR_FILE` names one door file verbatim, `SW_DSH_DOORS_DIR` moves the directory, else
-the default is `<home>/.dsh/superworker/doors`. Each candidate is shape-checked and pid-checked,
-the latest-started live door wins, and an `ECONNREFUSED` / `401` / `403` clears the cache and
-re-reads the doors once. Every call rides plain `node:http` with `agent: false`, so proxy
-environment variables cannot hijack the loopback; the bearer token is the door file's own. The
-sidecar's endpoints are `POST /dsh/sessions/create`, `POST /dsh/sessions/wake`, `GET
-/dsh/sessions/status`, `POST /dsh/sessions/stop` and `GET /dsh/usage`; they speak the pinned
-envelope and session shape, and a refused road answers `dsh_offline` / `dsh_unauthorized` /
-`dsh_config_invalid` / `dsh_invalid_response` / `dsh_refused`.
+AG → DSH client of the DSH host's inbound local door (`probe`, `health`, and `open`). Discovery
+scans `<dshHome>/superworker/doors/*.json` and — unless `SW_DSH_DOORS_DIR` or `DSH_HOME` is
+explicitly set — also scans the unified doors directory (`SW_DOORS_DIR` >
+`<SUPERWORKER_HOME_DIR>/.superworker/doors` > `<home>/.superworker/doors`): `SW_DSH_DOOR_FILE`
+names one door file verbatim, `SW_DSH_DOORS_DIR` moves the directory, `DSH_HOME` moves
+`<DSH_HOME>/superworker/doors`, else the default scans `<home>/.dsh/superworker/doors` alongside
+`<home>/.superworker/doors`. Validation accepts both legacy DSH door files (`superworker-dsh-door`
+with `host: "127.0.0.1"`) and unified door files (`superworker-door` with `host: "dsh"` and
+`address: "127.0.0.1"`), deduplicates by `pid:port:token`, checks pid liveness, picks the
+latest-started live door, and clears the cache to re-read once on `ECONNREFUSED` / `401` / `403`.
+Every call rides plain `node:http` / `node:https` with `agent: false`, so proxy environment
+variables cannot hijack the loopback; the bearer token is the door file's own. On the control
+plane, `POST /dsh/sessions/create` speaks the pinned envelope and session shape, mapping refusals
+to `dsh_offline` / `dsh_unauthorized` / `dsh_config_invalid` / `dsh_invalid_response` /
+`model_required` / `dsh_refused` (preserving `model_required` end-to-end for both reverse session
+opens and `conductor.mjs` DSH legs).
 
 ## Sidecar native web UI
 
@@ -65,7 +90,8 @@ The UI face is one protocol face shared by both roads:
 - `ui-gateway.mjs` — pages, static half (the vendored panel product, ETagged), and the JSON API:
   the five-record frame with its directory-change version (`/api/ui/frame`, `/api/ui/version`),
   the merged workspace list (`/api/ui/workspaces`), a liveness read (`/api/ui/health`), the
-  panel's own preferences (`/api/ui/prefs`, kept in `<dataDir>/ui-prefs.json`), the fixed
+  panel's own preferences (`/api/ui/prefs`, kept in `<dataDir>/ui-prefs.json`, including the
+  cross-host interop switches `inboundDoor` and `requireExplicitModel`), the fixed
   record-write doors (`/api/ui/instruction`, `/api/ui/spark`, `/api/ui/config`, `/api/ui/preset`,
   `/api/ui/open`), and the autonomous line's door (`/api/ui/conduct`). No route relays a command
   line from the browser: every write names an action the backend composes, and the conduct door's
@@ -81,7 +107,8 @@ The UI face is one protocol face shared by both roads:
   `conductor.dispatch` with the executor injected, and the consult entrances whose first word is
   `/sw-route`, `/sw-conduct`, the migration consult, or the unassigned-nodes consult. No
   chat-window jump is invented — sessions open on the `agentapi` road the control plane already
-  drives, and refusals come back as the panel's own outcomes.
+  drives (bypassing the external `requireExplicitModel` gate), and refusals come back as the
+  panel's own outcomes.
 - `ui-theme.mjs` — the host theme bridge: Antigravity's CSS variables mapped onto the `--dsw-*`
   semantic tokens the panel consumes, with DSH's own values as the fallbacks so the page never
   comes up white.
@@ -107,17 +134,20 @@ its verdict), and the process keeps only what no record can hold: which sessions
 cell each works, how many rounds each finished, and how many retries one cell has spent.
 
 - **Start / continue.** `POST /api/ui/conduct` (the UI face's door, on the UI port) with
-  `{"root", "action", "cycle"?, "host"?}`. The words are the engine's: `plan` reads the next step
-  and writes nothing, `advance` claims the free slots and opens one session per cell, `pause` /
-  `resume` are the line's own parked bit. Starting and continuing are the same `advance`, because
-  they are the same act.
+  `{"root", "action", "cycle"?, "model"?, "host"?}`. The words are the engine's: `plan` reads the
+  next step and writes nothing, `advance` claims the free slots and opens one session per cell,
+  `pause` / `resume` are the line's own parked bit. Starting and continuing are the same `advance`,
+  because they are the same act.
 - **The sessions.** The executor handed to the engine is built here, so every session the engine
   opens is registered the moment it exists — in this process's ownership table and in the sidecar's
   registry. Sessions open on `antigravity` through `executor-agentapi.mjs` (factory) or on `dsh`
   through `dsh-adapter.mjs`; the knob is one word — the call's own `host`, then `SW_CONDUCT_HOST`,
-  then `{"host": "dsh"}` in `<dataDir>/conductor.json`, then the factory `antigravity`. On `dsh` the
-  leg is only dispatched: those sessions are not wired back into this side's closure in this version,
-  so their `Stop` never knocks `/conduct/stop` — the DSH side or a later node has to supply that road.
+  then `{"host": "dsh"}` in `<dataDir>/conductor.json`, then the factory `antigravity`. Local
+  `antigravity` legs invoke the executor directly and are unaffected by `requireExplicitModel`, while
+  `dsh` legs preserve any `model_required` refusal from the DSH door without collapsing it to a
+  generic error. On `dsh` the leg is only dispatched: those sessions are not wired back into this
+  side's closure in this version, so their `Stop` never knocks `/conduct/stop` — the DSH side or a
+  later node has to supply that road.
 - **The callback.** While it owns at least one session the sidecar publishes
   `<dataDir>/conduct-stop.json` — kind `superworker-conduct-callback`, the loopback endpoint
   `/conduct/stop`, the bearer token the control plane already demands, the pid, and the ownership

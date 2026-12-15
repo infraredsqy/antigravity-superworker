@@ -85,7 +85,7 @@ test('fixture samples pin the sidecar control-plane contract', async (t) => {
   const { validate } = await import(pathToFileURL(join(fixturesDir, 'check.mjs')).href)
   const readFixture = async (...parts) => JSON.parse(await readFile(join(fixturesDir, ...parts), 'utf8'))
 
-  for (const name of ['sidecar-discovery', 'sidecar-session', 'control-plane-request', 'control-plane-response']) {
+  for (const name of ['sidecar-discovery', 'sidecar-session', 'control-plane-request', 'control-plane-response', 'door', 'models-response', 'door-refusal']) {
     const schema = await readFixture('schemas', `${name}.schema.json`)
     const sample = await readFixture('records', `${name}.json`)
     assert.deepEqual(validate(schema, sample), [], `${name} sample validates against its schema`)

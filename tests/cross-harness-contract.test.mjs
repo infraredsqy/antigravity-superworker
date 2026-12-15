@@ -43,4 +43,53 @@ test('cross-harness fixture records and vocabulary satisfy their schemas', async
   const words = JSON.parse(await readFile(join(fixturesDir, 'words.json'), 'utf8'))
   assert.equal(typeof words, 'object')
   assert.ok(words !== null)
+
+  /* Verify unified door, models-response, and door-refusal contracts accept Antigravity variants. */
+  const doorSchema = JSON.parse(await readFile(join(schemasDir, 'door.schema.json'), 'utf8'))
+  assert.deepEqual(
+    validate(doorSchema, {
+      kind: 'superworker-door',
+      protocolVersion: '1',
+      host: 'antigravity',
+      pid: 1234,
+      address: '127.0.0.1',
+      port: 41234,
+      token: 'a'.repeat(32),
+      startedAt: '2026-12-15T00:00:00Z',
+    }),
+    [],
+  )
+  const modelsSchema = JSON.parse(await readFile(join(schemasDir, 'models-response.schema.json'), 'utf8'))
+  assert.deepEqual(
+    validate(modelsSchema, {
+      ok: true,
+      protocolVersion: '1',
+      host: 'antigravity',
+      defaultModel: { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
+      models: [{ id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)', group: 'Google' }],
+      complete: true,
+    }),
+    [],
+  )
+  assert.deepEqual(
+    validate(modelsSchema, {
+      ok: true,
+      protocolVersion: '1',
+      host: 'antigravity',
+      defaultModel: null,
+      models: [{ id: 'flash', label: 'Flash (alias)', group: 'Alias' }],
+      complete: false,
+    }),
+    [],
+  )
+  const refusalSchema = JSON.parse(await readFile(join(schemasDir, 'door-refusal.schema.json'), 'utf8'))
+  assert.deepEqual(
+    validate(refusalSchema, {
+      ok: false,
+      protocolVersion: '1',
+      code: 'model_required',
+      detail: 'model is required',
+    }),
+    [],
+  )
 })

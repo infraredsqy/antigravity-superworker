@@ -2,13 +2,14 @@ import { randomBytes } from 'node:crypto'
 import http from 'node:http'
 import { unlinkSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SidecarRegistry, nowSeconds } from './registry.mjs'
 import { createConductor } from './conductor.mjs'
-import { createRequestHandler } from './control-plane.mjs'
+import { createModelCatalogReader, createRequestHandler } from './control-plane.mjs'
 import { createAgentApiExecutor } from './executor-agentapi.mjs'
-import { createUiGateway, serveUi } from './ui-gateway.mjs'
+import { createUiGateway, readRequireExplicitModelPrefSync, serveUi } from './ui-gateway.mjs'
 
 /**
  * The superworker sidecar's entry: a loopback-only, per-process-token HTTP control plane. At start
@@ -42,9 +43,39 @@ import { createUiGateway, serveUi } from './ui-gateway.mjs'
 const PLUGIN_NAME = 'antigravity-superworker'
 const PROTOCOL_VERSION = '1'
 const MAX_BODY_BYTES = 1_000_000
+const LEGACY_DISCOVERY_KIND = 'superworker-sidecar'
+const UNIFIED_DOOR_KIND = 'superworker-door'
+const DOOR_HOST_NAME = 'antigravity'
 const sidecarDir = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_VENDOR_ROOT = join(sidecarDir, 'vendor', 'superworker-core')
 const PACKAGE_ROOT = resolve(sidecarDir, '..', '..')
+
+function nonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+function expandHomePath(raw, home) {
+  if (raw === '~') return home
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) return join(home, raw.slice(2))
+  return raw
+}
+
+/**
+ * Resolve the unified local host-door directory (`~/.superworker/doors/`):
+ * `SW_DOORS_DIR` > `<SUPERWORKER_HOME_DIR>/.superworker/doors` > `<home>/.superworker/doors`.
+ */
+export function resolveUnifiedDoorsDir(env = process.env) {
+  const home = nonEmptyString(env.HOME) ?? nonEmptyString(env.USERPROFILE) ?? homedir()
+  const doorsDir = nonEmptyString(env.SW_DOORS_DIR)
+  if (doorsDir !== null) return expandHomePath(doorsDir, home)
+  const swHome = nonEmptyString(env.SUPERWORKER_HOME_DIR)
+  const resolvedHome = swHome !== null ? expandHomePath(swHome, home) : home
+  return join(resolvedHome, '.superworker', 'doors')
+}
+
+export function resolveUnifiedDoorFile(env = process.env, pid = process.pid) {
+  return join(resolveUnifiedDoorsDir(env), `${DOOR_HOST_NAME}-${pid}.json`)
+}
 
 export function resolveConfig(env = process.env) {
   const dataDir = env.SW_SIDECAR_DATA_DIR ?? env.PLUGIN_DATA
@@ -59,6 +90,7 @@ export function resolveConfig(env = process.env) {
     protocolVersion: env.SW_SIDECAR_PROTOCOL_VERSION ?? PROTOCOL_VERSION,
     dataDir,
     discoveryFile: env.SW_SIDECAR_DISCOVERY_FILE ?? join(dataDir, 'sidecar-discovery.json'),
+    unifiedDoorFile: resolveUnifiedDoorFile(env, process.pid),
     executorScript: env.SW_SIDECAR_EXECUTOR_SCRIPT ?? null,
     vendorRoot: env.SW_SIDECAR_VENDOR_ROOT ?? DEFAULT_VENDOR_ROOT,
     stdinShutdown: env.SW_SIDECAR_STDIN_SHUTDOWN === '1',
@@ -79,6 +111,39 @@ async function writeDiscoveryFile(file, discovery) {
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
   await writeFile(tmp, `${JSON.stringify(discovery, null, 2)}\n`, 'utf8')
   await rename(tmp, file)
+}
+
+async function removeOwnFile(file, token, expectedKind) {
+  let own = true
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8'))
+    own = parsed?.pid === process.pid && parsed?.kind === expectedKind && parsed?.token === token
+  } catch {
+    own = true
+  }
+  if (!own) return false
+  try {
+    await unlink(file)
+  } catch {
+    /* already removed */
+  }
+  return true
+}
+
+function removeOwnFileSync(file, token, expectedKind) {
+  let own = true
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    own = parsed?.pid === process.pid && parsed?.kind === expectedKind && parsed?.token === token
+  } catch {
+    own = true
+  }
+  if (!own) return
+  try {
+    unlinkSync(file)
+  } catch {
+    /* already removed */
+  }
 }
 
 /**
@@ -288,6 +353,26 @@ async function main() {
   let shuttingDown = false
   let closeUi = async () => {}
   const server = http.createServer()
+  let inboundEnabled = await readInboundDoorPref(config.dataDir)
+  let discovery = null
+  let unifiedDoor = null
+  let doorOps = Promise.resolve()
+
+  const writeBothDoors = async () => {
+    await writeDiscoveryFile(config.discoveryFile, discovery)
+    try {
+      await writeDiscoveryFile(config.unifiedDoorFile, unifiedDoor)
+    } catch (error) {
+      await removeOwnFile(config.discoveryFile, token, LEGACY_DISCOVERY_KIND)
+      throw error
+    }
+  }
+
+  const removeBothDoors = async () => {
+    await removeOwnFile(config.discoveryFile, token, LEGACY_DISCOVERY_KIND)
+    await removeOwnFile(config.unifiedDoorFile, token, UNIFIED_DOOR_KIND)
+  }
+
   const shutdown = async (code = 0) => {
     if (shuttingDown) return
     shuttingDown = true
@@ -302,29 +387,20 @@ async function main() {
     } catch {
       /* the UI road is already gone */
     }
-    try {
-      await unlink(config.discoveryFile)
-    } catch {
-      /* the discovery file is already gone */
+    if (discovery !== null) {
+      await removeBothDoors()
     }
     process.exit(code)
   }
-  let inboundEnabled = await readInboundDoorPref(config.dataDir)
-  let discovery = null
-  let doorOps = Promise.resolve()
   const setInboundDoor = (next) => {
     const target = next !== false
     inboundEnabled = target
     const op = doorOps.then(async () => {
       if (shuttingDown || discovery === null) return
       if (inboundEnabled) {
-        await writeDiscoveryFile(config.discoveryFile, discovery)
+        await writeBothDoors()
       } else {
-        try {
-          await unlink(config.discoveryFile)
-        } catch {
-          /* already removed */
-        }
+        await removeBothDoors()
       }
     })
     doorOps = op.then(() => undefined, () => undefined)
@@ -339,6 +415,8 @@ async function main() {
     conduct,
     defaultModelOf,
     inboundEnabledOf: () => inboundEnabled,
+    requireExplicitModelOf: () => readRequireExplicitModelPrefSync(config.dataDir),
+    modelsCatalogOf: createModelCatalogReader({ env: process.env, defaultModelOf }),
     readProjectRecords: engine.readProjectRecords,
     startedAtMs,
     shutdown: () => shutdown(0),
@@ -351,20 +429,31 @@ async function main() {
   })
 
   const port = server.address().port
+  const startedAt = nowSeconds()
   discovery = {
-    kind: 'superworker-sidecar',
+    kind: LEGACY_DISCOVERY_KIND,
     plugin: PLUGIN_NAME,
     protocolVersion: config.protocolVersion,
     pid: process.pid,
     port,
     host: config.host,
     token,
-    startedAt: nowSeconds(),
+    startedAt,
+  }
+  unifiedDoor = {
+    kind: UNIFIED_DOOR_KIND,
+    protocolVersion: config.protocolVersion,
+    host: DOOR_HOST_NAME,
+    pid: process.pid,
+    address: config.host,
+    port,
+    token,
+    startedAt,
   }
   if (inboundEnabled) {
-    await writeDiscoveryFile(config.discoveryFile, discovery)
+    await writeBothDoors()
   }
-  process.stderr.write(`${JSON.stringify({ event: 'ready', pid: process.pid, port, discovery: config.discoveryFile })}\n`)
+  process.stderr.write(`${JSON.stringify({ event: 'ready', pid: process.pid, port, discovery: config.discoveryFile, unifiedDoor: config.unifiedDoorFile })}\n`)
   await conduct.publish({ port, host: config.host, token })
 
   if (config.stdinShutdown) {
@@ -394,11 +483,9 @@ async function main() {
   process.on('SIGINT', () => shutdown(0))
   process.on('SIGTERM', () => shutdown(0))
   process.on('exit', () => {
-    try {
-      unlinkSync(config.discoveryFile)
-    } catch {
-      /* already removed by the graceful path */
-    }
+    if (discovery === null) return
+    removeOwnFileSync(config.discoveryFile, token, LEGACY_DISCOVERY_KIND)
+    removeOwnFileSync(config.unifiedDoorFile, token, UNIFIED_DOOR_KIND)
   })
 }
 

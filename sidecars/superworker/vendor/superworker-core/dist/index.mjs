@@ -595,7 +595,7 @@ async function discardTemp(tmp) {
 }
 // src/env.ts
 /**
-* The five runtime environment switches, in the one place that reads them.
+* The six runtime environment switches, in the one place that reads them.
 *
 * A switch is read **on every call**, never cached at import time: a sandbox that moves the
 * machine layer or the plugin folder between two calls is answered on the second call. The
@@ -607,6 +607,7 @@ async function discardTemp(tmp) {
 * The names and what each one moves:
 *
 * - `SUPERWORKER_HOME_DIR` — the machine layer's home: `<home>/.superworker/config.json`, and nothing else.
+* - `SW_DOORS_DIR` — the unified local host-door directory, overriding every home-derived location.
 * - `SUPERWORKER_PLUGINS_DIR` — the folder one plugin per sub-folder is read from; whitespace is cut off,
 *   a value opening with `~` is expanded to this machine's home (`~` alone is the home itself),
 *   and an empty value means the default `<root>/plugins`.
@@ -617,6 +618,7 @@ async function discardTemp(tmp) {
 *   conversation it was born in under that id.
 */
 const SUPERWORKER_HOME_DIR = "SUPERWORKER_HOME_DIR";
+const SW_DOORS_DIR = "SW_DOORS_DIR";
 const SUPERWORKER_PLUGINS_DIR = "SUPERWORKER_PLUGINS_DIR";
 const DSH_CONDUCT_SPAWN_DRY_RUN = "DSH_CONDUCT_SPAWN_DRY_RUN";
 const DSH_CONDUCT_MODEL = "DSH_CONDUCT_MODEL";
@@ -648,6 +650,11 @@ function expandHome(value) {
 /** `SUPERWORKER_HOME_DIR`: the machine layer's home, or `undefined` when the switch names none. */
 function envHomeDir() {
 	return switched(SUPERWORKER_HOME_DIR);
+}
+/** `SW_DOORS_DIR`: the unified host-door directory, or `undefined` when the switch names none; a `~` at its head is expanded. */
+function envDoorsDir() {
+	const stated = switched(SW_DOORS_DIR);
+	return stated === void 0 ? void 0 : expandHome(stated);
 }
 /** `SUPERWORKER_PLUGINS_DIR`: the plugin folder, or `undefined` when the switch names none; a `~` at its head is expanded. */
 function envPluginsDir() {
@@ -833,6 +840,19 @@ function globalHomeDir(homeDir) {
 /** The location of the machine-layer settings file: `<home>/.superworker/config.json` — the same spelling as the project layer. */
 function globalConfigPath(homeDir) {
 	return configIn(globalHomeDir(homeDir), RECORD_DIR_NAME);
+}
+/**
+* The unified local host-door directory: `<home>/.superworker/doors/`. Every host writes its own
+* door file here (`<host>-<pid>.json`), so discovery scans one directory instead of knowing each
+* host's private location. The dedicated `SW_DOORS_DIR` switch wins over everything; otherwise the
+* explicit home option wins over `SUPERWORKER_HOME_DIR`, and this machine's user home is the default.
+*/
+function globalDoorsDir(homeDir) {
+	return envDoorsDir() ?? join(globalHomeDir(homeDir), ".superworker", "doors");
+}
+/** One host's own unified door file: `<doors>/<host>-<pid>.json`. */
+function globalDoorPath(host, pid, homeDir) {
+	return join(globalDoorsDir(homeDir), `${host}-${pid}.json`);
 }
 /** The process-artifact directory of one node: `<record>/nodes/<node>/temp/` (temporary, not in the repository). */
 function nodeTempDir(paths, nodeId) {
@@ -6937,11 +6957,15 @@ const COMMANDS = {
 		"word": "hosts",
 		"prog": "hosts",
 		"summary": "list online local hosts and their model format",
-		"description": "Probe live local superworker host doors (such as antigravity and dsh) and report each host's name, model format, example, and current default model. Use this before configuring per-node or per-cycle host and model settings.",
+		"description": "Probe live local superworker host doors through /health and report each host's name, model format, example, current default model, capabilities and explicit-model requirement. --models <host> sends GET /models to that one host only and lists its live model routes (degrading to the /health default and format hint when the host lacks /models). Use this before configuring per-node or per-cycle host and model settings.",
 		"positionals": [],
 		"options": [{
 			"flags": ["--json"],
 			"help": "Print raw JSON"
+		}, {
+			"flags": ["--models"],
+			"metavar": "HOST",
+			"help": "Fetch the live model list of one named host (targeted GET /models)"
 		}]
 	},
 	"merge-ledger": {
@@ -13377,6 +13401,8 @@ const mergeLedgerVerb = run("merge-ledger", async (call) => {
 });
 // src/words/hosts.ts
 const PROBE_TIMEOUT_MS = 2e3;
+/** A `/models` query may wait for the host's own bounded listing (6 s) plus its own transport; 8 s tops it. */
+const MODELS_TIMEOUT_MS = 8e3;
 function pidIsAlive(pid) {
 	try {
 		process.kill(pid, 0);
@@ -13385,16 +13411,16 @@ function pidIsAlive(pid) {
 		return error?.code === "EPERM";
 	}
 }
-function loopbackGet(port, path, token) {
+function loopbackGet(address, port, path, token, timeoutMs = PROBE_TIMEOUT_MS) {
 	return new Promise((resolvePromise, rejectPromise) => {
 		const req = http.request({
-			host: "127.0.0.1",
+			host: address,
 			port,
 			path,
 			method: "GET",
 			agent: false,
 			headers: { authorization: `Bearer ${token}` },
-			timeout: PROBE_TIMEOUT_MS
+			timeout: timeoutMs
 		}, (res) => {
 			const chunks = [];
 			res.setEncoding("utf8");
@@ -13414,6 +13440,11 @@ function loopbackGet(port, path, token) {
 function nonEmptyString(value) {
 	return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
+function loopbackAddressOf(value) {
+	const address = nonEmptyString(value);
+	if (address === null) return null;
+	return address === "127.0.0.1" || address === "::1" || address === "localhost" ? address : null;
+}
 async function readJsonSafe(filePath) {
 	try {
 		const parsed = JSON.parse(await readFile(filePath, "utf8"));
@@ -13422,16 +13453,38 @@ async function readJsonSafe(filePath) {
 		return null;
 	}
 }
-async function probeDoorRecord(record, expectedKind, fallbackHost) {
-	if (record === null || record["kind"] !== expectedKind) return null;
+/**
+* One discovery record, read tolerantly: the kind is required only for the legacy locations, whose
+* shape was pinned before the unified directory existed; a record in the unified directory is judged
+* by the fields every door carries (`pid`, `port`, `token`), never by its host kind — that is what
+* lets a host this engine has never heard of join the scan without a core change.
+*/
+function candidateOf(record, requireKind, fallbackHost) {
+	if (record === null) return null;
+	if (requireKind !== null && record["kind"] !== requireKind) return null;
 	const pid = record["pid"];
 	const port = record["port"];
 	const token = record["token"];
 	if (typeof pid !== "number" || !Number.isInteger(pid) || pid < 1 || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== "string" || token.length === 0) return null;
-	if (!pidIsAlive(pid)) return null;
+	const declaredAddress = loopbackAddressOf(record["address"]);
+	const legacyHost = loopbackAddressOf(record["host"]);
+	const address = declaredAddress ?? legacyHost ?? (record["address"] === void 0 ? "127.0.0.1" : null);
+	if (address === null) return null;
+	const recordHost = nonEmptyString(record["host"]);
+	return {
+		pid,
+		port,
+		token,
+		address,
+		namedHost: (recordHost !== null && legacyHost === null ? recordHost : null) ?? fallbackHost,
+		startedAt: nonEmptyString(record["startedAt"]) ?? ""
+	};
+}
+async function probeCandidate(candidate) {
+	if (!pidIsAlive(candidate.pid)) return null;
 	let health;
 	try {
-		health = await loopbackGet(port, "/health", token);
+		health = await loopbackGet(candidate.address, candidate.port, "/health", candidate.token);
 	} catch {
 		return null;
 	}
@@ -13444,69 +13497,213 @@ async function probeDoorRecord(record, expectedKind, fallbackHost) {
 	} catch {
 		return null;
 	}
-	if (body["ok"] !== true || body["pid"] !== pid) return null;
+	if (body["ok"] !== true || body["pid"] !== candidate.pid) return null;
+	const host = nonEmptyString(body["host"]) ?? candidate.namedHost;
+	if (host === null) return null;
+	const rawDefault = body["defaultModel"];
+	const defaultModel = nonEmptyString(rawDefault) ?? (rawDefault !== null && typeof rawDefault === "object" && !Array.isArray(rawDefault) ? nonEmptyString(rawDefault["id"]) : null);
+	const capabilities = Array.isArray(body["capabilities"]) ? body["capabilities"].map(nonEmptyString).filter((word) => word !== null) : [];
+	const requireExplicitModel = typeof body["requireExplicitModel"] === "boolean" ? body["requireExplicitModel"] : null;
 	return {
-		host: nonEmptyString(body["host"]) ?? fallbackHost,
-		pid,
-		port,
-		modelFormat: nonEmptyString(body["modelFormat"]),
-		modelExample: nonEmptyString(body["modelExample"]),
-		defaultModel: nonEmptyString(body["defaultModel"])
+		capability: {
+			host,
+			pid: candidate.pid,
+			port: candidate.port,
+			modelFormat: nonEmptyString(body["modelFormat"]),
+			modelExample: nonEmptyString(body["modelExample"]),
+			defaultModel,
+			capabilities,
+			requireExplicitModel
+		},
+		token: candidate.token,
+		address: candidate.address,
+		startedAt: candidate.startedAt
 	};
 }
-async function probeAntigravityHost(home, env) {
-	const explicit = nonEmptyString(env.SW_SIDECAR_DISCOVERY_FILE);
-	const candidates = explicit !== null ? [explicit] : [join(home, ".gemini", "antigravity", "plugin_data", "antigravity-superworker", "sidecar-discovery.json"), join(home, ".gemini", "config", "plugins", "antigravity-superworker", "data", "sidecar-discovery.json")];
-	for (const file of candidates) {
-		const cap = await probeDoorRecord(await readJsonSafe(file), "superworker-sidecar", "antigravity");
-		if (cap !== null) return cap;
-	}
-	return null;
-}
-async function probeDshHost(home, env) {
-	const explicitFile = nonEmptyString(env.SW_DSH_DOOR_FILE);
-	if (explicitFile !== null) return probeDoorRecord(await readJsonSafe(explicitFile), "superworker-dsh-door", "dsh");
-	const explicitDir = nonEmptyString(env.SW_DSH_DOORS_DIR);
-	const dshHome = nonEmptyString(env.DSH_HOME);
-	const doorsDir = explicitDir ?? (dshHome !== null ? join(dshHome, "superworker", "doors") : join(home, ".dsh", "superworker", "doors"));
-	let entries;
+async function jsonFilesIn(dir) {
 	try {
-		entries = (await readdir(doorsDir)).filter((name) => name.endsWith(".json"));
+		return (await readdir(dir)).filter((name) => name.endsWith(".json")).map((name) => join(dir, name));
 	} catch {
-		return null;
+		return [];
 	}
-	const records = [];
-	for (const name of entries) {
-		const record = await readJsonSafe(join(doorsDir, name));
-		if (record === null || record["kind"] !== "superworker-dsh-door") continue;
-		const startedAt = nonEmptyString(record["startedAt"]) ?? "";
-		records.push({
-			startedAt,
-			record
+}
+/**
+* Every door record this machine holds, from the unified directory plus the two legacy locations
+* (the old DSH door directory and the Antigravity sidecar discovery files). A record double-written
+* to both locations has the same pid, port and token, so that shape is folded once before any
+* `/health` request is made; the host/process/port key folds the rest after the probes.
+*/
+async function collectCandidates(home, homeDir, env) {
+	const byIdentity = /* @__PURE__ */ new Map();
+	const add = (candidate) => {
+		if (candidate === null) return;
+		const key = `${candidate.pid}:${candidate.port}:${candidate.token}`;
+		if (!byIdentity.has(key)) byIdentity.set(key, candidate);
+	};
+	for (const file of await jsonFilesIn(globalDoorsDir(homeDir))) add(candidateOf(await readJsonSafe(file), null, null));
+	const explicitDshFile = nonEmptyString(env.SW_DSH_DOOR_FILE);
+	if (explicitDshFile !== null) add(candidateOf(await readJsonSafe(explicitDshFile), "superworker-dsh-door", "dsh"));
+	else {
+		const explicitDshDir = nonEmptyString(env.SW_DSH_DOORS_DIR);
+		const dshHome = nonEmptyString(env.DSH_HOME);
+		const dshDoorsDir = explicitDshDir ?? (dshHome !== null ? join(dshHome, "superworker", "doors") : join(home, ".dsh", "superworker", "doors"));
+		for (const file of await jsonFilesIn(dshDoorsDir)) add(candidateOf(await readJsonSafe(file), "superworker-dsh-door", "dsh"));
+	}
+	const explicitSidecar = nonEmptyString(env.SW_SIDECAR_DISCOVERY_FILE);
+	const sidecarFiles = explicitSidecar !== null ? [explicitSidecar] : [join(home, ".gemini", "antigravity", "plugin_data", "antigravity-superworker", "sidecar-discovery.json"), join(home, ".gemini", "config", "plugins", "antigravity-superworker", "data", "sidecar-discovery.json")];
+	for (const file of sidecarFiles) add(candidateOf(await readJsonSafe(file), "superworker-sidecar", "antigravity"));
+	return [...byIdentity.values()];
+}
+async function discoverProbedHosts(homeDir, env = process.env) {
+	const candidates = await collectCandidates(homeDir ?? nonEmptyString(env.HOME) ?? nonEmptyString(env.USERPROFILE) ?? homedir(), homeDir, env);
+	const probed = (await Promise.all(candidates.map((candidate) => probeCandidate(candidate)))).filter((item) => item !== null);
+	probed.sort((a, b) => a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0);
+	const seen = /* @__PURE__ */ new Set();
+	const out = [];
+	for (const host of probed) {
+		const key = `${host.capability.host}:${host.capability.pid}:${host.capability.port}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(host);
+	}
+	return out;
+}
+function defaultModelOf(value) {
+	if (value === null || value === void 0) return null;
+	if (typeof value === "string") {
+		const id = nonEmptyString(value);
+		return id === null ? null : {
+			id,
+			label: id
+		};
+	}
+	if (typeof value !== "object" || Array.isArray(value)) return null;
+	const held = value;
+	const id = nonEmptyString(held["id"]);
+	if (id === null) return null;
+	return {
+		id,
+		label: nonEmptyString(held["label"]) ?? id
+	};
+}
+function modelsOf(value) {
+	if (!Array.isArray(value)) return [];
+	const out = [];
+	for (const entry of value) {
+		if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
+		const held = entry;
+		const id = nonEmptyString(held["id"]);
+		if (id === null) continue;
+		const group = nonEmptyString(held["group"]);
+		out.push({
+			id,
+			label: nonEmptyString(held["label"]) ?? id,
+			...group === null ? {} : { group }
 		});
 	}
-	records.sort((a, b) => a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0);
-	for (const { record } of records) {
-		const cap = await probeDoorRecord(record, "superworker-dsh-door", "dsh");
-		if (cap !== null) return cap;
-	}
-	return null;
+	return out;
 }
-async function discoverOnlineHosts(homeDir, env = process.env) {
-	const home = homeDir ?? nonEmptyString(env.HOME) ?? nonEmptyString(env.USERPROFILE) ?? homedir();
-	return (await Promise.all([probeAntigravityHost(home, env), probeDshHost(home, env)])).filter((item) => item !== null);
+/**
+* Ask one host for its live model list, only that host. A host that does not serve `/models`
+* (or refuses the answer) degrades to what its `/health` already said: its default model and the
+* format hint, with `supported: false` and `complete: false`.
+*/
+async function fetchHostModels(host, timeoutMs = MODELS_TIMEOUT_MS) {
+	const capability = host.capability;
+	const degraded = (detail) => ({
+		host: capability.host,
+		supported: false,
+		defaultModel: capability.defaultModel === null ? null : {
+			id: capability.defaultModel,
+			label: capability.defaultModel
+		},
+		models: [],
+		complete: false,
+		modelFormat: capability.modelFormat,
+		modelExample: capability.modelExample,
+		requireExplicitModel: capability.requireExplicitModel,
+		detail
+	});
+	let answer;
+	try {
+		answer = await loopbackGet(host.address, capability.port, "/models", host.token, timeoutMs);
+	} catch (error) {
+		return degraded(`GET /models did not answer: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (answer.status === 404) return degraded("the host does not implement GET /models");
+	if (answer.status !== 200) return degraded(`GET /models answered HTTP ${answer.status}`);
+	let body;
+	try {
+		const parsed = JSON.parse(answer.text);
+		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return degraded("GET /models returned a non-object body");
+		body = parsed;
+	} catch {
+		return degraded("GET /models returned invalid JSON");
+	}
+	if (body["ok"] !== true) return degraded("GET /models refused the query");
+	return {
+		host: nonEmptyString(body["host"]) ?? capability.host,
+		supported: true,
+		defaultModel: defaultModelOf(body["defaultModel"]),
+		models: modelsOf(body["models"]),
+		complete: body["complete"] === true,
+		modelFormat: capability.modelFormat,
+		modelExample: capability.modelExample,
+		requireExplicitModel: capability.requireExplicitModel
+	};
+}
+function hostLines(host, lines, indent) {
+	if (host.modelFormat !== null) lines.push(`${indent}modelFormat:  ${host.modelFormat}`);
+	if (host.modelExample !== null) lines.push(`${indent}modelExample: ${host.modelExample}`);
+	lines.push(`${indent}defaultModel: ${host.defaultModel ?? "(host default)"}`);
+	if (host.capabilities.length > 0) lines.push(`${indent}capabilities: ${host.capabilities.join(", ")}`);
+	if (host.requireExplicitModel !== null) lines.push(`${indent}requireExplicitModel: ${host.requireExplicitModel}`);
+}
+function modelLabelOf(model) {
+	return model.label === model.id ? model.id : `${model.label} (${model.id})`;
 }
 const hostsVerb = run("hosts", async (call) => {
 	const { values, io } = call;
-	const hosts = await discoverOnlineHosts(io.homeDir);
+	const probed = await discoverProbedHosts(io.homeDir);
+	const hosts = probed.map((entry) => entry.capability);
+	const wanted = typeof values.models === "string" && values.models.trim().length > 0 ? values.models.trim() : void 0;
+	if (wanted !== void 0) {
+		const target = probed.find((entry) => entry.capability.host === wanted);
+		if (target === void 0) {
+			if (values.json === true) return { stdout: pyIndented({
+				hosts: [],
+				models: null
+			}) };
+			return { stdout: `no online host named ${wanted} was discovered on this machine.` };
+		}
+		const reading = await fetchHostModels(target);
+		if (values.json === true) return { stdout: pyIndented({
+			hosts: [target.capability],
+			models: reading
+		}) };
+		const lines = [`Online host ${target.capability.host} (pid ${target.capability.pid}, port ${target.capability.port}):`];
+		hostLines(target.capability, lines, "  ");
+		if (reading.supported) {
+			lines.push("  models:");
+			if (reading.models.length === 0) lines.push("    (no models reported)");
+			for (const model of reading.models) lines.push(`    ${model.id}  ${model.label}${model.group === void 0 ? "" : `  [${model.group}]`}`);
+			if (reading.defaultModel !== null) lines.push(`  defaultModel: ${modelLabelOf(reading.defaultModel)}`);
+			lines.push(`  complete: ${reading.complete}`);
+		} else {
+			lines.push("  models: unavailable (falling back to /health)");
+			if (reading.detail !== void 0) lines.push(`  detail: ${reading.detail}`);
+			if (reading.defaultModel !== null) lines.push(`  defaultModel: ${modelLabelOf(reading.defaultModel)}`);
+			if (reading.modelFormat !== null) lines.push(`  modelFormat: ${reading.modelFormat}`);
+			if (reading.modelExample !== null) lines.push(`  modelExample: ${reading.modelExample}`);
+		}
+		return { stdout: lines.join("\n") };
+	}
 	if (values.json === true) return { stdout: pyIndented({ hosts }) };
 	if (hosts.length === 0) return { stdout: "no online superworker hosts discovered on this machine." };
 	const lines = ["Online hosts:"];
 	for (const h of hosts) {
 		lines.push(`  ${h.host}  (pid ${h.pid}, port ${h.port})`);
-		if (h.modelFormat !== null) lines.push(`    modelFormat:  ${h.modelFormat}`);
-		if (h.modelExample !== null) lines.push(`    modelExample: ${h.modelExample}`);
-		lines.push(`    defaultModel: ${h.defaultModel ?? "(host default)"}`);
+		hostLines(h, lines, "    ");
 	}
 	return { stdout: lines.join("\n") };
 });
@@ -14143,4 +14340,4 @@ function normalize(answer) {
 		stderr: streamText(answer.stderr)
 	};
 }
-export { BUILTIN_KNOBS, everyRow as COMMANDS, CONSULT_PROMPT, DEFAULT_STARTER_PRESET, groupRows as GROUPS, LEGACY_DIR_NAME, LONG_RESULT_LIMIT, PLUGIN_SKILL_FILE, RECORD_DIR_NAME, SIGNALS_DIR_NAME, STARTER_PRESETS, STARTER_PRESET_KNOB, STARTER_PRESET_NAMES, SimulatedExecutor, UNASSIGNED_PROMPT, acceptedLayers, answer, declaredKnobSpecs, describe, effectiveGlobalStarterFields, globalStarterPreset, hasLegacyRecord, helpText, isRecognizableLegacyRecord, knobSpecs, legacyRecordDir, loadPlugins, longResultPointerOf, migrationPreconditions, open, parse, projectRootOf, skillFolders, skillProblems, specOf, starterPresetStanding, topHelp, usageError };
+export { BUILTIN_KNOBS, everyRow as COMMANDS, CONSULT_PROMPT, DEFAULT_STARTER_PRESET, groupRows as GROUPS, LEGACY_DIR_NAME, LONG_RESULT_LIMIT, PLUGIN_SKILL_FILE, RECORD_DIR_NAME, SIGNALS_DIR_NAME, STARTER_PRESETS, STARTER_PRESET_KNOB, STARTER_PRESET_NAMES, SimulatedExecutor, UNASSIGNED_PROMPT, acceptedLayers, answer, declaredKnobSpecs, describe, effectiveGlobalStarterFields, globalDoorPath, globalDoorsDir, globalStarterPreset, hasLegacyRecord, helpText, isRecognizableLegacyRecord, knobSpecs, legacyRecordDir, loadPlugins, longResultPointerOf, migrationPreconditions, open, parse, projectRootOf, skillFolders, skillProblems, specOf, starterPresetStanding, topHelp, usageError };

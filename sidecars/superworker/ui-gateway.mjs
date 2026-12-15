@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -24,6 +25,21 @@ import { THEME_STYLESHEET } from './ui-theme.mjs'
  */
 
 const MAX_BODY_BYTES = 1_000_000
+
+/**
+ * Hot-read `requireExplicitModel` from `<dataDir>/ui-prefs.json` on each inbound request.
+ * Defaults to `true` when absent, unreadable, or carrying a non-boolean value.
+ */
+export function readRequireExplicitModelPrefSync(dataDir) {
+  if (typeof dataDir !== 'string' || dataDir.length === 0) return true
+  try {
+    const parsed = JSON.parse(readFileSync(join(dataDir, 'ui-prefs.json'), 'utf8'))
+    const value = parsed?.fields?.requireExplicitModel
+    return typeof value === 'boolean' ? value : true
+  } catch {
+    return true
+  }
+}
 
 /** The entry pages, aux pane first. The sidecar declares both in `sidecar.json`. */
 export const UI_PAGES = ['/', '/full']

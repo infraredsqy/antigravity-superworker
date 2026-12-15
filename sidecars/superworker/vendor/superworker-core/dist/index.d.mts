@@ -618,6 +618,15 @@ interface RecordPaths {
   readonly sessionsDir: string;
 }
 /**
+ * The unified local host-door directory: `<home>/.superworker/doors/`. Every host writes its own
+ * door file here (`<host>-<pid>.json`), so discovery scans one directory instead of knowing each
+ * host's private location. The dedicated `SW_DOORS_DIR` switch wins over everything; otherwise the
+ * explicit home option wins over `SUPERWORKER_HOME_DIR`, and this machine's user home is the default.
+ */
+export declare function globalDoorsDir(homeDir?: string): string;
+/** One host's own unified door file: `<doors>/<host>-<pid>.json`. */
+export declare function globalDoorPath(host: string, pid: number, homeDir?: string): string;
+/**
  * The record tree's own locations as one read: the directory spellings, plus the two file builders a
  * caller prints (a refusal naming the ticket it expected, a dispatch naming the prompt it wrote). A
  * caller that has to print a location asks here instead of spelling `.superworker` itself — the layout stays in

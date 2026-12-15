@@ -167,6 +167,7 @@ test('reverse DSH face: the sidecar drives a fake DSH door end to end; offline s
     SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
     SW_SIDECAR_STDIN_SHUTDOWN: '1',
     SW_DSH_DOORS_DIR: doorsDir,
+    SW_DOORS_DIR: join(root, 'ag-doors'),
   })
 
   try {
@@ -266,6 +267,7 @@ test('reverse DSH face: the sidecar drives a fake DSH door end to end; offline s
       SW_SIDECAR_DATA_DIR: join(offlineRoot, 'data'),
       SW_SIDECAR_STDIN_SHUTDOWN: '1',
       SW_DSH_DOORS_DIR: join(offlineRoot, 'doors'),
+      SW_DOORS_DIR: join(offlineRoot, 'ag-doors'),
     })
     await within(offlineSidecar.ready, 5000, 'offline sidecar never became ready')
     const offlineDiscovery = JSON.parse(await readFile(join(offlineRoot, 'sidecar-discovery.json'), 'utf8'))
@@ -305,6 +307,7 @@ test('one sidecar, both directions: the DSH→AG and AG→DSH roads answer the s
     SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
     SW_SIDECAR_STDIN_SHUTDOWN: '1',
     SW_DSH_DOORS_DIR: join(root, 'doors'),
+    SW_DOORS_DIR: join(root, 'ag-doors'),
   })
 
   try {
@@ -314,7 +317,7 @@ test('one sidecar, both directions: the DSH→AG and AG→DSH roads answer the s
     assert.equal(registered.body.ok, true)
 
     // The DSH → AG road: the executor session envelope.
-    const agSession = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'hold the node on AG' })
+    const agSession = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'hold the node on AG', model: 'flash' })
     assert.equal(agSession.body.ok, true)
     assert.equal(agSession.body.session.state, 'idle')
     // The AG → DSH road: the adapter session envelope, the same pinned shape.
@@ -340,6 +343,89 @@ test('one sidecar, both directions: the DSH→AG and AG→DSH roads answer the s
 
     const shutdown = await request(port, token, 'POST', '/shutdown', {})
     assert.equal(shutdown.body.ok, true)
+    assert.equal(await within(sidecar.exitedPromise, 5000, 'sidecar never exited'), 0)
+  } finally {
+    if (!sidecar.exited()) sidecar.child.kill()
+    await fake.stop()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('AG -> DSH surfaces model_required from DSH inbound door cleanly across /dsh/sessions/create and /conduct/advance', async () => {
+  const fake = await startFakeDshDoor({ pid: process.pid, token: DOOR_TOKEN, requireExplicitModel: true })
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-dsh-model-req-'))
+  const doorsDir = join(root, 'doors')
+  const agDoorsDir = join(root, 'ag-doors')
+  const project = join(root, 'project')
+  await mkdir(project, { recursive: true })
+  const executorScript = join(root, 'executor-fake.mjs')
+  await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
+  const discoveryFile = join(root, 'runtime', 'sidecar-discovery.json')
+  const dataDir = join(root, 'data')
+  await layDoorFile(doorsDir, fake.port())
+
+  const core = await import('../sidecars/superworker/vendor/superworker-core/dist/index.mjs')
+  const engine = core.open(project, { homeDir: join(root, 'engine-home') })
+  await engine.ledger.init()
+  const node = await engine.ledger.dag.add({ title: 'cross-host DSH node', mode: 'auto' })
+  await engine.ledger.cycles.start({ id: 'guard', title: 'Guard', nodes: [node.id] })
+
+  const sidecar = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
+    SW_SIDECAR_DATA_DIR: dataDir,
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SW_DSH_DOORS_DIR: doorsDir,
+    SW_DOORS_DIR: agDoorsDir,
+    SW_CONDUCTOR_HOME_DIR: join(root, 'engine-home'),
+  })
+
+  try {
+    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    const { port, token } = JSON.parse(await readFile(discoveryFile, 'utf8'))
+    await request(port, token, 'POST', '/projects/register', { path: project })
+
+    const reverseRefused = await request(port, token, 'POST', '/dsh/sessions/create', {
+      path: project,
+      prompt: 'run without model',
+    })
+    assert.equal(reverseRefused.status, 200)
+    assert.equal(reverseRefused.body.ok, false)
+    assert.equal(reverseRefused.body.error, 'model_required')
+    if (validate) {
+      assert.deepEqual(validate(await schemaOf('control-plane-response'), reverseRefused.body), [])
+    }
+
+    const conductRefused = await request(port, token, 'POST', '/conduct/advance', {
+      root: project,
+      cycle: 'guard',
+      host: 'dsh',
+    })
+    assert.equal(conductRefused.status, 200)
+    assert.equal(conductRefused.body.ok, false)
+    assert.equal(conductRefused.body.error, 'model_required')
+
+    const dispatchRefused = await request(port, token, 'POST', '/conduct/dispatch', {
+      root: project,
+      cycle: 'guard',
+      node: node.id,
+      host: 'dsh',
+    })
+    assert.equal(dispatchRefused.status, 200)
+    assert.equal(dispatchRefused.body.ok, false)
+    assert.equal(dispatchRefused.body.error, 'model_required')
+
+    const allowed = await request(port, token, 'POST', '/dsh/sessions/create', {
+      path: project,
+      prompt: 'run with explicit model',
+      model: 'zhipu/glm-5.3-flash',
+    })
+    assert.equal(allowed.status, 200)
+    assert.equal(allowed.body.ok, true)
+    assert.equal(allowed.body.session.state, 'created')
+
+    const shutdown = await request(port, token, 'POST', '/shutdown', {})
+    assert.equal(shutdown.status, 200)
     assert.equal(await within(sidecar.exitedPromise, 5000, 'sidecar never exited'), 0)
   } finally {
     if (!sidecar.exited()) sidecar.child.kill()

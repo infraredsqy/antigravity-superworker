@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
+import { answer, open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
 
 /**
  * The sidecar control plane, driven end to end the way the host drives it: a real child process on
@@ -175,6 +175,7 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
   const executorScript = join(root, 'executor-fake.mjs')
   await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
   const discoveryFile = join(root, 'runtime', 'sidecar-discovery.json')
+  const doorsDir = join(root, 'doors')
   const dataDir = join(root, 'data')
 
   const sidecar = startSidecar({
@@ -182,6 +183,7 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
     SW_SIDECAR_DATA_DIR: dataDir,
     SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
     SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SW_DOORS_DIR: doorsDir,
   })
   const { child } = sidecar
 
@@ -198,11 +200,23 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
     assert.ok(typeof discovery.token === 'string' && discovery.token.length >= 16, 'per-process token')
     assert.match(discovery.startedAt, SECONDS_SHAPE)
     if (validate) assert.deepEqual(validate(await schemaOf('sidecar-discovery'), discovery), [])
+    const unifiedDoorFile = join(doorsDir, `antigravity-${child.pid}.json`)
+    assert.equal(existsSync(unifiedDoorFile), true, 'unified door file written beside discovery file')
+    const unifiedDoor = JSON.parse(await readFile(unifiedDoorFile, 'utf8'))
+    assert.equal(unifiedDoor.kind, 'superworker-door')
+    assert.equal(unifiedDoor.host, 'antigravity')
+    assert.equal(unifiedDoor.address, '127.0.0.1')
+    assert.equal(unifiedDoor.pid, child.pid)
+    assert.equal(unifiedDoor.port, discovery.port)
+    assert.equal(unifiedDoor.token, discovery.token)
+    assert.equal(unifiedDoor.startedAt, discovery.startedAt)
+    if (validate) assert.deepEqual(validate(await schemaOf('door'), unifiedDoor), [])
     const { port, token } = discovery
 
     // ── every route refuses a missing or wrong token before anything else runs ──
     for (const [method, path] of [
       ['GET', '/health'],
+      ['GET', '/models'],
       ['POST', '/projects/register'],
       ['POST', '/sessions/create'],
       ['POST', '/sessions/wake'],
@@ -216,6 +230,8 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
     }
     const wrongToken = await request(port, 'not-the-token'.padEnd(32, 'x'), 'GET', '/health')
     assert.equal(wrongToken.status, 401)
+    const modelsWrongMethod = await request(port, token, 'POST', '/models', {})
+    assert.equal(modelsWrongMethod.status, 405)
 
     // ── health contract ──
     const health = await request(port, token, 'GET', '/health')
@@ -225,7 +241,10 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
     assert.equal(health.body.pid, child.pid)
     assert.ok(health.body.uptimeMs >= 0)
     assert.equal(health.body.sessions, 0)
-    if (validate) assert.deepEqual(validate(await schemaOf('control-plane-response'), health.body), [])
+    assert.deepEqual(health.body.capabilities, ['models'])
+    assert.equal(health.body.requireExplicitModel, true)
+    const { capabilities: _cap, requireExplicitModel: _reqModel, ...baseHealth } = health.body
+    if (validate) assert.deepEqual(validate(await schemaOf('control-plane-response'), baseHealth), [])
 
     // ── project registration: refusals, success, idempotence ──
     const relative = await request(port, token, 'POST', '/projects/register', { path: 'relative/path' })
@@ -243,7 +262,7 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
     assert.equal(registeredAgain.body.project.registeredAt, registered.body.project.registeredAt)
 
     // ── session creation is refused while the project holds no record tree ──
-    const early = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'hold the next node' })
+    const early = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'hold the next node', model: 'flash' })
     assert.equal(early.status, 200)
     assert.equal(early.body.ok, false)
     assert.equal(early.body.error, 'project_records_unreadable')
@@ -321,6 +340,7 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
     const code = await within(sidecar.exitedPromise, 5000, 'sidecar never exited')
     assert.equal(code, 0)
     assert.equal(existsSync(discoveryFile), false, 'discovery file removed at exit')
+    assert.equal(existsSync(unifiedDoorFile), false, 'unified door file removed at exit')
     assert.equal(existsSync(join(dataDir, 'sessions.json')), true, 'session registry persists')
     assert.equal(existsSync(join(dataDir, 'projects.json')), true, 'project registry persists')
   } finally {
@@ -349,6 +369,7 @@ test('sidecar refuses to start while the discovery file records a live process',
         ...process.env,
         SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
         SW_SIDECAR_DATA_DIR: join(root, 'data'),
+        SW_DOORS_DIR: join(root, 'doors'),
       },
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
@@ -374,6 +395,7 @@ test('inboundDoor defaults to true and hot-toggles discovery file and external i
   const executorScript = join(root, 'executor-fake.mjs')
   await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
   const discoveryFile = join(root, 'runtime', 'sidecar-discovery.json')
+  const doorsDir = join(root, 'doors')
   const dataDir = join(root, 'data')
 
   const sidecar = startSidecar({
@@ -381,8 +403,10 @@ test('inboundDoor defaults to true and hot-toggles discovery file and external i
     SW_SIDECAR_DATA_DIR: dataDir,
     SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
     SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SW_DOORS_DIR: doorsDir,
   })
   const { child } = sidecar
+  const unifiedDoorFile = join(doorsDir, `antigravity-${child.pid}.json`)
 
   const uiPortOf = () => {
     const match = /\{"event":"ui-ready"[^\n]*\}/.exec(sidecar.stderr())
@@ -419,24 +443,27 @@ test('inboundDoor defaults to true and hot-toggles discovery file and external i
     assert.equal(offRes.body.ok, true)
     await within(
       (async () => {
-        while (existsSync(discoveryFile)) await delay(20)
+        while (existsSync(discoveryFile) || existsSync(unifiedDoorFile)) await delay(20)
       })(),
       5000,
-      'discovery file was not removed when inboundDoor turned off',
+      'discovery and unified door files were not removed when inboundDoor turned off',
     )
 
     // External inbound routes return 403 inbound_door_disabled
     const regOff = await request(port, token, 'POST', '/projects/register', { path: project })
     assert.equal(regOff.status, 403)
     assert.equal(regOff.body.error, 'inbound_door_disabled')
-    const createOff = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'x' })
+    const createOff = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'x', model: 'flash' })
     assert.equal(createOff.status, 403)
     assert.equal(createOff.body.error, 'inbound_door_disabled')
 
-    // /health and /conduct/stop remain active
+    // /health, /models, and /conduct/stop remain active
     const healthOff = await request(port, token, 'GET', '/health')
     assert.equal(healthOff.status, 200)
     assert.equal(healthOff.body.ok, true)
+    const modelsOff = await request(port, token, 'GET', '/models')
+    assert.equal(modelsOff.status, 200)
+    assert.equal(modelsOff.body.ok, true)
     const stopNotice = await request(port, token, 'POST', '/conduct/stop', {
       sessionId: 'unknown-session',
       fullyIdle: true,
@@ -450,10 +477,10 @@ test('inboundDoor defaults to true and hot-toggles discovery file and external i
     assert.equal(onRes.body.ok, true)
     await within(
       (async () => {
-        while (!existsSync(discoveryFile)) await delay(20)
+        while (!existsSync(discoveryFile) || !existsSync(unifiedDoorFile)) await delay(20)
       })(),
       5000,
-      'discovery file was not restored when inboundDoor turned on',
+      'discovery and unified door files were not restored when inboundDoor turned on',
     )
     const reg2 = await request(port, token, 'POST', '/projects/register', { path: project })
     assert.equal(reg2.status, 200)
@@ -463,6 +490,383 @@ test('inboundDoor defaults to true and hot-toggles discovery file and external i
     await within(sidecar.exitedPromise, 5000, 'sidecar never exited')
   } finally {
     if (!sidecar.exited()) child.kill()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+function uiPortOf(sidecar) {
+  const match = /\{"event":"ui-ready"[^\n]*\}/.exec(sidecar.stderr())
+  if (!match) return null
+  try {
+    return JSON.parse(match[0]).port
+  } catch {
+    return null
+  }
+}
+
+async function waitForUiPort(sidecar) {
+  return within(
+    (async () => {
+      while (uiPortOf(sidecar) === null) await delay(20)
+      return uiPortOf(sidecar)
+    })(),
+    5000,
+    'ui never became ready',
+  )
+}
+
+test('GET /models queries LS GetAvailableModels via env, filters non-text/image models, and integrates with hosts --models antigravity', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-models-live-'))
+  const doorsDir = join(root, 'doors')
+  const project = join(root, 'project')
+  await mkdir(project, { recursive: true })
+  const engine = open(project, { homeDir: join(root, 'engine-home') })
+  await engine.ledger.init()
+
+  const lsToken = 'ls-csrf-token-123456'
+  const lsRequests = []
+  const lsServer = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      lsRequests.push({ url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') })
+      if (req.url !== '/exa.language_server_pb.LanguageServerService/GetAvailableModels') {
+        res.writeHead(404).end()
+        return
+      }
+      if (req.headers['x-codeium-csrf-token'] !== lsToken || req.headers['connect-protocol-version'] !== '1') {
+        res.writeHead(401).end()
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        imageGenerationModelIds: ['imagen-4-ultra'],
+        models: {
+          'gemini-4-argon-high': {
+            model: 'MODEL_PLACEHOLDER_M417',
+            displayName: 'Gemini 4 Argon (High)',
+            apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+            maxTokens: 1048576,
+          },
+          'claude-sonnet-5-5-medium': {
+            modelId: 'claude-sonnet-5-5-medium',
+            model: 'MODEL_PLACEHOLDER_M501',
+            displayName: 'Claude Sonnet 5.5 (Medium)',
+            apiProvider: 'API_PROVIDER_ANTHROPIC',
+            maxTokens: 200000,
+          },
+          'imagen-4-ultra': {
+            model: 'MODEL_PLACEHOLDER_IMG1',
+            displayName: 'Imagen 4 Ultra',
+            apiProvider: 'API_PROVIDER_GOOGLE',
+          },
+          'image-flag-model': {
+            model: 'MODEL_PLACEHOLDER_IMG2',
+            displayName: 'Image Flag Model',
+            isImageGeneration: true,
+          },
+          'audio-only-model': {
+            model: 'MODEL_PLACEHOLDER_AUDIO',
+            displayName: 'Audio Model',
+            outputModalities: ['AUDIO'],
+          },
+          'internal-tab': {
+            model: 'MODEL_CHAT_TAB_1',
+            displayName: 'Internal Tab',
+          },
+        },
+      }))
+    })
+  })
+  await new Promise((resolveListen) => lsServer.listen(0, '127.0.0.1', resolveListen))
+  const lsPort = lsServer.address().port
+
+  const executorScript = join(root, 'executor-fake.mjs')
+  await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
+  const discoveryFile = join(root, 'runtime', 'sidecar-discovery.json')
+  const dataDir = join(root, 'data')
+
+  const sidecar = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
+    SW_SIDECAR_DATA_DIR: dataDir,
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SW_DOORS_DIR: doorsDir,
+    ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${lsPort}`,
+    ANTIGRAVITY_CSRF_TOKEN: lsToken,
+    SW_AG_DEFAULT_MODEL: 'gemini-4-argon-high',
+  })
+
+  const savedEnv = {
+    SW_DOORS_DIR: process.env.SW_DOORS_DIR,
+    SW_SIDECAR_DISCOVERY_FILE: process.env.SW_SIDECAR_DISCOVERY_FILE,
+    SW_DSH_DOORS_DIR: process.env.SW_DSH_DOORS_DIR,
+    SW_DSH_DOOR_FILE: process.env.SW_DSH_DOOR_FILE,
+  }
+
+  try {
+    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    const { port, token } = JSON.parse(await readFile(discoveryFile, 'utf8'))
+
+    const modelsRes = await request(port, token, 'GET', '/models')
+    assert.equal(modelsRes.status, 200)
+    assert.equal(modelsRes.body.ok, true)
+    assert.equal(modelsRes.body.host, 'antigravity')
+    assert.equal(modelsRes.body.complete, true)
+    assert.deepEqual(modelsRes.body.defaultModel, { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' })
+    assert.deepEqual(modelsRes.body.models, [
+      { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)', group: 'Google' },
+      { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)', group: 'Anthropic' },
+    ])
+    assert.equal(lsRequests.length, 1)
+    if (validate) assert.deepEqual(validate(await schemaOf('models-response'), modelsRes.body), [])
+
+    // Also verify vendored `hosts --models antigravity --json` reads the unified door and live /models.
+    process.env.SW_DOORS_DIR = doorsDir
+    process.env.SW_SIDECAR_DISCOVERY_FILE = discoveryFile
+    process.env.SW_DSH_DOORS_DIR = join(root, 'no-dsh-doors')
+    delete process.env.SW_DSH_DOOR_FILE
+    const hostsOut = await answer(['hosts', '--models', 'antigravity', '--json'], { root: project, homeDir: join(root, 'engine-home') })
+    assert.equal(hostsOut.code, 0)
+    const parsedHosts = JSON.parse(hostsOut.stdout)
+    assert.equal(parsedHosts.hosts.length, 1)
+    assert.equal(parsedHosts.hosts[0].host, 'antigravity')
+    assert.deepEqual(parsedHosts.hosts[0].capabilities, ['models'])
+    assert.equal(parsedHosts.hosts[0].requireExplicitModel, true)
+    assert.equal(parsedHosts.models.supported, true)
+    assert.equal(parsedHosts.models.complete, true)
+    assert.deepEqual(parsedHosts.models.models, [
+      { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)', group: 'Google' },
+      { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)', group: 'Anthropic' },
+    ])
+
+    await request(port, token, 'POST', '/shutdown', {})
+    await within(sidecar.exitedPromise, 5000, 'sidecar never exited')
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    if (!sidecar.exited()) sidecar.child.kill()
+    lsServer.close()
+    lsServer.closeAllConnections?.()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('GET /models degrades gracefully when LS env is missing or LS RPC fails', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-models-degrade-'))
+  const executorScript = join(root, 'executor-fake.mjs')
+  await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
+
+  const failingLs = http.createServer((_req, res) => {
+    res.writeHead(500).end('boom')
+  })
+  await new Promise((resolveListen) => failingLs.listen(0, '127.0.0.1', resolveListen))
+  const failingPort = failingLs.address().port
+
+  // Case A: No LS env vars, with defaultModel set
+  const sidecarNoEnv = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: join(root, 'a', 'sidecar-discovery.json'),
+    SW_SIDECAR_DATA_DIR: join(root, 'a', 'data'),
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SW_DOORS_DIR: join(root, 'a', 'doors'),
+    ANTIGRAVITY_LS_ADDRESS: '',
+    ANTIGRAVITY_CSRF_TOKEN: '',
+    SW_AG_DEFAULT_MODEL: 'gemini-pro-orchestrator-neon',
+  })
+
+  // Case B: LS RPC returns HTTP 500, without defaultModel
+  const sidecarLsFail = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: join(root, 'b', 'sidecar-discovery.json'),
+    SW_SIDECAR_DATA_DIR: join(root, 'b', 'data'),
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SW_DOORS_DIR: join(root, 'b', 'doors'),
+    ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${failingPort}`,
+    ANTIGRAVITY_CSRF_TOKEN: 'token-123',
+    SW_AG_DEFAULT_MODEL: '',
+  })
+
+  try {
+    await within(sidecarNoEnv.ready, 5000, 'sidecarNoEnv never became ready')
+    const discA = JSON.parse(await readFile(join(root, 'a', 'sidecar-discovery.json'), 'utf8'))
+    const modelsA = await request(discA.port, discA.token, 'GET', '/models')
+    assert.equal(modelsA.status, 200)
+    assert.equal(modelsA.body.complete, false)
+    assert.deepEqual(modelsA.body.defaultModel, { id: 'gemini-pro-orchestrator-neon', label: 'gemini-pro-orchestrator-neon' })
+    assert.ok(modelsA.body.models.some((m) => m.id === 'gemini-pro-orchestrator-neon'))
+    assert.ok(modelsA.body.models.some((m) => m.id === 'flash'))
+    assert.ok(modelsA.body.models.some((m) => m.id === 'pro'))
+    assert.ok(modelsA.body.models.some((m) => m.id === 'flash_lite'))
+    if (validate) assert.deepEqual(validate(await schemaOf('models-response'), modelsA.body), [])
+
+    await within(sidecarLsFail.ready, 5000, 'sidecarLsFail never became ready')
+    const discB = JSON.parse(await readFile(join(root, 'b', 'sidecar-discovery.json'), 'utf8'))
+    const modelsB = await request(discB.port, discB.token, 'GET', '/models')
+    assert.equal(modelsB.status, 200)
+    assert.equal(modelsB.body.complete, false)
+    assert.equal(modelsB.body.defaultModel, null)
+    assert.deepEqual(modelsB.body.models.map((m) => m.id), ['flash_lite', 'flash', 'pro'])
+    if (validate) assert.deepEqual(validate(await schemaOf('models-response'), modelsB.body), [])
+
+    await request(discA.port, discA.token, 'POST', '/shutdown', {})
+    await request(discB.port, discB.token, 'POST', '/shutdown', {})
+    await within(sidecarNoEnv.exitedPromise, 5000, 'sidecarNoEnv exit')
+    await within(sidecarLsFail.exitedPromise, 5000, 'sidecarLsFail exit')
+  } finally {
+    if (!sidecarNoEnv.exited()) sidecarNoEnv.child.kill()
+    if (!sidecarLsFail.exited()) sidecarLsFail.child.kill()
+    failingLs.close()
+    failingLs.closeAllConnections?.()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('requireExplicitModel defaults to true, hot-reloads from ui-prefs.json, falls back on bad values, and does not block local dispatch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-req-model-'))
+  const project = join(root, 'project')
+  await mkdir(project, { recursive: true })
+  const engine = open(project, { homeDir: join(root, 'engine-home') })
+  await engine.ledger.init()
+  const node = await engine.ledger.dag.add({ title: 'local self-dispatch node', mode: 'auto' })
+  await engine.ledger.cycles.start({ id: 'local', title: 'Local', nodes: [node.id] })
+
+  const executorScript = join(root, 'executor-fake.mjs')
+  await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
+  const discoveryFile = join(root, 'runtime', 'sidecar-discovery.json')
+  const dataDir = join(root, 'data')
+
+  const sidecar = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
+    SW_SIDECAR_DATA_DIR: dataDir,
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SW_DOORS_DIR: join(root, 'doors'),
+    SW_CONDUCTOR_HOME_DIR: join(root, 'engine-home'),
+  })
+
+  try {
+    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    const uiPort = await waitForUiPort(sidecar)
+    const { port, token } = JSON.parse(await readFile(discoveryFile, 'utf8'))
+
+    await request(port, token, 'POST', '/projects/register', { path: project })
+
+    // Default true: /health says true, external /sessions/create without model is refused with model_required
+    const health1 = await request(port, token, 'GET', '/health')
+    assert.equal(health1.body.requireExplicitModel, true)
+
+    const refusedOmitted = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'no model' })
+    assert.equal(refusedOmitted.status, 200)
+    assert.equal(refusedOmitted.body.ok, false)
+    assert.equal(refusedOmitted.body.error, 'model_required')
+    if (validate) assert.deepEqual(validate(await schemaOf('control-plane-response'), refusedOmitted.body), [])
+
+    const refusedBlank = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'blank model', model: '   ' })
+    assert.equal(refusedBlank.status, 200)
+    assert.equal(refusedBlank.body.ok, false)
+    assert.equal(refusedBlank.body.error, 'model_required')
+
+    // Local self-dispatch via UI gateway does NOT require explicit model while requireExplicitModel is true
+    const localConsult = await request(uiPort, null, 'POST', '/api/ui/open', { root: project, kind: 'route' })
+    assert.equal(localConsult.status, 200)
+    assert.equal(localConsult.body.ok, true)
+    const localConduct = await request(uiPort, null, 'POST', '/api/ui/conduct', { root: project, action: 'advance', cycle: 'local' })
+    assert.equal(localConduct.status, 200)
+    assert.equal(localConduct.body.ok, true)
+    assert.equal(localConduct.body.sessions.length, 1)
+
+    // Explicit model passes external /sessions/create while gate is on
+    const explicitCreate = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'with model', model: 'flash' })
+    assert.equal(explicitCreate.status, 200)
+    assert.equal(explicitCreate.body.ok, true)
+
+    // Bad non-boolean value in ui-prefs.json falls back to true
+    await writeFile(join(dataDir, 'ui-prefs.json'), JSON.stringify({ revision: 1, fields: { requireExplicitModel: 'false' } }), 'utf8')
+    const healthBad = await request(port, token, 'GET', '/health')
+    assert.equal(healthBad.body.requireExplicitModel, true)
+    const refusedBad = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'still refused' })
+    assert.equal(refusedBad.body.ok, false)
+    assert.equal(refusedBad.body.error, 'model_required')
+
+    // Toggle requireExplicitModel -> false via UI prefs: hot-reloaded immediately without restart
+    const toggleOff = await request(uiPort, null, 'POST', '/api/ui/prefs', { field: 'requireExplicitModel', value: false })
+    assert.equal(toggleOff.status, 200)
+    assert.equal(toggleOff.body.ok, true)
+    const healthOff = await request(port, token, 'GET', '/health')
+    assert.equal(healthOff.body.requireExplicitModel, false)
+    const allowedNoModel = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'allowed now' })
+    assert.equal(allowedNoModel.status, 200)
+    assert.equal(allowedNoModel.body.ok, true)
+
+    // Toggle requireExplicitModel -> true via UI prefs: refuses again
+    await request(uiPort, null, 'POST', '/api/ui/prefs', { field: 'requireExplicitModel', value: true })
+    const refusedAgain = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'refused again' })
+    assert.equal(refusedAgain.body.ok, false)
+    assert.equal(refusedAgain.body.error, 'model_required')
+
+    await request(port, token, 'POST', '/shutdown', {})
+    await within(sidecar.exitedPromise, 5000, 'sidecar never exited')
+  } finally {
+    if (!sidecar.exited()) sidecar.child.kill()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('unified door respects SUPERWORKER_HOME_DIR, SW_DOORS_DIR, and ownership-safe cleanup on exit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-door-env-'))
+  const swHome = join(root, 'sw-home')
+  const overrideDoors = join(root, 'override-doors')
+  const executorScript = join(root, 'executor-fake.mjs')
+  await writeFile(executorScript, FAKE_EXECUTOR, 'utf8')
+
+  // 1. SUPERWORKER_HOME_DIR resolves <SUPERWORKER_HOME_DIR>/.superworker/doors/antigravity-<pid>.json
+  const sidecarHome = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: join(root, 'h', 'sidecar-discovery.json'),
+    SW_SIDECAR_DATA_DIR: join(root, 'h', 'data'),
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SUPERWORKER_HOME_DIR: swHome,
+    SW_DOORS_DIR: '',
+  })
+
+  // 2. SW_DOORS_DIR overrides SUPERWORKER_HOME_DIR; ownership check preserves foreign file on exit
+  const sidecarOverride = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: join(root, 'o', 'sidecar-discovery.json'),
+    SW_SIDECAR_DATA_DIR: join(root, 'o', 'data'),
+    SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
+    SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SUPERWORKER_HOME_DIR: swHome,
+    SW_DOORS_DIR: overrideDoors,
+  })
+
+  try {
+    await within(sidecarHome.ready, 5000, 'sidecarHome never became ready')
+    const homeDoorFile = join(swHome, '.superworker', 'doors', `antigravity-${sidecarHome.child.pid}.json`)
+    assert.equal(existsSync(homeDoorFile), true)
+    const homeDisc = JSON.parse(await readFile(join(root, 'h', 'sidecar-discovery.json'), 'utf8'))
+    await request(homeDisc.port, homeDisc.token, 'POST', '/shutdown', {})
+    await within(sidecarHome.exitedPromise, 5000, 'sidecarHome exit')
+    assert.equal(existsSync(homeDoorFile), false)
+
+    await within(sidecarOverride.ready, 5000, 'sidecarOverride never became ready')
+    const overrideDoorFile = join(overrideDoors, `antigravity-${sidecarOverride.child.pid}.json`)
+    assert.equal(existsSync(overrideDoorFile), true)
+    // Simulate foreign process replacing the file before exit; sidecar must leave foreign file alone.
+    await writeFile(
+      overrideDoorFile,
+      JSON.stringify({ kind: 'superworker-door', protocolVersion: '1', host: 'antigravity', pid: 999999, address: '127.0.0.1', port: 1, token: 'foreign-token-123456', startedAt: '2026-12-15T00:00:00Z' }),
+      'utf8',
+    )
+    const overrideDisc = JSON.parse(await readFile(join(root, 'o', 'sidecar-discovery.json'), 'utf8'))
+    await request(overrideDisc.port, overrideDisc.token, 'POST', '/shutdown', {})
+    await within(sidecarOverride.exitedPromise, 5000, 'sidecarOverride exit')
+    assert.equal(existsSync(overrideDoorFile), true, 'foreign-owned door file is preserved on exit')
+  } finally {
+    if (!sidecarHome.exited()) sidecarHome.child.kill()
+    if (!sidecarOverride.exited()) sidecarOverride.child.kill()
     await rm(root, { recursive: true, force: true })
   }
 })

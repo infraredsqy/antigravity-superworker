@@ -35,6 +35,7 @@ export async function startFakeDshDoor(options = {}) {
   }
   const goneIds = new Set(options.goneSessionIds ?? [])
   const usageReading = options.usageReading ?? { input: 15, cacheRead: 100, output: 6 }
+  let requireExplicitModel = options.requireExplicitModel === true
   const server = createServer((req, res) => {
     const chunks = []
     req.on('data', (chunk) => chunks.push(chunk))
@@ -59,7 +60,7 @@ export async function startFakeDshDoor(options = {}) {
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify(value))
       }
-      const doorRefuse = (code, detail) => answer({ ok: false, code, detail })
+      const doorRefuse = (code, detail) => answer({ ok: false, protocolVersion: '1', code, detail })
       const fault = options.fault?.()
       if (fault === 'not-json') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -74,6 +75,12 @@ export async function startFakeDshDoor(options = {}) {
           return
         }
         case 'POST /open': {
+          if (requireExplicitModel && (typeof body.model !== 'string' || body.model.trim().length === 0)) {
+            return doorRefuse(
+              'model_required',
+              'this host requires an explicit model on opens through the inbound door; name the model to run on, or turn requireExplicitModel off on the receiving host',
+            )
+          }
           state.opens.push({ ...body })
           if (fault === 'refuse') return doorRefuse('door/refused', 'not now')
           if (fault === 'wrong-shape') return answer({ ok: true, note: 'no session id here' })

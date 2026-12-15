@@ -13442,6 +13442,7 @@ var SuperworkerUI = (function(exports) {
 		configWidth: "configWidth",
 		dispatchHost: "dispatchHost",
 		inboundDoor: "inboundDoor",
+		requireExplicitModel: "requireExplicitModel",
 		antigravityLaunchCommand: "antigravityLaunchCommand",
 		antigravityApprovalHandling: "antigravityApprovalHandling"
 	};
@@ -13481,6 +13482,7 @@ var SuperworkerUI = (function(exports) {
 		configWidth: 920,
 		dispatchHost: "dsh",
 		inboundDoor: true,
+		requireExplicitModel: true,
 		antigravityLaunchCommand: "",
 		antigravityApprovalHandling: "warn"
 	};
@@ -13536,7 +13538,8 @@ var SuperworkerUI = (function(exports) {
 		disabledPlugins: PANEL_PREF_DEFAULTS.disabledPlugins,
 		guideSeen: PANEL_PREF_DEFAULTS.guideSeen,
 		guideVersions: PANEL_PREF_DEFAULTS.guideVersions,
-		inboundDoor: PANEL_PREF_DEFAULTS.inboundDoor
+		inboundDoor: PANEL_PREF_DEFAULTS.inboundDoor,
+		requireExplicitModel: PANEL_PREF_DEFAULTS.requireExplicitModel
 	};
 	function parseGuideVersions(raw) {
 		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return DEFAULT_PREFS.guideVersions;
@@ -13563,7 +13566,8 @@ var SuperworkerUI = (function(exports) {
 			disabledPlugins,
 			guideSeen: held[PANEL_PREF_FIELDS.guideSeen] === true,
 			guideVersions: parseGuideVersions(held[PANEL_PREF_FIELDS.guideVersions]),
-			inboundDoor: typeof held[PANEL_PREF_FIELDS.inboundDoor] === "boolean" ? held[PANEL_PREF_FIELDS.inboundDoor] : DEFAULT_PREFS.inboundDoor
+			inboundDoor: typeof held[PANEL_PREF_FIELDS.inboundDoor] === "boolean" ? held[PANEL_PREF_FIELDS.inboundDoor] : DEFAULT_PREFS.inboundDoor,
+			requireExplicitModel: typeof held[PANEL_PREF_FIELDS.requireExplicitModel] === "boolean" ? held[PANEL_PREF_FIELDS.requireExplicitModel] : DEFAULT_PREFS.requireExplicitModel
 		};
 	}
 	function prefsWriteOp(field, value) {
@@ -13852,6 +13856,8 @@ var SuperworkerUI = (function(exports) {
 		"settings.advanced.group.interop": "Cross-host interop",
 		"settings.interop.inbound.name": "Local cross-host interop",
 		"settings.interop.inbound.desc": "Allow other local Superworker hosts to dispatch and hand off nodes over the loopback door",
+		"settings.interop.requireModel.name": "Require an explicit model from other hosts",
+		"settings.interop.requireModel.desc": "Refuse an open that names no model (model_required) instead of falling back to this host’s default model",
 		"settings.cap.label": "Provides",
 		"settings.cap.tab": "Panel tab",
 		"settings.cap.skills": "Skills",
@@ -14394,6 +14400,8 @@ var SuperworkerUI = (function(exports) {
 		"settings.advanced.group.interop": "跨宿主协同",
 		"settings.interop.inbound.name": "本机跨宿主协同",
 		"settings.interop.inbound.desc": "允许本机其他 Superworker 宿主通过回环门协同派发与接力节点",
+		"settings.interop.requireModel.name": "跨宿主请求必须指定模型",
+		"settings.interop.requireModel.desc": "外部宿主未指定模型即拒收（model_required），不悄悄回落到本机默认模型",
 		"settings.cap.label": "包含能力",
 		"settings.cap.tab": "面板页",
 		"settings.cap.skills": "技能",
@@ -20039,6 +20047,7 @@ var SuperworkerUI = (function(exports) {
 		switch (field) {
 			case PANEL_PREF_FIELDS.disabledPlugins: return Array.isArray(value) && sameList(prefs.disabledPlugins, value);
 			case PANEL_PREF_FIELDS.inboundDoor: return prefs.inboundDoor === value;
+			case PANEL_PREF_FIELDS.requireExplicitModel: return prefs.requireExplicitModel === value;
 			default: return false;
 		}
 	}
@@ -20096,17 +20105,20 @@ var SuperworkerUI = (function(exports) {
 		const machineEntries = machine.load?.phase === "ok" && machine.load.reading.ok ? machine.load.reading.entries : {};
 		const disabledPluginsPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.disabledPlugins}`);
 		const inboundDoorPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.inboundDoor}`);
-		const resetPending = machine.pending.size > 0 || disabledPluginsPending || inboundDoorPending;
+		const requireExplicitModelPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.requireExplicitModel}`);
+		const resetPending = machine.pending.size > 0 || disabledPluginsPending || inboundDoorPending || requireExplicitModelPending;
 		return import_react.createElement("div", { className: "superworker-settings-page" }, import_react.createElement(PresetModeBar, { machine }), machineReady ? import_react.createElement(TokenFootprintBar, {
 			disabledPlugins: prefs.disabledPlugins,
 			entries: machineEntries
 		}) : null, import_react.createElement(ModulesTree, {
 			disabledPlugins: prefs.disabledPlugins,
 			inboundDoor: prefs.inboundDoor,
+			requireExplicitModel: prefs.requireExplicitModel,
 			machine,
 			machineEntries,
 			disabledPluginsPending,
 			inboundDoorPending,
+			requireExplicitModelPending,
 			resetPending,
 			write
 		}), snapshot.status === "unavailable" ? import_react.createElement("p", { className: "superworker-settings-msg" }, t("settings.unavailable", { ns: SETTINGS_NAMESPACE })) : null, snapshot.refused || prefTimeout ? import_react.createElement("p", {
@@ -20418,7 +20430,7 @@ var SuperworkerUI = (function(exports) {
 		const factory = PANEL_PREF_DEFAULTS.disabledPlugins;
 		const pluginsAtFactory = factory.length === disabledSet.size && factory.every((id) => disabledSet.has(id));
 		const anyGlobalEntry = Object.values(entries).some((entry) => entry.layer === "global");
-		const atFactory = pluginsAtFactory && props.inboundDoor === PANEL_PREF_DEFAULTS.inboundDoor && !anyGlobalEntry;
+		const atFactory = pluginsAtFactory && props.inboundDoor === PANEL_PREF_DEFAULTS.inboundDoor && props.requireExplicitModel === PANEL_PREF_DEFAULTS.requireExplicitModel && !anyGlobalEntry;
 		const issueInstalled = !disabledSet.has("issue");
 		const issueGated = gateOf("issue");
 		const issuePoolOn = entries["issue_pool"]?.value === "on";
@@ -20440,14 +20452,20 @@ var SuperworkerUI = (function(exports) {
 			title: t("settings.interop.inbound.name"),
 			desc: t("settings.interop.inbound.desc"),
 			tag: "experimental",
-			canExpand: false,
+			canExpand: true,
 			rightControl: import_react.createElement(SwitchButton, {
 				checked: props.inboundDoor,
 				label: t("settings.interop.inbound.name"),
 				pending: props.inboundDoorPending,
 				onClick: () => props.write(PANEL_PREF_FIELDS.inboundDoor, !props.inboundDoor)
 			})
-		}), import_react.createElement("div", { className: "superworker-settings-adv-group" }, t("settings.advanced.group.general")), import_react.createElement(CollapsibleModule, {
+		}, import_react.createElement("div", { className: `superworker-settings-sub-row${props.inboundDoor ? "" : " is-disabled"}${props.requireExplicitModelPending ? " is-pending" : ""}` }, import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, t("settings.interop.requireModel.name")), import_react.createElement("span", { className: "superworker-settings-desc" }, t("settings.interop.requireModel.desc"))), import_react.createElement(SwitchButton, {
+			checked: props.requireExplicitModel,
+			label: t("settings.interop.requireModel.name"),
+			disabled: !props.inboundDoor,
+			pending: props.requireExplicitModelPending,
+			onClick: () => props.write(PANEL_PREF_FIELDS.requireExplicitModel, !props.requireExplicitModel)
+		}))), import_react.createElement("div", { className: "superworker-settings-adv-group" }, t("settings.advanced.group.general")), import_react.createElement(CollapsibleModule, {
 			id: "core",
 			title: t("settings.core.name"),
 			desc: t("settings.core.desc"),
@@ -20735,6 +20753,7 @@ var SuperworkerUI = (function(exports) {
 				setResetStarted(true);
 				props.write(PANEL_PREF_FIELDS.disabledPlugins, [...factory]);
 				props.write(PANEL_PREF_FIELDS.inboundDoor, PANEL_PREF_DEFAULTS.inboundDoor);
+				props.write(PANEL_PREF_FIELDS.requireExplicitModel, PANEL_PREF_DEFAULTS.requireExplicitModel);
 				props.machine.resetAll();
 			}
 		}, t("settings.reset.confirm.apply")))) : null);

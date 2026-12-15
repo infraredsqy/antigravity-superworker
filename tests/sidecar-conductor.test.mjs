@@ -698,6 +698,7 @@ test('a plain Node child assembles the conductor: the panel door drives a line a
     SW_SIDECAR_EXECUTOR_SCRIPT: executorScript,
     SW_SIDECAR_TOKEN: TOKEN,
     SW_SIDECAR_STDIN_SHUTDOWN: '1',
+    SW_DOORS_DIR: join(root, 'doors'),
   })
   t.after(async () => {
     if (!sidecar.exited()) sidecar.child.kill()
@@ -851,4 +852,41 @@ test('per-node and per-cycle host routing: node > cycle > project > driving host
   assert.match(badRes.detail ?? '', /unsupported conduct host "codex"/)
   assert.equal(s.executor.created.length, 1)
   assert.equal(door.state.opens.length, 1)
+})
+
+test('conductor local AG dispatch runs without an explicit model even when DSH host requires explicit models', async (t) => {
+  const door = await startFakeDshDoor({ pid: process.pid, requireExplicitModel: true })
+  t.after(() => door.stop())
+  const doorFile = join(tmpdir(), `ag-sw-conduct-req-model-${process.pid}-${Date.now()}.json`)
+  await writeFile(
+    doorFile,
+    JSON.stringify({
+      kind: 'superworker-dsh-door',
+      protocolVersion: '1',
+      pid: process.pid,
+      profile: 'web',
+      port: door.port(),
+      host: '127.0.0.1',
+      token: 'fake-door-token-0123456789abcdef',
+      startedAt: new Date().toISOString(),
+    }),
+    'utf8',
+  )
+  t.after(() => rm(doorFile, { force: true }))
+
+  const s = await sandbox(t, { env: { SW_DSH_DOOR_FILE: doorFile } })
+  const nAg = await s.engine.ledger.dag.add({ title: 'local ag node', mode: 'auto' })
+  const nDsh = await s.engine.ledger.dag.add({ title: 'remote dsh node', mode: 'auto' })
+  await s.engine.ledger.cycles.create({ id: 'mix-model', title: 'Mix model', nodes: [nAg.id, nDsh.id] })
+  await s.engine.ledger.cycles.hold('mix-model', nAg.id)
+  await s.engine.ledger.cycles.hold('mix-model', nDsh.id)
+
+  const agRes = await s.conduct.dispatchCell({ root: s.project, cycle: 'mix-model', node: nAg.id, host: 'antigravity' })
+  assert.equal(agRes.ok, true)
+  assert.equal(agRes.session, 'ag-1')
+
+  const dshRefused = await s.conduct.dispatchCell({ root: s.project, cycle: 'mix-model', node: nDsh.id, host: 'dsh' })
+  assert.equal(dshRefused.ok, false)
+  assert.equal(dshRefused.code, 'model_required')
+  assert.match(dshRefused.detail ?? '', /model_required/)
 })

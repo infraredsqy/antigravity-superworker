@@ -47,8 +47,10 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 2000
 const DOORS_DIR_SEGMENTS = ['.dsh', 'superworker', 'doors']
 const DSH_HOME_DOORS_SEGMENTS = ['superworker', 'doors']
 
-/** The contract's own door kind word and supported protocol versions. */
+/** The contract's own door kind words and supported protocol versions. */
 const EXPECTED_DOOR_KIND = 'superworker-dsh-door'
+const UNIFIED_DOOR_KIND = 'superworker-door'
+const EXPECTED_UNIFIED_HOST = 'dsh'
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['1'])
 
 /** The bearer token's floor, as the door contract demands (a fresh door writes far more). */
@@ -118,14 +120,33 @@ function homeOf(env) {
 export function validateDoorRecord(value, path) {
   const fail = (what) => ({ ok: false, detail: `the DSH door file at ${path} is not the contract's shape (${what})` })
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return fail('not an object')
-  if (value.kind !== EXPECTED_DOOR_KIND) return fail(`kind is not ${EXPECTED_DOOR_KIND}`)
+  const isLegacy = value.kind === EXPECTED_DOOR_KIND
+  const isUnified = value.kind === UNIFIED_DOOR_KIND
+  if (!isLegacy && !isUnified) return fail(`kind is not ${EXPECTED_DOOR_KIND} or ${UNIFIED_DOOR_KIND}`)
   if (typeof value.protocolVersion !== 'string' || !SUPPORTED_PROTOCOL_VERSIONS.has(value.protocolVersion)) {
     return fail('protocolVersion is not a supported version')
   }
   if (!Number.isInteger(value.pid) || value.pid < 1) return fail('pid is not a positive integer')
-  if (typeof value.profile !== 'string' || value.profile.length === 0) return fail('profile is not a non-empty string')
+  let profile
+  if (isLegacy) {
+    if (typeof value.profile !== 'string' || value.profile.length === 0) return fail('profile is not a non-empty string')
+    profile = value.profile
+  } else {
+    if (value.profile !== undefined && (typeof value.profile !== 'string' || value.profile.length === 0)) {
+      return fail('profile is not a non-empty string')
+    }
+    profile = value.profile ?? 'web'
+  }
   if (!Number.isInteger(value.port) || value.port < 1 || value.port > 65_535) return fail('port is out of range')
-  if (value.host !== '127.0.0.1') return fail('host is not the loopback 127.0.0.1')
+  let loopbackAddress
+  if (isLegacy) {
+    if (value.host !== '127.0.0.1') return fail('host is not the loopback 127.0.0.1')
+    loopbackAddress = value.host
+  } else {
+    if (value.host !== EXPECTED_UNIFIED_HOST) return fail(`host is not ${EXPECTED_UNIFIED_HOST}`)
+    if (value.address !== '127.0.0.1') return fail('address is not the loopback 127.0.0.1')
+    loopbackAddress = value.address
+  }
   if (typeof value.token !== 'string' || value.token.length < DOOR_TOKEN_MIN_LENGTH) return fail(`token is shorter than ${DOOR_TOKEN_MIN_LENGTH} characters`)
   if (typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt))) return fail('startedAt is not a readable moment')
   return {
@@ -135,23 +156,24 @@ export function validateDoorRecord(value, path) {
       kind: value.kind,
       protocolVersion: value.protocolVersion,
       pid: value.pid,
-      profile: value.profile,
+      profile,
       port: value.port,
-      host: value.host,
+      host: loopbackAddress,
       token: value.token,
       startedAt: value.startedAt,
     },
   }
 }
 
-/**
- * Read the doors once: the configured file, or every `*.json` in the configured directory, each
- * parsed, shape-checked, and pid-checked; the survivors sorted latest start first (a later start
- * wins; a tie falls to the larger pid so the choice stays deterministic). A file that is absent,
- * unreadable, malformed, shape-broken, or pid-dead is a skip — a crashed host's residual file can
- * never route a dispatch into a dead port. An empty survivors list is still an `ok` answer: the
- * honest reading is none, and the caller words the refusal with the road it scanned.
- */
+function unifiedDoorsDirOf(env) {
+  const swDoors = overrideOf(env.SW_DOORS_DIR)
+  if (swDoors !== null) return swDoors
+  const swHome = overrideOf(env.SUPERWORKER_HOME_DIR)
+  if (swHome !== null) return join(swHome, '.superworker', 'doors')
+  const home = homeOf(env)
+  return home === null ? null : join(home, '.superworker', 'doors')
+}
+
 export async function discoverDshDoors(deps, env = process.env) {
   const config = resolveDoorDiscoveryConfig(env)
   if (config === null) {
@@ -161,10 +183,22 @@ export async function discoverDshDoors(deps, env = process.env) {
       detail: 'the DSH door discovery settings are unusable — SW_DSH_DOOR_FILE / SW_DSH_DOORS_DIR must be non-empty strings when set, and a home directory must exist for the default',
     }
   }
-  const paths = config.doorFile !== undefined
-    ? [config.doorFile]
-    : (await listDoorFiles(deps, config.doorsDir)).map((name) => join(config.doorsDir, name))
-  const doors = []
+  const paths = []
+  if (config.doorFile !== undefined) {
+    paths.push(config.doorFile)
+  } else {
+    for (const name of await listDoorFiles(deps, config.doorsDir)) {
+      paths.push(join(config.doorsDir, name))
+    }
+    const hasExplicitDshDir = overrideOf(env.SW_DSH_DOORS_DIR) !== null || overrideOf(env.DSH_HOME) !== null
+    const unifiedDir = hasExplicitDshDir ? null : unifiedDoorsDirOf(env)
+    if (unifiedDir !== null && unifiedDir !== config.doorsDir) {
+      for (const name of await listDoorFiles(deps, unifiedDir)) {
+        paths.push(join(unifiedDir, name))
+      }
+    }
+  }
+  const byIdentity = new Map()
   for (const path of paths) {
     let parsed
     try {
@@ -175,8 +209,10 @@ export async function discoverDshDoors(deps, env = process.env) {
     const checked = validateDoorRecord(parsed, path)
     if (!checked.ok) continue
     if (!deps.pidIsAlive(checked.door.pid)) continue
-    doors.push(checked.door)
+    const key = `${checked.door.pid}:${checked.door.port}:${checked.door.token}`
+    if (!byIdentity.has(key)) byIdentity.set(key, checked.door)
   }
+  const doors = [...byIdentity.values()]
   doors.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt) || b.pid - a.pid)
   return { ok: true, doors, config }
 }
@@ -368,9 +404,13 @@ export function createDshAdapter(deps = defaultDshDeps(), options = {}) {
       return { verdict: refusal('dsh-invalid-response', `${route} answered HTTP ${answer.status} with a body that is not a JSON object`), reread: false }
     }
     if (parsed.ok !== true) {
-      const code = typeof parsed.code === 'string' ? parsed.code : 'unknown'
+      const code = typeof parsed.code === 'string' && parsed.code.length > 0 ? parsed.code : 'unknown'
       const detail = typeof parsed.detail === 'string' ? parsed.detail : ''
-      return { verdict: refusal('dsh-refused', `${route} refused: ${code}${detail.length > 0 ? ` — ${detail}` : ''}`), reread: false }
+      const refusalCode = code === 'model_required' ? 'model_required' : 'dsh-refused'
+      return {
+        verdict: refusal(refusalCode, `${route} refused: ${code}${detail.length > 0 ? ` — ${detail}` : ''}`),
+        reread: false,
+      }
     }
     return { verdict: read(parsed, door), reread: false }
   }

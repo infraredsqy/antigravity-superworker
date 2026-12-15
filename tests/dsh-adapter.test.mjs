@@ -483,3 +483,49 @@ test('dshLoopbackRequest selects https client for https:// URLs instead of throw
     (error) => error?.code !== 'ERR_INVALID_PROTOCOL',
   )
 })
+
+test('open preserves model_required code from DSH inbound door and discoverDshDoors reads unified superworker-door files', async () => {
+  const fake = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A, requireExplicitModel: true })
+  const doorsDir = await tempDoorsDir()
+  const unifiedDir = await tempDoorsDir()
+  try {
+    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
+
+    const refused = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go without model' })
+    assert.equal(refused.ok, false)
+    assert.equal(refused.code, 'model_required')
+    assert.match(refused.detail, /model_required/)
+    assert.match(refused.detail, /requireExplicitModel/)
+    assert.equal(fake.state.opens.length, 0)
+
+    const allowed = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go with model', model: 'zhipu/glm-5.3-flash' })
+    assert.equal(allowed.ok, true)
+    assert.equal(fake.state.opens.length, 1)
+
+    const unifiedRecord = {
+      kind: 'superworker-door',
+      protocolVersion: '1',
+      host: 'dsh',
+      pid: PID_B,
+      address: '127.0.0.1',
+      port: fake.port(),
+      token: TOKEN_A,
+      startedAt: isoAt(10),
+    }
+    const checked = validateDoorRecord(unifiedRecord, join(unifiedDir, `dsh-${PID_B}.json`))
+    assert.equal(checked.ok, true)
+    assert.equal(checked.door.host, '127.0.0.1')
+    assert.equal(checked.door.port, fake.port())
+
+    await writeDoorRecord(unifiedDir, `dsh-${PID_B}.json`, unifiedRecord)
+    const foundUnified = await discoverDshDoors(testDeps({ alivePids: new Set([PID_B]) }), { SW_DOORS_DIR: unifiedDir, HOME: unifiedDir })
+    assert.equal(foundUnified.ok, true)
+    assert.equal(foundUnified.doors.length, 1)
+    assert.equal(foundUnified.doors[0].pid, PID_B)
+  } finally {
+    await stopFake(fake)
+    await rm(doorsDir, { recursive: true, force: true })
+    await rm(unifiedDir, { recursive: true, force: true })
+  }
+})

@@ -271,7 +271,11 @@ export async function createConductor(options = {}) {
           const woken = await reuseSession(root, cell, request, targetHost)
           if (woken !== null) return woken
           const opened = await openSession(root, request.prompt, request.model, targetHost)
-          if (!opened.ok) throw new Error(opened.detail ?? opened.error ?? 'executor_failed')
+          if (!opened.ok) {
+            const err = new Error(opened.detail ?? opened.error ?? 'executor_failed')
+            if (typeof opened.error === 'string' && opened.error.length > 0) err.code = opened.error
+            throw err
+          }
           cellSessions.set(cell, { sessionId: opened.sessionId, host: targetHost })
           await adopt(opened.sessionId, { root, cycle: request.cycle, node: request.node, host: targetHost, prompt: request.prompt, model: request.model })
           return { sessionId: opened.sessionId, host: targetHost }
@@ -565,6 +569,16 @@ export async function createConductor(options = {}) {
           const sessions = receipt.dispatches
             .map((cell) => cell.receipt.session?.sessionId)
             .filter((id) => typeof id === 'string' && id.length > 0)
+          const failures = Array.isArray(receipt.failures) ? receipt.failures : []
+          if (
+            sessions.length === 0
+            && failures.some((entry) => typeof entry?.error === 'string' && entry.error.includes('model_required'))
+          ) {
+            return refused(
+              'model_required',
+              failures.map((entry) => entry.error).filter((text) => typeof text === 'string' && text.length > 0).join('; '),
+            )
+          }
           return {
             ok: true,
             word: 'advance',
@@ -572,10 +586,13 @@ export async function createConductor(options = {}) {
             cycle: receipt.cycle,
             pinned: [...receipt.pinned],
             sessions,
+            ...(failures.length > 0 ? { failures } : {}),
             plan: receipt.plan.action,
           }
         } catch (error) {
-          return refused('advance-refused', messageOf(error))
+          const msg = messageOf(error)
+          const code = error?.code === 'model_required' || msg.includes('model_required') ? 'model_required' : 'advance-refused'
+          return refused(code, msg)
         }
       })
     },
@@ -612,7 +629,9 @@ export async function createConductor(options = {}) {
             session: receipt.session?.sessionId ?? null,
           }
         } catch (error) {
-          return refused('dispatch-refused', messageOf(error))
+          const msg = messageOf(error)
+          const code = error?.code === 'model_required' || msg.includes('model_required') ? 'model_required' : 'dispatch-refused'
+          return refused(code, msg)
         }
       })
     },
