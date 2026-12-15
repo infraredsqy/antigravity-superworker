@@ -320,3 +320,59 @@ test('prefsSource ignores legacy view fields in the document and keeps the new U
   assert.deepEqual([...prefs.disabledPlugins], ['issue'])
   assert.equal(prefs.injectInstructions, true, 'a missing field keeps its default')
 })
+
+test('prefsSource maps document pinnedTabs to prefs.pinned on read and write, and falls back for non-array values', async (t) => {
+  const posted = []
+  const sandbox = await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    fetchImpl: (path, init) => {
+      if (path === '/api/ui/prefs') {
+        if (init && init.method === 'POST') {
+          const payload = JSON.parse(init.body)
+          posted.push(payload)
+          return jsonResponse(200, {
+            ok: true,
+            doc: { [payload.field]: payload.value },
+            revision: posted.length + 1,
+          })
+        }
+        return jsonResponse(200, {
+          ok: true,
+          doc: { pinnedTabs: ['overview', 'nodes', 'spark', 42, 'issue'] },
+          revision: 1,
+        })
+      }
+      if (path === '/api/ui/workspaces') {
+        return jsonResponse(200, { ok: true, items: [] })
+      }
+      return jsonResponse(404, { ok: false, error: 'not_found' })
+    },
+  })
+
+  assert.ok(sandbox.mounted)
+  const prefsStore = sandbox.mounted.prefs
+  const initial = prefsStore.getSnapshot().prefs
+  assert.deepEqual([...initial.pinned], ['overview', 'nodes', 'spark', 'issue'])
+  assert.equal(Object.prototype.hasOwnProperty.call(initial, 'pinnedTabs'), false)
+
+  const accepted = await prefsStore.write('pinnedTabs', ['overview', 'nodes', 'issue', 'notes'])
+  assert.equal(accepted, true)
+  assert.deepEqual(posted, [{ field: 'pinnedTabs', value: ['overview', 'nodes', 'issue', 'notes'] }])
+  assert.deepEqual([...prefsStore.getSnapshot().prefs.pinned], ['overview', 'nodes', 'issue', 'notes'])
+  assert.equal(Object.prototype.hasOwnProperty.call(prefsStore.getSnapshot().prefs, 'pinnedTabs'), false)
+
+  const badSandbox = await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    fetchImpl: (path) => {
+      if (path === '/api/ui/prefs') {
+        return jsonResponse(200, { ok: true, doc: { pinnedTabs: 'bad' }, revision: 1 })
+      }
+      if (path === '/api/ui/workspaces') {
+        return jsonResponse(200, { ok: true, items: [] })
+      }
+      return jsonResponse(404, { ok: false, error: 'not_found' })
+    },
+  })
+  assert.ok(badSandbox.mounted)
+  assert.deepEqual([...badSandbox.mounted.prefs.getSnapshot().prefs.pinned], ['overview', 'nodes', 'issue'])
+})

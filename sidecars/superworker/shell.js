@@ -239,12 +239,16 @@
       publish()
     }
 
+    var PREF_FIELD_TO_PROP = { pinnedTabs: 'pinned' }
+
     var prefsFromDoc = function (doc) {
       var prefs = Object.assign({}, ui.DEFAULT_PREFS)
       if (!doc || typeof doc !== 'object') return prefs
       var byKey = {}
       Object.keys(ui.PANEL_PREF_FIELDS).forEach(function (field) {
-        byKey[ui.PANEL_PREF_FIELDS[field]] = field
+        byKey[ui.PANEL_PREF_FIELDS[field]] = Object.prototype.hasOwnProperty.call(PREF_FIELD_TO_PROP, field)
+          ? PREF_FIELD_TO_PROP[field]
+          : field
       })
       Object.keys(doc).forEach(function (key) {
         var field = byKey[key]
