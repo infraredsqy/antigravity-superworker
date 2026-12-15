@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 
 /**
  * The default executor: the `agentapi` CLI the Antigravity host puts on a sidecar's PATH or
@@ -115,12 +115,13 @@ export function childRoadOf(command, args, platform = process.platform) {
   }
 }
 
-function runProcess(command, args, { cwd, timeoutMs } = {}) {
+function runProcess(command, args, { cwd, env, timeoutMs } = {}) {
   return new Promise((resolvePromise) => {
     const road = childRoadOf(command, args)
     const child = spawn(road.file, road.argv, {
       windowsHide: true,
       ...(typeof cwd === 'string' && cwd.length > 0 ? { cwd } : {}),
+      ...(env !== undefined ? { env } : {}),
     })
     let stdout = ''
     let stderr = ''
@@ -157,9 +158,69 @@ function nonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
+function folderKey(value) {
+  let text = value.trim()
+  if (text.toLowerCase().startsWith('file://')) text = text.slice('file://'.length)
+  try {
+    text = decodeURIComponent(text)
+  } catch {
+    /* Keep malformed percent escapes as written so plain paths still resolve. */
+  }
+  const driveForm = /^\/([A-Za-z]:\/)/.exec(text)
+  if (driveForm !== null) text = text.slice(1)
+  const resolved = resolve(text)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function folderHolds(folder, root) {
+  return root === folder || root.startsWith(folder + sep)
+}
+
+/**
+ * Resolve the Antigravity project ID owning `workspaceRoot` from `~/.gemini/config/projects/*.json`
+ * (deepest `gitFolder.folderUri` containing `workspaceRoot`). Returns `null` when no project matches.
+ */
+export function resolveProjectIdForRoot(
+  workspaceRoot,
+  projectsDir = process.env.SW_AG_PROJECTS_DIR ?? join(homedir(), '.gemini', 'config', 'projects'),
+) {
+  if (typeof workspaceRoot !== 'string' || workspaceRoot.trim().length === 0) return null
+  let names
+  try {
+    names = readdirSync(projectsDir)
+  } catch {
+    return null
+  }
+  const rootKey = folderKey(workspaceRoot)
+  const claimed = []
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    let parsed
+    try {
+      parsed = JSON.parse(readFileSync(join(projectsDir, name), 'utf8'))
+    } catch {
+      continue
+    }
+    const id = nonEmptyString(parsed?.id) ?? name.slice(0, -'.json'.length)
+    const resources = parsed?.projectResources?.resources
+    if (!Array.isArray(resources)) continue
+    for (const resource of resources) {
+      const folderUri = nonEmptyString(resource?.gitFolder?.folderUri)
+      if (folderUri === null) continue
+      const folder = folderKey(folderUri)
+      if (folder.length > 0 && folderHolds(folder, rootKey)) {
+        claimed.push({ projectId: id, folder })
+      }
+    }
+  }
+  claimed.sort((first, second) => second.folder.length - first.folder.length || first.projectId.localeCompare(second.projectId))
+  return claimed[0]?.projectId ?? null
+}
+
 export function createAgentApiExecutor(options = {}) {
   const bin = resolveAgentApiBin(options.agentApiPath)
   const timeoutMs = options.timeoutMs ?? SPAWN_TIMEOUT_MS
+  const projectsDir = options.projectsDir
   const promptOf = (value) => (typeof value === 'string' && value.length > 0 ? value : ' ')
   const resolveDefaultModel = () =>
     (typeof options.defaultModelOf === 'function' ? nonEmptyString(options.defaultModelOf()) : null)
@@ -173,7 +234,9 @@ export function createAgentApiExecutor(options = {}) {
       const promptText = promptOf(prompt)
       args.push(promptText)
       const cwd = typeof project === 'string' && project.length > 0 ? project : undefined
-      const run = await runProcess(bin, args, { cwd, timeoutMs })
+      const projectId = cwd !== undefined ? resolveProjectIdForRoot(cwd, projectsDir) : null
+      const env = projectId !== null ? { ...process.env, ANTIGRAVITY_PROJECT_ID: projectId } : undefined
+      const run = await runProcess(bin, args, { cwd, env, timeoutMs })
       if (!run.ok) return { ok: false, error: `agentapi_new_conversation_failed${firstWords(run)}` }
       const sessionId = extractConversationId(run.stdout, promptText)
       if (!sessionId) return { ok: false, error: 'agentapi_no_conversation_id_in_output' }
@@ -199,5 +262,6 @@ export function createExecutor(env = process.env) {
   return createAgentApiExecutor({
     agentApiPath: env.SW_AGENTAPI_BIN,
     defaultModel: env.SW_AG_DEFAULT_MODEL,
+    projectsDir: env.SW_AG_PROJECTS_DIR,
   })
 }

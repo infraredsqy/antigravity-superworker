@@ -119,6 +119,7 @@
       var live = true
       var lastVersion = null
       var push = function () {
+        refreshSessions()
         return fetchFrame(workspaceRoot).then(
           function (answer) {
             lastVersion = answer.version
@@ -447,40 +448,94 @@
     return known
   }
 
+  var openSession = window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function'
+    ? function (target) {
+        if (typeof target === 'string' && target.length > 0) {
+          window.sidecar.ui.toggleConversation(target)
+        }
+      }
+    : undefined
+
+  var sessionsSnapshot = { ids: [], byId: {} }
+  var knownSessions = new Set()
+  var sessionsSettled = false
+
+  function syncKnownIds(ids) {
+    if (!Array.isArray(ids)) return
+    ids.forEach(function (id) {
+      if (typeof id === 'string' && id.length > 0) knownSessions.add(id)
+    })
+  }
+
+  function applySessions(answer) {
+    var incoming = answer && answer.sessions && typeof answer.sessions === 'object' ? answer.sessions : null
+    if (!incoming) return
+    var nextIds = Array.isArray(incoming.ids) ? incoming.ids.filter(function (id) { return typeof id === 'string' && id.length > 0 }) : []
+    var nextById = incoming.byId && typeof incoming.byId === 'object' ? incoming.byId : {}
+    sessionsSnapshot.ids.splice.apply(sessionsSnapshot.ids, [0, sessionsSnapshot.ids.length].concat(nextIds))
+    Object.keys(sessionsSnapshot.byId).forEach(function (key) {
+      if (!Object.prototype.hasOwnProperty.call(nextById, key)) delete sessionsSnapshot.byId[key]
+    })
+    Object.keys(nextById).forEach(function (key) {
+      sessionsSnapshot.byId[key] = nextById[key]
+    })
+    syncKnownIds(nextIds)
+  }
+
+  function refreshSessions() {
+    return callApi('/api/ui/sessions').then(
+      function (answer) {
+        sessionsSettled = true
+        applySessions(answer)
+      },
+      function () {
+        sessionsSettled = true
+      },
+    )
+  }
+
   function boot() {
     var container = document.getElementById('superworker-root')
     if (!container) return
     var prefs = prefsSource()
     var workspaces = workspaceSource()
     var mount = function (items) {
+      knownSessionsOf(items).forEach(function (id) { knownSessions.add(id) })
       ui.mountSuperworkerPanel({
         container: container,
         port: port,
         sessionId: SESSION_ID,
         prefs: prefs,
         workspaces: workspaces,
+        sessions: sessionsSnapshot,
         windows: ui.NO_WINDOWS,
-        knownSessions: knownSessionsOf(items),
+        knownSessions: knownSessions,
+        openSession: openSession,
         includeGlobalSettings: true,
         host: 'antigravity',
       })
     }
     /* The known-session set is read once at mount (it is the panel's static prop), so the first
-     * workspace read lands before the panel draws; the selector itself keeps living afterwards.
-     * The list's own subscription carries the arrival — a two-second bound keeps a dead backend
-     * from holding the panel off the page. */
+     * workspace and session reads land before the panel draws; both keep refreshing afterwards.
+     * A two-second bound keeps a dead backend from holding the panel off the page. */
     var mounted = false
     var mountOnce = function () {
       if (mounted) return
       mounted = true
       mount(workspaces.getSnapshot().items)
     }
-    var offList = workspaces.subscribe(function () {
-      if (workspaces.getSnapshot().items.length > 0) {
+    var tryMount = function () {
+      if (workspaces.getSnapshot().items.length > 0 && sessionsSettled) {
         offList()
         mountOnce()
       }
+    }
+    var offList = workspaces.subscribe(function () {
+      knownSessionsOf(workspaces.getSnapshot().items).forEach(function (id) { knownSessions.add(id) })
+      tryMount()
     })
+    refreshSessions().then(tryMount)
+    setInterval(refreshSessions, WORKSPACES_POLL_MS)
     setTimeout(mountOnce, 2000)
   }
 

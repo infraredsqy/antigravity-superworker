@@ -513,3 +513,74 @@ test('readRequireExplicitModelPrefSync defaults to true, reflects /api/ui/prefs 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('GET /api/ui/sessions merges LS conversations and registry sessions into OverviewSnapshot shape', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-sessions-'))
+  const dataDir = join(root, 'data')
+  const registry = new SidecarRegistry(dataDir)
+  registry.putSession({
+    id: 'conv-ls-and-reg',
+    project: root,
+    state: 'running',
+    createdAt: '2026-12-15T10:00:00Z',
+    updatedAt: '2026-12-15T10:05:00Z',
+    lastPrompt: '/sw-conduct node-1 [pipeline]\nsecond line',
+  })
+  registry.putSession({
+    id: 'conv-reg-only',
+    project: root,
+    state: 'idle',
+    createdAt: '2026-12-15T09:00:00Z',
+    updatedAt: '2026-12-15T09:30:00Z',
+    lastPrompt: 'fix bug',
+  })
+
+  const gateway = createUiGateway({
+    vendorRoot: VENDOR_ROOT,
+    dataDir,
+    registry,
+    executor: fakeExecutor(),
+    listConversations: async () => [
+      {
+        id: 'conv-ls-and-reg',
+        title: 'LS Title',
+        state: { runState: 'RUN_STATE_IDLE' },
+        updatedAt: '2026-12-15T10:06:00Z',
+      },
+      {
+        id: 'conv-ls-only',
+        title: 'Live LS Task',
+        state: { runState: 'RUN_STATE_RUNNING' },
+        updatedAt: '2026-12-15T10:07:00Z',
+      },
+    ],
+  })
+
+  try {
+    const res = await gateway.handle('GET', '/api/ui/sessions', new URLSearchParams(), '', undefined)
+    assert.equal(res.status, 200)
+    const body = JSON.parse(res.body)
+    assert.equal(body.ok, true)
+    assert.deepEqual(body.sessions.ids, ['conv-ls-and-reg', 'conv-ls-only', 'conv-reg-only'])
+    assert.deepEqual(body.sessions.byId['conv-ls-and-reg'], {
+      id: 'conv-ls-and-reg',
+      running: false,
+      displayTitle: 'LS Title',
+      updatedAt: '2026-12-15T10:06:00Z',
+    })
+    assert.deepEqual(body.sessions.byId['conv-ls-only'], {
+      id: 'conv-ls-only',
+      running: true,
+      displayTitle: 'Live LS Task',
+      updatedAt: '2026-12-15T10:07:00Z',
+    })
+    assert.deepEqual(body.sessions.byId['conv-reg-only'], {
+      id: 'conv-reg-only',
+      running: false,
+      displayTitle: 'fix bug',
+      updatedAt: '2026-12-15T09:30:00Z',
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

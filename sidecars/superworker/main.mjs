@@ -297,7 +297,7 @@ async function startSdkUi(gateway) {
     data !== null && typeof data === 'object' && data.body !== null && typeof data.body === 'object' ? data.body : (data ?? {}),
   )
   const jsonAnswer = (answer) => new Response(answer.body, { contentType: answer.contentType, status: answer.status })
-  for (const path of ['/api/ui/frame', '/api/ui/version', '/api/ui/workspaces', '/api/ui/prefs', '/api/ui/config', '/api/ui/health']) {
+  for (const path of ['/api/ui/frame', '/api/ui/version', '/api/ui/workspaces', '/api/ui/sessions', '/api/ui/prefs', '/api/ui/config', '/api/ui/health']) {
     app.api(path, async (data) => jsonAnswer(await gateway.handle('GET', path, paramsOf(data), '', undefined)), 'GET')
   }
   for (const path of ['/api/ui/prefs', '/api/ui/config', '/api/ui/preset', '/api/ui/instruction', '/api/ui/spark', '/api/ui/open', '/api/ui/conduct']) {

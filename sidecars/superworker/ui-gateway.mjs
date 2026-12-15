@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
+import http from 'node:http'
+import https from 'node:https'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseLsAddressEnv } from './control-plane.mjs'
 import { projectKeyOf, nowSeconds } from './registry.mjs'
 import { createRecordReader } from './ui-reading.mjs'
 import { createWordsFace } from './ui-words.mjs'
@@ -167,7 +170,120 @@ const sidecarDir = dirname(fileURLToPath(import.meta.url))
  * doors faces at call time; the preferences document itself lives in the data directory the way the
  * registries do — machine-local, never inside a workspace's records.
  */
-export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir, onPrefWrite }) {
+function nonEmptyText(value) {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
+}
+
+function firstPromptLine(prompt) {
+  const text = nonEmptyText(prompt)
+  if (text === undefined) return undefined
+  const line = text.split(/\r?\n/, 1)[0]?.trim()
+  if (!line) return undefined
+  return line.length > 120 ? `${line.slice(0, 117)}...` : line
+}
+
+function lsListConversationsCall({ hostname, port, useTls, csrfToken, timeoutMs = 2000 }) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const payload = Buffer.from('{}', 'utf8')
+    const transport = useTls ? https : http
+    let settled = false
+    let timer
+    const finish = (err, val) => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      if (err) rejectPromise(err)
+      else resolvePromise(val)
+    }
+    const req = transport.request(
+      {
+        hostname,
+        port,
+        path: '/product.v1.ConversationService/ListConversations',
+        method: 'POST',
+        agent: false,
+        timeout: timeoutMs,
+        ...(useTls ? { rejectUnauthorized: false } : {}),
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrfToken,
+          'x-codeium-csrf-token': csrfToken,
+          'Content-Length': String(payload.length),
+        },
+      },
+      (res) => {
+        const chunks = []
+        let total = 0
+        res.on('error', (err) => finish(err))
+        res.on('data', (chunk) => {
+          const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+          total += buf.length
+          if (total > 5 * 1024 * 1024) {
+            req.destroy()
+            finish(new Error('ListConversations response too large'))
+            return
+          }
+          chunks.push(buf)
+        })
+        res.on('end', () => {
+          if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+            finish(new Error(`ListConversations HTTP ${res.statusCode ?? 0}`))
+            return
+          }
+          try {
+            finish(null, JSON.parse(Buffer.concat(chunks).toString('utf8')))
+          } catch {
+            finish(new Error('ListConversations invalid JSON'))
+          }
+        })
+      },
+    )
+    timer = setTimeout(() => {
+      req.destroy()
+      finish(new Error('ListConversations timeout'))
+    }, timeoutMs)
+    timer.unref?.()
+    req.on('error', (err) => finish(err))
+    req.on('timeout', () => {
+      req.destroy()
+      finish(new Error('ListConversations timeout'))
+    })
+    req.write(payload)
+    req.end()
+  })
+}
+
+async function listLsConversations(env = process.env) {
+  const parsed = parseLsAddressEnv(env.ANTIGRAVITY_LS_ADDRESS)
+  const csrfToken = typeof env.ANTIGRAVITY_CSRF_TOKEN === 'string' ? env.ANTIGRAVITY_CSRF_TOKEN.trim() : ''
+  if (parsed === null || csrfToken.length === 0 || /\s/.test(csrfToken)) return []
+  const schemes = parsed.useTls !== undefined ? [parsed.useTls] : [false, true]
+  for (const useTls of schemes) {
+    try {
+      const resp = await lsListConversationsCall({
+        hostname: parsed.hostname,
+        port: parsed.port,
+        useTls,
+        csrfToken,
+      })
+      return Array.isArray(resp?.conversations) ? resp.conversations : []
+    } catch {
+      /* Try next scheme or degrade to registry-only snapshot. */
+    }
+  }
+  return []
+}
+
+function runningFromRunState(runState) {
+  if (typeof runState !== 'string' || runState.length === 0) return undefined
+  const phase = runState.toUpperCase().replace(/^RUN_STATE_/, '')
+  if (phase.startsWith('RUN') || phase.startsWith('CANCELL')) return true
+  if (phase.startsWith('IDLE') || phase.startsWith('STOP')) return false
+  return undefined
+}
+
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir, listConversations, onPrefWrite }) {
   const projectsDir = agProjectsDir !== undefined
     ? agProjectsDir
     : homeDir !== undefined
@@ -233,6 +349,54 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
   })
 
   const writeRootOf = (body) => (typeof body.root === 'string' && body.root.length > 0 ? body.root : null)
+
+  async function sessionsAnswer() {
+    const byId = {}
+    const ids = []
+    const ensureRow = (id) => {
+      if (!byId[id]) {
+        byId[id] = { id, running: false }
+        ids.push(id)
+      }
+      return byId[id]
+    }
+    const lsEntries = typeof listConversations === 'function'
+      ? await listConversations()
+      : await listLsConversations(process.env)
+    for (const entry of Array.isArray(lsEntries) ? lsEntries : []) {
+      if (!entry || typeof entry !== 'object') continue
+      const conv = entry.conversation && typeof entry.conversation === 'object' ? entry.conversation : undefined
+      const id = nonEmptyText(entry.id) ?? nonEmptyText(entry.conversationId) ?? nonEmptyText(conv?.id)
+      if (id === undefined) continue
+      const row = ensureRow(id)
+      const title = nonEmptyText(entry.title) ?? nonEmptyText(conv?.title)
+      if (title !== undefined) row.displayTitle = title
+      const runState = nonEmptyText(entry.state?.runState) ?? nonEmptyText(entry.runState) ?? nonEmptyText(conv?.state?.runState)
+      const running = runningFromRunState(runState)
+      if (running !== undefined) row.running = running
+      const updatedAt = nonEmptyText(entry.updatedAt) ?? nonEmptyText(entry.updateTime) ?? nonEmptyText(entry.lastModifiedTime) ?? nonEmptyText(entry.createdAt)
+      if (updatedAt !== undefined) row.updatedAt = updatedAt
+    }
+    if (registry !== undefined && registry !== null) {
+      for (const session of registry.sessions.values()) {
+        if (!session || typeof session.id !== 'string' || session.id.length === 0) continue
+        const hadLsRow = byId[session.id] !== undefined
+        const row = ensureRow(session.id)
+        if (!hadLsRow) {
+          row.running = session.state === 'running' || session.state === 'created' || session.state === 'stopping'
+        }
+        if (row.displayTitle === undefined) {
+          const title = firstPromptLine(session.lastPrompt)
+          if (title !== undefined) row.displayTitle = title
+        }
+        if (row.updatedAt === undefined) {
+          const updatedAt = nonEmptyText(session.updatedAt) ?? nonEmptyText(session.createdAt)
+          if (updatedAt !== undefined) row.updatedAt = updatedAt
+        }
+      }
+    }
+    return ok({ sessions: { ids, byId } })
+  }
 
   async function workspacesAnswer() {
     const byKey = new Map()
@@ -309,6 +473,11 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
       case '/api/ui/workspaces': {
         if (method !== 'GET') return fail(405, 'method_not_allowed')
         return workspacesAnswer()
+      }
+
+      case '/api/ui/sessions': {
+        if (method !== 'GET') return fail(405, 'method_not_allowed')
+        return sessionsAnswer()
       }
 
       case '/api/ui/prefs': {

@@ -12,7 +12,7 @@ async function flushMicrotasks(rounds = 8) {
   }
 }
 
-async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetchImpl }) {
+async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetchImpl, toggleConversation }) {
   const source = await readFile(SHELL_PATH, 'utf8')
   let mountedProps = null
   const timers = new Set()
@@ -53,6 +53,7 @@ async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetch
       fetch: fetchImpl,
       getWorkspaceUris,
       onWorkspaceChange,
+      ...(typeof toggleConversation === 'function' ? { ui: { toggleConversation } } : {}),
     },
   }
 
@@ -375,4 +376,45 @@ test('prefsSource maps document pinnedTabs to prefs.pinned on read and write, an
   })
   assert.ok(badSandbox.mounted)
   assert.deepEqual([...badSandbox.mounted.prefs.getSnapshot().prefs.pinned], ['overview', 'nodes', 'issue'])
+})
+
+test('shell wires openSession to window.sidecar.ui.toggleConversation and loads /api/ui/sessions into sessions and knownSessions', async (t) => {
+  const toggled = []
+  const sandbox = await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    toggleConversation: (id) => toggled.push(id),
+    fetchImpl: (path) => {
+      if (path === '/api/ui/prefs') return jsonResponse(200, { ok: true, doc: {}, revision: 0 })
+      if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })
+      if (path === '/api/ui/sessions') {
+        return jsonResponse(200, {
+          ok: true,
+          sessions: {
+            ids: ['conv-123'],
+            byId: { 'conv-123': { id: 'conv-123', running: true, displayTitle: 'Test Session' } },
+          },
+        })
+      }
+      return jsonResponse(404, { ok: false, error: 'not_found' })
+    },
+  })
+
+  assert.ok(sandbox.mounted)
+  assert.equal(typeof sandbox.mounted.openSession, 'function')
+  assert.equal(sandbox.mounted.knownSessions.has('conv-123'), true)
+  assert.deepEqual([...sandbox.mounted.sessions.ids], ['conv-123'])
+  assert.equal(sandbox.mounted.sessions.byId['conv-123'].displayTitle, 'Test Session')
+  sandbox.mounted.openSession('conv-123')
+  assert.deepEqual(toggled, ['conv-123'])
+
+  const noUiSandbox = await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    fetchImpl: (path) => {
+      if (path === '/api/ui/prefs') return jsonResponse(200, { ok: true, doc: {}, revision: 0 })
+      if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })
+      return jsonResponse(404, { ok: false, error: 'not_found' })
+    },
+  })
+  assert.ok(noUiSandbox.mounted)
+  assert.equal(noUiSandbox.mounted.openSession, undefined)
 })
