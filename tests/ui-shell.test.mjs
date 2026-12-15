@@ -19,8 +19,31 @@ async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetch
 
   const windowObj = {
     SuperworkerUI: {
-      DEFAULT_PREFS: { compact: false },
-      PANEL_PREF_FIELDS: { compact: 'compact' },
+      DEFAULT_PREFS: {
+        pinned: ['overview', 'nodes', 'issue'],
+        injectInstructions: true,
+        disabledPlugins: [],
+        guideSeen: false,
+        guideVersions: {},
+        inboundDoor: true,
+      },
+      /* The exported map still names the legacy view fields; DEFAULT_PREFS no longer holds them. */
+      PANEL_PREF_FIELDS: {
+        lastTab: 'lastTab',
+        pinnedTabs: 'pinnedTabs',
+        nodeMode: 'nodeMode',
+        mapLens: 'mapLens',
+        overviewMode: 'overviewMode',
+        showArchived: 'showArchived',
+        showOtherStates: 'showOtherStates',
+        showClosedSparks: 'showClosedSparks',
+        injectInstructions: 'injectInstructions',
+        disabledPlugins: 'disabledPlugins',
+        guideSeen: 'guideSeen',
+        guideVersions: 'guideVersions',
+        configWidth: 'configWidth',
+        inboundDoor: 'inboundDoor',
+      },
       NO_WINDOWS: { kind: 'none' },
       mountSuperworkerPanel(props) {
         mountedProps = props
@@ -182,4 +205,118 @@ test('port write and open endpoints preserve Outcome code and detail on HTTP 200
 
   const configErr = JSON.parse(JSON.stringify(await port.setConfig('antigravity', 'c:/Users/inf_NAS/dsh-superworker', 'k', 'v')))
   assert.deepEqual(configErr, { ok: false, code: 'tool-refused', detail: 'boom' })
+})
+
+test('prefsSource keeps the last confirmed prefs while a write is unconfirmed and adopts the returned document only after success', async (t) => {
+  let confirmWrite = null
+  const sandbox = await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    fetchImpl: (path, init) => {
+      if (path === '/api/ui/prefs') {
+        if (init && init.method === 'POST') {
+          return new Promise((resolve) => {
+            confirmWrite = resolve
+          })
+        }
+        return jsonResponse(200, { ok: true, doc: { inboundDoor: true }, revision: 1 })
+      }
+      if (path === '/api/ui/workspaces') {
+        return jsonResponse(200, { ok: true, items: [] })
+      }
+      return jsonResponse(404, { ok: false, error: 'not_found' })
+    },
+  })
+
+  assert.ok(sandbox.mounted)
+  const prefs = sandbox.mounted.prefs
+  assert.equal(prefs.getSnapshot().prefs.inboundDoor, true, 'the confirmed document seeds the snapshot')
+  assert.equal(prefs.getSnapshot().revision, 1)
+
+  let notifications = 0
+  prefs.subscribe(() => {
+    notifications += 1
+  })
+
+  const accepted = prefs.write('inboundDoor', false)
+  await flushMicrotasks()
+  assert.equal(typeof confirmWrite, 'function', 'the write request reached the server')
+  assert.equal(prefs.getSnapshot().prefs.inboundDoor, true, 'the pending write does not fabricate a local value')
+  assert.equal(prefs.getSnapshot().refused, false)
+  assert.equal(notifications, 0, 'nothing is published before the server confirms')
+
+  confirmWrite({
+    status: 200,
+    text: () => Promise.resolve(JSON.stringify({ ok: true, doc: { inboundDoor: false }, revision: 2 })),
+  })
+  assert.equal(await accepted, true)
+  await flushMicrotasks()
+  assert.equal(prefs.getSnapshot().prefs.inboundDoor, false, 'the confirmed document updates the snapshot')
+  assert.equal(prefs.getSnapshot().revision, 2)
+  assert.equal(prefs.getSnapshot().refused, false)
+  assert.equal(notifications, 1, 'the confirmation publishes once')
+})
+
+test('a refused prefs write only sets refused and keeps the last confirmed prefs', async (t) => {
+  const sandbox = await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    fetchImpl: (path, init) => {
+      if (path === '/api/ui/prefs') {
+        if (init && init.method === 'POST') {
+          return jsonResponse(500, { ok: false, error: 'boom' })
+        }
+        return jsonResponse(200, { ok: true, doc: { inboundDoor: true }, revision: 1 })
+      }
+      if (path === '/api/ui/workspaces') {
+        return jsonResponse(200, { ok: true, items: [] })
+      }
+      return jsonResponse(404, { ok: false, error: 'not_found' })
+    },
+  })
+
+  assert.ok(sandbox.mounted)
+  const prefs = sandbox.mounted.prefs
+  const accepted = await prefs.write('inboundDoor', false)
+  assert.equal(accepted, false)
+  const snapshot = prefs.getSnapshot()
+  assert.equal(snapshot.prefs.inboundDoor, true, 'no rollback path: the confirmed value stands')
+  assert.equal(snapshot.refused, true)
+  assert.equal(snapshot.revision, 1)
+  assert.equal(snapshot.status, 'ready')
+})
+
+test('prefsSource ignores legacy view fields in the document and keeps the new UI defaults', async (t) => {
+  const sandbox = await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    fetchImpl: (path) => {
+      if (path === '/api/ui/prefs') {
+        return jsonResponse(200, {
+          ok: true,
+          doc: {
+            lastTab: 'nodes',
+            nodeMode: 'map',
+            overviewMode: 'detail',
+            mapLens: 'focus',
+            showArchived: true,
+            showOtherStates: true,
+            showClosedSparks: true,
+            configWidth: 1000,
+            inboundDoor: false,
+            disabledPlugins: ['issue'],
+          },
+          revision: 3,
+        })
+      }
+      if (path === '/api/ui/workspaces') {
+        return jsonResponse(200, { ok: true, items: [] })
+      }
+      return jsonResponse(404, { ok: false, error: 'not_found' })
+    },
+  })
+
+  assert.ok(sandbox.mounted)
+  const prefs = sandbox.mounted.prefs.getSnapshot().prefs
+  assert.deepEqual(Object.keys(prefs).sort(), ['disabledPlugins', 'guideSeen', 'guideVersions', 'inboundDoor', 'injectInstructions', 'pinned'])
+  assert.equal(prefs.inboundDoor, false, 'a current settings field still reads')
+  assert.deepEqual([...prefs.disabledPlugins], ['issue'])
+  assert.equal(prefs.injectInstructions, true, 'a missing field keeps its default')
 })
