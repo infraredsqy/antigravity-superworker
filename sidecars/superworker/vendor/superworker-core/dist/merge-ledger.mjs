@@ -187,7 +187,8 @@ function recordPaths(projectRoot) {
 		nodesDir: join(recordDir, "nodes"),
 		worktreesDir: worktreesIn(recordDir),
 		metaDir: join(recordDir, "meta"),
-		sessionsDir: join(recordDir, "meta", "sessions")
+		sessionsDir: join(recordDir, "meta", "sessions"),
+		relayFaultsDir: join(recordDir, "meta", "relay-faults")
 	};
 }
 /**

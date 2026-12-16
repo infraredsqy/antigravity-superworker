@@ -12213,6 +12213,43 @@ var SuperworkerUI = (function(exports) {
 		if (!known.has(session)) return null;
 		return alive.has(session) ? null : claim;
 	}
+	function readRelayFaultsMap(raw, nodes, stranded = {}) {
+		if (raw === void 0) return {};
+		const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+		const out = {};
+		for (const [name, text] of Object.entries(raw)) {
+			if (!name.endsWith(NOTE_SUFFIX)) continue;
+			const nodeId = name.slice(0, -5);
+			if (nodeId.length === 0) continue;
+			const node = nodeMap.get(nodeId);
+			if (node !== void 0) {
+				if (node.state === "completed") continue;
+				if (node.running && stranded[nodeId] === void 0) continue;
+			}
+			let parsed;
+			try {
+				parsed = JSON.parse(text);
+			} catch {
+				continue;
+			}
+			const held = asRecord(parsed);
+			if (held === void 0 || held.v !== 1) continue;
+			if (typeof held.code !== "string" || held.code.length === 0) continue;
+			if (typeof held.cycle !== "string" || held.cycle.length === 0) continue;
+			const count = typeof held.count === "number" && Number.isInteger(held.count) && held.count > 0 ? held.count : 1;
+			out[nodeId] = {
+				node: nodeId,
+				cycle: held.cycle,
+				code: held.code,
+				...typeof held.detail === "string" && held.detail.length > 0 ? { detail: held.detail } : {},
+				source: typeof held.source === "string" && held.source.length > 0 ? held.source : "relay",
+				...typeof held.host === "string" && held.host.length > 0 ? { host: held.host } : {},
+				count,
+				at: toMoment(held.at) ?? null
+			};
+		}
+		return out;
+	}
 	//#endregion
 	//#region src/model/brief.ts
 	const PROCESS_ROWS = new Set([
@@ -13444,8 +13481,16 @@ var SuperworkerUI = (function(exports) {
 		inboundDoor: "inboundDoor",
 		requireExplicitModel: "requireExplicitModel",
 		antigravityLaunchCommand: "antigravityLaunchCommand",
-		antigravityApprovalHandling: "antigravityApprovalHandling"
+		antigravityApprovalHandling: "antigravityApprovalHandling",
+		checkUpdates: "checkUpdates",
+		updateChannel: "updateChannel"
 	};
+	const UPDATE_CHANNELS = [
+		"follow",
+		"stable",
+		"rc",
+		"alpha"
+	];
 	const VIEW_IDS = [
 		"overview",
 		"nodes",
@@ -13484,7 +13529,9 @@ var SuperworkerUI = (function(exports) {
 		inboundDoor: true,
 		requireExplicitModel: true,
 		antigravityLaunchCommand: "",
-		antigravityApprovalHandling: "warn"
+		antigravityApprovalHandling: "warn",
+		checkUpdates: true,
+		updateChannel: "follow"
 	};
 	//#endregion
 	//#region src/client/tabs.ts
@@ -13539,7 +13586,9 @@ var SuperworkerUI = (function(exports) {
 		guideSeen: PANEL_PREF_DEFAULTS.guideSeen,
 		guideVersions: PANEL_PREF_DEFAULTS.guideVersions,
 		inboundDoor: PANEL_PREF_DEFAULTS.inboundDoor,
-		requireExplicitModel: PANEL_PREF_DEFAULTS.requireExplicitModel
+		requireExplicitModel: PANEL_PREF_DEFAULTS.requireExplicitModel,
+		checkUpdates: PANEL_PREF_DEFAULTS.checkUpdates,
+		updateChannel: PANEL_PREF_DEFAULTS.updateChannel
 	};
 	function parseGuideVersions(raw) {
 		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return DEFAULT_PREFS.guideVersions;
@@ -13567,7 +13616,9 @@ var SuperworkerUI = (function(exports) {
 			guideSeen: held[PANEL_PREF_FIELDS.guideSeen] === true,
 			guideVersions: parseGuideVersions(held[PANEL_PREF_FIELDS.guideVersions]),
 			inboundDoor: typeof held[PANEL_PREF_FIELDS.inboundDoor] === "boolean" ? held[PANEL_PREF_FIELDS.inboundDoor] : DEFAULT_PREFS.inboundDoor,
-			requireExplicitModel: typeof held[PANEL_PREF_FIELDS.requireExplicitModel] === "boolean" ? held[PANEL_PREF_FIELDS.requireExplicitModel] : DEFAULT_PREFS.requireExplicitModel
+			requireExplicitModel: typeof held[PANEL_PREF_FIELDS.requireExplicitModel] === "boolean" ? held[PANEL_PREF_FIELDS.requireExplicitModel] : DEFAULT_PREFS.requireExplicitModel,
+			checkUpdates: typeof held[PANEL_PREF_FIELDS.checkUpdates] === "boolean" ? held[PANEL_PREF_FIELDS.checkUpdates] : DEFAULT_PREFS.checkUpdates,
+			updateChannel: UPDATE_CHANNELS.includes(held[PANEL_PREF_FIELDS.updateChannel]) ? held[PANEL_PREF_FIELDS.updateChannel] : DEFAULT_PREFS.updateChannel
 		};
 	}
 	function prefsWriteOp(field, value) {
@@ -14215,6 +14266,14 @@ var SuperworkerUI = (function(exports) {
 		"failure.settings-refused": "Not saved: the settings service did not accept this change.",
 		"failure.settings-unwritable": "Display preferences were not saved: no settings service is connected, so this change lives only on this screen.",
 		"failure.unstated": "The operation did not succeed and said nothing about why.",
+		"relay.fault.host-offline": "Host offline",
+		"relay.fault.host-auth-failed": "Auth failed",
+		"relay.fault.host-workspace-unregistered": "Unregistered",
+		"relay.fault.host-approval-required": "Approval needed",
+		"relay.fault.recovery-spent": "Retries spent",
+		"relay.fault.dispatch-refused": "Relay failed",
+		"relay.fault.title": "{label} ({count}x) · {detail}",
+		"relay.fault.title.bare": "{label} ({count}x)",
 		"guide.door": "Quick start",
 		"tour.s1.title": "Welcome to Superworker! 🎉",
 		"tour.s1.body1": "Hand your idea to Superworker — it settles the details with you first, splits tasks across child sessions in parallel, and pauses only at key decisions.",
@@ -14314,7 +14373,26 @@ var SuperworkerUI = (function(exports) {
 		"notice.ag.i3.desc": "Auto-advance and cross-host dispatch require the local app to stay online. Keep Antigravity open while running.",
 		"tour.notice.title": "Before You Start",
 		"tour.notice.hint.lead": "* Click",
-		"tour.notice.hint.tail": "at top right anytime to reopen"
+		"tour.notice.hint.tail": "at top right anytime to reopen",
+		"update.pill.aria": "Plugin update available: {version}",
+		"update.available.title": "Update available",
+		"update.available.desc": "Compatible with the running DSH host. Open the Plugins detail page to update and hot-reload.",
+		"update.available.prerelease": "This is a prerelease: after opening the page, check \"Show prereleases\" at the bottom right of Versions to click Update.",
+		"update.incompatible.title": "Newer version (incompatible with host)",
+		"update.incompatible.desc": "Requires {req} (running {runtime}), so it cannot be installed on this host yet.",
+		"update.incompatible.descSimple": "This version is incompatible with the running DSH host and cannot be installed yet.",
+		"update.dismiss": "Ignore this version",
+		"update.openPlugins": "Update in Plugins",
+		"update.openDetails": "View in Plugins",
+		"settings.updates.title": "Plugin update notices",
+		"settings.updates.enabled": "Check for updates",
+		"settings.updates.enabledDesc": "Only checks registry-installed bundles; local .tgz and link: installs stay silent.",
+		"settings.updates.channel": "Update channel",
+		"settings.updates.channelDesc": "Follows the installed version’s stability tier by default.",
+		"settings.updates.channel.follow": "Follow installed version (recommended)",
+		"settings.updates.channel.stable": "Stable only",
+		"settings.updates.channel.rc": "RC and stable",
+		"settings.updates.channel.alpha": "Include Alpha"
 	};
 	//#endregion
 	//#region src/client/locales/zh.ts
@@ -14762,6 +14840,14 @@ var SuperworkerUI = (function(exports) {
 		"failure.settings-refused": "保存失败：设置服务没有接受这次改动。",
 		"failure.settings-unwritable": "显示偏好未能保存：设置服务未连接，本次改动只在当前页面生效。",
 		"failure.unstated": "这次操作没有成功，也没有说出原因。",
+		"relay.fault.host-offline": "宿主离线",
+		"relay.fault.host-auth-failed": "鉴权失败",
+		"relay.fault.host-workspace-unregistered": "未注册工作区",
+		"relay.fault.host-approval-required": "需人工审批",
+		"relay.fault.recovery-spent": "重试耗尽",
+		"relay.fault.dispatch-refused": "接力失败",
+		"relay.fault.title": "{label}（{count} 次）· {detail}",
+		"relay.fault.title.bare": "{label}（{count} 次）",
 		"guide.door": "快速开始",
 		"tour.s1.title": "欢迎来到超级工坊！🎉",
 		"tour.s1.body1": "把想法交给超级工坊，它会先与你敲定细节，再将任务拆解到子会话中并行推进，只在关键节点请你拍板。",
@@ -14861,7 +14947,26 @@ var SuperworkerUI = (function(exports) {
 		"notice.ag.i3.desc": "自动推进与跨宿主派发依赖本机应用在线，运行期间请保持 Antigravity 打开。",
 		"tour.notice.title": "运行前的小须知",
 		"tour.notice.hint.lead": "* 随时点右上角",
-		"tour.notice.hint.tail": "再次查看本须知"
+		"tour.notice.hint.tail": "再次查看本须知",
+		"update.pill.aria": "发现插件更新 {version}",
+		"update.available.title": "发现可用更新",
+		"update.available.desc": "已通过基座兼容性校验。可前往 DSH 插件详情页执行更新与热重载。",
+		"update.available.prerelease": "当前新版本为预览版：跳转后请在版本列表右下角勾选「显示预览版」再点击 Update。",
+		"update.incompatible.title": "发现新版本（暂不兼容当前环境）",
+		"update.incompatible.desc": "该版本要求 {req}（当前为 {runtime}），暂无法在当前版本直接安装。",
+		"update.incompatible.descSimple": "该版本与当前运行的 DSH 版本不兼容，暂无法直接安装。",
+		"update.dismiss": "忽略此版本",
+		"update.openPlugins": "前往插件页更新",
+		"update.openDetails": "查看插件详情",
+		"settings.updates.title": "插件更新提醒",
+		"settings.updates.enabled": "检查可用更新",
+		"settings.updates.enabledDesc": "仅在通过 npm registry 安装时查询；本地 .tgz 或 link: 开发包自动静默。",
+		"settings.updates.channel": "接收更新通道",
+		"settings.updates.channelDesc": "默认跟随当前安装版本的稳定级别（装 RC 时提示 RC 与正式版）。",
+		"settings.updates.channel.follow": "跟随当前版本（推荐）",
+		"settings.updates.channel.stable": "仅正式版",
+		"settings.updates.channel.rc": "RC 及以上",
+		"settings.updates.channel.alpha": "包含 Alpha"
 	};
 	//#endregion
 	//#region src/client/locales/index.ts
@@ -15430,6 +15535,35 @@ var SuperworkerUI = (function(exports) {
 	function failureWord(t, failure) {
 		const said = t(FAILURE_WORDS[failure.code], { detail: failure.detail ?? "" }).trim();
 		return said.length > 0 ? said : t("failure.unstated");
+	}
+	const RELAY_FAULT_WORDS = {
+		"host-offline": "relay.fault.host-offline",
+		"dsh-offline": "relay.fault.host-offline",
+		"host-auth-failed": "relay.fault.host-auth-failed",
+		"sidecar-unauthorized": "relay.fault.host-auth-failed",
+		"host-workspace-unregistered": "relay.fault.host-workspace-unregistered",
+		"host-approval-required": "relay.fault.host-approval-required",
+		"recovery-spent": "relay.fault.recovery-spent",
+		"dispatch-refused": "relay.fault.dispatch-refused"
+	};
+	function relayFaultLabel(t, fault) {
+		return t(RELAY_FAULT_WORDS[fault.code] ?? "relay.fault.dispatch-refused");
+	}
+	function relayFaultTitle(t, fault, at) {
+		const label = relayFaultLabel(t, fault);
+		const parts = [];
+		if (fault.host !== void 0 && fault.host.length > 0) parts.push(fault.host);
+		if (fault.detail !== void 0 && fault.detail.length > 0) parts.push(fault.detail);
+		if (fault.at !== null) parts.push(timeOf(t, fault.at, at));
+		const detail = parts.join(" · ");
+		return detail.length > 0 ? t("relay.fault.title", {
+			label,
+			count: fault.count,
+			detail
+		}) : t("relay.fault.title.bare", {
+			label,
+			count: fault.count
+		});
 	}
 	//#endregion
 	//#region src/client/failure.ts
@@ -19211,6 +19345,7 @@ var SuperworkerUI = (function(exports) {
 				onPickCycle: props.onFocusCycle,
 				pointerDown,
 				dead: props.stranded[node.id] ?? null,
+				fault: props.relayFaults?.[node.id],
 				onPress: () => press(node)
 			});
 		}))), import_react.createElement(LensControl, {
@@ -19334,7 +19469,10 @@ var SuperworkerUI = (function(exports) {
 				event.stopPropagation();
 				props.onPickCycle(owners[0] ?? null);
 			}
-		}, owners.join("·")) : null, node.insertedBy === void 0 ? null : import_react.createElement("span", { className: "superworker-mtag" }, sourceWord(t, node.insertedBy)), node.gate !== null ? import_react.createElement("span", { className: "superworker-gate" }, gateWord(t, node.gate)) : node.checkpointAhead ? import_react.createElement("span", { className: "superworker-gate is-quiet" }, t("gate.checkpoint")) : null, import_react.createElement("span", { className: "superworker-mtime superworker-num" }, moment === null ? "" : stampOf(t, node, props.at))));
+		}, owners.join("·")) : null, node.insertedBy === void 0 ? null : import_react.createElement("span", { className: "superworker-mtag" }, sourceWord(t, node.insertedBy)), props.fault === void 0 ? null : import_react.createElement("span", {
+			className: "superworker-mtag is-fault",
+			title: relayFaultTitle(t, props.fault, props.at)
+		}, relayFaultLabel(t, props.fault)), node.gate !== null ? import_react.createElement("span", { className: "superworker-gate" }, gateWord(t, node.gate)) : node.checkpointAhead ? import_react.createElement("span", { className: "superworker-gate is-quiet" }, t("gate.checkpoint")) : null, import_react.createElement("span", { className: "superworker-mtime superworker-num" }, moment === null ? "" : stampOf(t, node, props.at))));
 	}
 	function edgeOf(node) {
 		const bucket = bucketOf(node);
@@ -19407,6 +19545,7 @@ var SuperworkerUI = (function(exports) {
 			at: project.at,
 			go: props.go,
 			stranded: props.stranded,
+			relayFaults: props.relayFaults,
 			openingNode: props.openingNode,
 			onOpenNode: props.onOpenNode,
 			onTopology: props.onTopology
@@ -19438,6 +19577,7 @@ var SuperworkerUI = (function(exports) {
 			at: props.at,
 			go: props.go,
 			stranded: props.stranded,
+			relayFaults: props.relayFaults,
 			openingNode: props.openingNode,
 			onOpenNode: props.onOpenNode
 		})));
@@ -19457,6 +19597,7 @@ var SuperworkerUI = (function(exports) {
 			word: t("gate.checkpoint"),
 			quiet: true
 		} : null;
+		const fault = props.relayFaults?.[node.id];
 		const press = useRowPress({
 			admitted: target !== null,
 			press: () => {
@@ -19475,7 +19616,10 @@ var SuperworkerUI = (function(exports) {
 			hover: nodeHover(node),
 			title: rowTitle(t, node, at, target !== null),
 			press
-		}, moment === null ? null : import_react.createElement("span", { className: "superworker-rowtime superworker-num" }, stampOf(t, node, at)), inserted === null ? null : import_react.createElement("span", { className: "superworker-mtag" }, inserted), owners.length === 0 ? null : import_react.createElement("span", { className: "superworker-mtag" }, owners.join("·")), gate === null ? null : import_react.createElement("span", { className: `superworker-gate${gate.quiet ? " is-quiet" : ""}` }, gate.word), import_react.createElement(DepsChip, { node }), node.ready && cycle !== null ? import_react.createElement("button", {
+		}, moment === null ? null : import_react.createElement("span", { className: "superworker-rowtime superworker-num" }, stampOf(t, node, at)), inserted === null ? null : import_react.createElement("span", { className: "superworker-mtag" }, inserted), owners.length === 0 ? null : import_react.createElement("span", { className: "superworker-mtag" }, owners.join("·")), gate === null ? null : import_react.createElement("span", { className: `superworker-gate${gate.quiet ? " is-quiet" : ""}` }, gate.word), fault === void 0 ? null : import_react.createElement("span", {
+			className: "superworker-mtag is-fault",
+			title: relayFaultTitle(t, fault, at)
+		}, relayFaultLabel(t, fault)), import_react.createElement(DepsChip, { node }), node.ready && cycle !== null ? import_react.createElement("button", {
 			type: "button",
 			className: "superworker-mini",
 			disabled: props.openingNode === node.id,
@@ -19671,6 +19815,7 @@ var SuperworkerUI = (function(exports) {
 			project,
 			go: props.go,
 			stranded: props.stranded,
+			relayFaults: props.relayFaults,
 			onRefresh: props.onRefresh,
 			lens: props.lens,
 			scope: live,
@@ -19689,6 +19834,7 @@ var SuperworkerUI = (function(exports) {
 			hidden: props.mode !== "detail",
 			go: props.go,
 			stranded: props.stranded,
+			relayFaults: props.relayFaults,
 			openingNode: props.openingNode,
 			onOpenNode: props.onOpenNode,
 			onTopology: props.onTopology
@@ -20109,7 +20255,8 @@ var SuperworkerUI = (function(exports) {
 		ensureSettingsStyle();
 		return import_react.createElement(LocaleProvider, { source: props.locale }, import_react.createElement(SettingsPage, {
 			source: props.source,
-			port: props.port
+			port: props.port,
+			includeUpdateSettings: props.includeUpdateSettings
 		}));
 	}
 	function prefMatches(prefs, field, value) {
@@ -20117,6 +20264,8 @@ var SuperworkerUI = (function(exports) {
 			case PANEL_PREF_FIELDS.disabledPlugins: return Array.isArray(value) && sameList(prefs.disabledPlugins, value);
 			case PANEL_PREF_FIELDS.inboundDoor: return prefs.inboundDoor === value;
 			case PANEL_PREF_FIELDS.requireExplicitModel: return prefs.requireExplicitModel === value;
+			case PANEL_PREF_FIELDS.checkUpdates: return prefs.checkUpdates === value;
+			case PANEL_PREF_FIELDS.updateChannel: return prefs.updateChannel === value;
 			default: return false;
 		}
 	}
@@ -20175,7 +20324,9 @@ var SuperworkerUI = (function(exports) {
 		const disabledPluginsPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.disabledPlugins}`);
 		const inboundDoorPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.inboundDoor}`);
 		const requireExplicitModelPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.requireExplicitModel}`);
-		const resetPending = machine.pending.size > 0 || disabledPluginsPending || inboundDoorPending || requireExplicitModelPending;
+		const checkUpdatesPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.checkUpdates}`);
+		const updateChannelPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.updateChannel}`);
+		const resetPending = machine.pending.size > 0 || disabledPluginsPending || inboundDoorPending || requireExplicitModelPending || checkUpdatesPending || updateChannelPending;
 		return import_react.createElement("div", { className: "superworker-settings-page" }, import_react.createElement(PresetModeBar, { machine }), machineReady ? import_react.createElement(TokenFootprintBar, {
 			disabledPlugins: prefs.disabledPlugins,
 			entries: machineEntries
@@ -20183,11 +20334,16 @@ var SuperworkerUI = (function(exports) {
 			disabledPlugins: prefs.disabledPlugins,
 			inboundDoor: prefs.inboundDoor,
 			requireExplicitModel: prefs.requireExplicitModel,
+			checkUpdates: prefs.checkUpdates,
+			updateChannel: prefs.updateChannel,
+			includeUpdateSettings: props.includeUpdateSettings === true,
 			machine,
 			machineEntries,
 			disabledPluginsPending,
 			inboundDoorPending,
 			requireExplicitModelPending,
+			checkUpdatesPending,
+			updateChannelPending,
 			resetPending,
 			write
 		}), snapshot.status === "unavailable" ? import_react.createElement("p", { className: "superworker-settings-msg" }, t("settings.unavailable", { ns: SETTINGS_NAMESPACE })) : null, snapshot.refused || prefTimeout ? import_react.createElement("p", {
@@ -20534,7 +20690,26 @@ var SuperworkerUI = (function(exports) {
 			disabled: !props.inboundDoor,
 			pending: props.requireExplicitModelPending,
 			onClick: () => props.write(PANEL_PREF_FIELDS.requireExplicitModel, !props.requireExplicitModel)
-		}))), import_react.createElement("div", { className: "superworker-settings-adv-group" }, t("settings.advanced.group.general")), import_react.createElement(CollapsibleModule, {
+		}))), props.includeUpdateSettings ? import_react.createElement(CollapsibleModule, {
+			id: "updates",
+			title: t("settings.updates.title"),
+			desc: t("settings.updates.enabledDesc"),
+			canExpand: true,
+			rightControl: import_react.createElement(SwitchButton, {
+				checked: props.checkUpdates,
+				label: t("settings.updates.enabled"),
+				pending: props.checkUpdatesPending,
+				onClick: () => props.write(PANEL_PREF_FIELDS.checkUpdates, !props.checkUpdates)
+			})
+		}, import_react.createElement("div", { className: `superworker-settings-sub-row${props.checkUpdates ? "" : " is-disabled"}${props.updateChannelPending ? " is-pending" : ""}` }, import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, t("settings.updates.channel")), import_react.createElement("span", { className: "superworker-settings-desc" }, t("settings.updates.channelDesc"))), import_react.createElement("span", { className: "superworker-settings-pick" }, import_react.createElement("select", {
+			"aria-label": t("settings.updates.channel"),
+			disabled: !props.checkUpdates || props.updateChannelPending,
+			value: props.updateChannel,
+			onChange: (event) => props.write(PANEL_PREF_FIELDS.updateChannel, event.target.value)
+		}, UPDATE_CHANNELS.map((channel) => import_react.createElement("option", {
+			key: channel,
+			value: channel
+		}, t(`settings.updates.channel.${channel}`))))))) : null, import_react.createElement("div", { className: "superworker-settings-adv-group" }, t("settings.advanced.group.general")), import_react.createElement(CollapsibleModule, {
 			id: "core",
 			title: t("settings.core.name"),
 			desc: t("settings.core.desc"),
@@ -21882,6 +22057,136 @@ var SuperworkerUI = (function(exports) {
 		}, t("notice.ok")))));
 	}
 	//#endregion
+	//#region src/client/plugin-update.ts
+	const DISMISSED_STORAGE_KEY = "dsh-superworker.update.dismissed";
+	Object.freeze({
+		installed: null,
+		versions: []
+	});
+	function tierOfChannel(channel, installed) {
+		if (channel !== "follow") return channel;
+		if (/-alpha(?:\.|$)/i.test(installed)) return "alpha";
+		if (/-rc(?:\.|$)|-beta(?:\.|$)/i.test(installed)) return "rc";
+		return "stable";
+	}
+	function matchesTier(entry, tier) {
+		if (!entry.prerelease) return true;
+		if (tier === "stable") return false;
+		if (tier === "rc") return /-rc(?:\.|$)/i.test(entry.version);
+		return true;
+	}
+	function selectUpdateCandidate(installed, versions, channel) {
+		if (installed === null || versions.length === 0) return { kind: "none" };
+		const tier = tierOfChannel(channel, installed);
+		const eligible = versions.filter((entry) => entry.bundle !== false && entry.deprecated === void 0 && matchesTier(entry, tier));
+		const compatible = eligible.find((entry) => entry.incompatible === void 0);
+		if (compatible !== void 0) return {
+			kind: "available",
+			installed,
+			target: compatible.version,
+			prerelease: compatible.prerelease
+		};
+		const incompatible = eligible.find((entry) => entry.incompatible !== void 0);
+		if (incompatible !== void 0) return {
+			kind: "incompatible",
+			installed,
+			target: incompatible.version,
+			prerelease: incompatible.prerelease,
+			...incompatible.incompatible?.runtimeVersion === void 0 ? {} : { runtimeVersion: incompatible.incompatible.runtimeVersion },
+			...incompatible.incompatible?.requirements === void 0 ? {} : { requirements: incompatible.incompatible.requirements }
+		};
+		return { kind: "none" };
+	}
+	function formatRequirementSummary(requirements) {
+		if (requirements === void 0) return "";
+		const dshReq = requirements["engines.dsh"] ?? requirements.dsh;
+		if (typeof dshReq === "string" && dshReq.length > 0) return `DSH ${dshReq}`;
+		const entries = Object.entries(requirements);
+		if (entries.length === 0) return "";
+		return entries.map(([name, range]) => `${name} ${range}`).join(", ");
+	}
+	function readDismissedUpdateVersion() {
+		try {
+			const storage = globalThis.localStorage;
+			if (storage === void 0 || storage === null) return null;
+			const value = storage.getItem(DISMISSED_STORAGE_KEY);
+			return value !== null && value.length > 0 ? value : null;
+		} catch {
+			return null;
+		}
+	}
+	function writeDismissedUpdateVersion(version) {
+		try {
+			const storage = globalThis.localStorage;
+			if (storage === void 0 || storage === null) return;
+			storage.setItem(DISMISSED_STORAGE_KEY, version);
+		} catch {}
+	}
+	//#endregion
+	//#region src/client/update-door.tsx
+	function UpdateDoor(props) {
+		const t = useT();
+		const rootRef = import_react.useRef(null);
+		const { notice, open, onClose } = props;
+		import_react.useEffect(() => {
+			if (!open) return;
+			const onPointerDown = (event) => {
+				const target = event.target;
+				if (target !== null && rootRef.current?.contains(target) === true) return;
+				onClose();
+			};
+			const onKeyDown = (event) => {
+				if (event.key === "Escape") onClose();
+			};
+			document.addEventListener("pointerdown", onPointerDown);
+			document.addEventListener("keydown", onKeyDown);
+			return () => {
+				document.removeEventListener("pointerdown", onPointerDown);
+				document.removeEventListener("keydown", onKeyDown);
+			};
+		}, [open, onClose]);
+		if (notice.kind === "none") return null;
+		const isWarn = notice.kind === "incompatible";
+		const reqSummary = isWarn ? formatRequirementSummary(notice.requirements) : "";
+		const incompatDesc = isWarn && reqSummary.length > 0 && typeof notice.runtimeVersion === "string" ? t("update.incompatible.desc", {
+			req: reqSummary,
+			runtime: notice.runtimeVersion
+		}) : t("update.incompatible.descSimple");
+		return import_react.createElement("div", {
+			ref: rootRef,
+			className: "superworker-update-anchor"
+		}, import_react.createElement("button", {
+			type: "button",
+			id: "superworker-update-door",
+			className: `superworker-update-pill${isWarn ? " is-warn" : ""}`,
+			"aria-label": t("update.pill.aria", { version: notice.target }),
+			"aria-expanded": open,
+			"aria-haspopup": "dialog",
+			onClick: props.onToggle
+		}, import_react.createElement("span", {
+			className: "superworker-update-dot",
+			"aria-hidden": "true"
+		}), import_react.createElement("span", { className: "superworker-update-ver" }, notice.target)), open ? import_react.createElement("div", {
+			className: "superworker-update-popover",
+			role: "dialog",
+			"aria-label": isWarn ? t("update.incompatible.title") : t("update.available.title")
+		}, import_react.createElement("div", { className: "superworker-update-pop-head" }, import_react.createElement("span", { className: "superworker-update-pop-title" }, isWarn ? t("update.incompatible.title") : t("update.available.title")), import_react.createElement("span", { className: "superworker-update-pop-ver" }, `${notice.installed} → ${notice.target}`)), import_react.createElement("p", { className: "superworker-update-pop-desc" }, isWarn ? incompatDesc : t("update.available.desc")), !isWarn && notice.prerelease ? import_react.createElement("p", { className: "superworker-update-pop-hint" }, t("update.available.prerelease")) : null, import_react.createElement("div", { className: "superworker-update-pop-actions" }, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-update-btn",
+			onClick: () => {
+				props.onDismiss(notice.target);
+				onClose();
+			}
+		}, t("update.dismiss")), import_react.createElement("button", {
+			type: "button",
+			className: `superworker-update-btn${isWarn ? "" : " is-primary"}`,
+			onClick: () => {
+				onClose();
+				props.onOpenPlugins();
+			}
+		}, `${isWarn ? t("update.openDetails") : t("update.openPlugins")} →`))) : null);
+	}
+	//#endregion
 	//#region src/client/tour-scenes.tsx
 	function sceneClass(screen, state) {
 		if (state === "off") return `superworker-tour-scene ${screen}`;
@@ -23183,6 +23488,16 @@ var SuperworkerUI = (function(exports) {
 	}
 	//#endregion
 	//#region src/client/panel.tsx
+	const NO_UPDATE_SNAPSHOT = Object.freeze({
+		installed: null,
+		versions: []
+	});
+	const NO_PLUGIN_UPDATE = {
+		getSnapshot: () => NO_UPDATE_SNAPSHOT,
+		subscribe: () => () => void 0,
+		ensureChecked: () => void 0,
+		openPlugins: () => void 0
+	};
 	const NO_NOTES = Object.freeze({});
 	const NO_CLAIMS = Object.freeze({});
 	const NO_TICKETS = Object.freeze({});
@@ -23262,6 +23577,10 @@ var SuperworkerUI = (function(exports) {
 		const [coreGuideVersion, setCoreGuideVersion] = usePreference(guideVersionOf(stored, CORE_GUIDE_ID));
 		const [guideDoor, setGuideDoor] = import_react.useState(false);
 		const [noticeOpen, setNoticeOpen] = import_react.useState(false);
+		const [updateOpen, setUpdateOpen] = import_react.useState(false);
+		const [dismissedVersion, setDismissedVersion] = import_react.useState(() => readDismissedUpdateVersion());
+		const updateSource = props.pluginUpdate ?? NO_PLUGIN_UPDATE;
+		const updateSnapshot = import_react.useSyncExternalStore(updateSource.subscribe, updateSource.getSnapshot, updateSource.getSnapshot);
 		const host = props.host ?? "dsh";
 		const [guideGlobalReading, setGuideGlobalReading] = import_react.useState(null);
 		const [guideGlobalTick, setGuideGlobalTick] = import_react.useState(0);
@@ -23373,6 +23692,11 @@ var SuperworkerUI = (function(exports) {
 			notes,
 			alive,
 			knownHere
+		]);
+		const relayFaults = import_react.useMemo(() => readRelayFaultsMap(sessions?.relayFaults, project?.nodes ?? [], stranded), [
+			sessions?.relayFaults,
+			project?.nodes,
+			stranded
 		]);
 		const noNodes = project !== null && project.nodes.length === 0;
 		const judgement = import_react.useMemo(() => {
@@ -23570,6 +23894,16 @@ var SuperworkerUI = (function(exports) {
 			workspaceRoot,
 			guideGlobalTick
 		]);
+		import_react.useEffect(() => {
+			if (props.pluginUpdate === void 0 || !stored.checkUpdates) return;
+			props.pluginUpdate.ensureChecked();
+		}, [props.pluginUpdate, stored.checkUpdates]);
+		const rawUpdateNotice = import_react.useMemo(() => selectUpdateCandidate(updateSnapshot.installed, updateSnapshot.versions, stored.updateChannel), [
+			updateSnapshot.installed,
+			updateSnapshot.versions,
+			stored.updateChannel
+		]);
+		const updateNotice = !stored.checkUpdates || rawUpdateNotice.kind === "none" || rawUpdateNotice.target === dismissedVersion ? { kind: "none" } : rawUpdateNotice;
 		const closeGuide = import_react.useCallback(() => {
 			setGuideDoor(false);
 			setCoreGuideVersion(2);
@@ -23696,12 +24030,34 @@ var SuperworkerUI = (function(exports) {
 		}, items.map((item) => import_react.createElement("option", {
 			key: item.workspaceId,
 			value: item.workspaceId
-		}, item.title)), import_react.createElement("option", { value: "" }, t("workspace.ungrouped")))))), import_react.createElement("div", { className: "superworker-head-right" }, import_react.createElement(NoticeDoor, {
+		}, item.title)), import_react.createElement("option", { value: "" }, t("workspace.ungrouped")))))), import_react.createElement("div", { className: "superworker-head-right" }, import_react.createElement(UpdateDoor, {
+			notice: updateNotice,
+			open: updateOpen,
+			onToggle: () => {
+				setUpdateOpen((open) => {
+					const next = !open;
+					if (next) {
+						setGuideDoor(false);
+						setNoticeOpen(false);
+					}
+					return next;
+				});
+			},
+			onClose: () => setUpdateOpen(false),
+			onDismiss: (version) => {
+				writeDismissedUpdateVersion(version);
+				setDismissedVersion(version);
+			},
+			onOpenPlugins: () => updateSource.openPlugins()
+		}), import_react.createElement(NoticeDoor, {
 			active: noticeOpen,
 			onPress: () => {
 				setNoticeOpen((open) => {
 					const next = !open;
-					if (next) setGuideDoor(false);
+					if (next) {
+						setGuideDoor(false);
+						setUpdateOpen(false);
+					}
 					return next;
 				});
 			}
@@ -23710,7 +24066,10 @@ var SuperworkerUI = (function(exports) {
 			onPress: () => {
 				setGuideDoor((open) => {
 					const next = !open;
-					if (next) setNoticeOpen(false);
+					if (next) {
+						setNoticeOpen(false);
+						setUpdateOpen(false);
+					}
 					return next;
 				});
 			}
@@ -23761,6 +24120,7 @@ var SuperworkerUI = (function(exports) {
 			onLens: pickMapLens,
 			go: cellGo,
 			stranded,
+			relayFaults,
 			onRefresh: () => setTick((value) => value + 1),
 			openingNode,
 			onOpenNode: (nodeId, cycle) => {
