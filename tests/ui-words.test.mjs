@@ -94,6 +94,18 @@ test('spark add/drop round-trip through the pool with its note and its refusals'
     const unknown = await words.sparkDrop(project, 'no-such-id')
     assert.equal(unknown.ok, false)
     assert.equal(unknown.code, 'tool-refused', 'the pool refuses with its own words, carried as the words layer gives them')
+
+    const second = await words.sparkAdd(project, { title: 'finished outside the pipeline' })
+    assert.equal(second.ok, true)
+    const afterSecond = JSON.parse(await readFile(join(project, '.superworker', 'sparks.json'), 'utf8'))
+    const secondSpark = Object.values(afterSecond.sparks).find((entry) => entry.title === 'finished outside the pipeline')
+    const done = await words.sparkDone(project, secondSpark.id)
+    assert.equal(done.ok, true)
+    const afterDone = JSON.parse(await readFile(join(project, '.superworker', 'sparks.json'), 'utf8'))
+    assert.equal(afterDone.sparks[secondSpark.id].status, 'done')
+    const unknownDone = await words.sparkDone(project, 'no-such-id')
+    assert.equal(unknownDone.ok, false)
+    assert.equal(unknownDone.code, 'tool-refused')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

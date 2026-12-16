@@ -4,13 +4,13 @@
   "files": [
     {
       "path": "dist/index.d.mts",
-      "bytes": 156476,
-      "sha256": "418dee7317f4481815762b66378066c728192fe80b6d9158fe7235b257a83548"
+      "bytes": 156805,
+      "sha256": "16124fb8eb58fc0fd8f65f120e1af66ed0714f9f02c38b3884021841932f4153"
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 706569,
-      "sha256": "6ce0f740f965ea270026f378adcee42e220a7e9c4c72396ece43debf53ab1260"
+      "bytes": 706568,
+      "sha256": "9e922af1c6ef6d091a367fce651e4777b85eb2fcc7a4e768023fc6cd9cd844ac"
     },
     {
       "path": "dist/merge-ledger.mjs",
@@ -594,8 +594,8 @@
     },
     {
       "path": "plugins/spark/AGENTS.md",
-      "bytes": 1072,
-      "sha256": "f803b7ed7f35eb54f32817e639f9666097cff9661cb6d176683ddcbd4e8dd76f"
+      "bytes": 1124,
+      "sha256": "161ba5dbe15eff4516f703c98523b59e569307f8b79fa19444b1ce1710fa6283"
     },
     {
       "path": "plugins/spark/impl.mjs",
@@ -609,13 +609,13 @@
     },
     {
       "path": "plugins/spark/tools/commands.mjs",
-      "bytes": 16407,
-      "sha256": "7c68ca2f73bad95cb9dbeb21e4fada417d43c83fa7d43bd313f06ae7f9b4dd30"
+      "bytes": 17844,
+      "sha256": "f37baa7e39edfb3efb4c80a60e7029283e2217a6aff78bb202dc461ac0f9d7c5"
     },
     {
       "path": "plugins/spark/tools/storage.mjs",
-      "bytes": 6100,
-      "sha256": "c93aa88540e20885d98b126a8ab19d52a97d071cb69d90934e45dca77ff9ce0f"
+      "bytes": 6136,
+      "sha256": "2b7f89044120b5f26188f65440e80213859e3229af7eb12e4d3dabca507d357a"
     },
     {
       "path": "plugins/test-audit/AGENTS.md",

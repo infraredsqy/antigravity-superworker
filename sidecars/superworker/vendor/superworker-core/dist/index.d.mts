@@ -1941,6 +1941,44 @@ interface PluginAssembly {
   available(): Promise<PluginFolder[]>;
 }
 /**
+ * Per-node latest background relay fault: one ephemeral machine-local file under
+ * `<record>/meta/relay-faults/<node>.json` that records why the last automated handoff or recovery
+ * failed, without appending history or bloating `ideas.json` / `state.json`.
+ */
+interface RelayFaultRecord {
+  readonly v: 1;
+  readonly node: string;
+  readonly cycle: string;
+  readonly code: string;
+  readonly detail?: string;
+  readonly source: string;
+  readonly host?: string;
+  readonly count: number;
+  readonly at: SecondsTimestamp;
+}
+interface RelayFaultInput {
+  readonly node: string;
+  readonly cycle: string;
+  readonly code: string;
+  readonly detail?: string;
+  readonly source: string;
+  readonly host?: string;
+}
+/**
+ * Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
+ */
+export declare function recordRelayFault(projectRoot: string, input: RelayFaultInput): Promise<RelayFaultRecord>;
+/**
+ * Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
+ * Fast-paths when no fault file exists so normal dispatches take no ledger lock.
+ */
+export declare function clearRelayFault(projectRoot: string, nodeId: string): Promise<void>;
+/**
+ * Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
+ * Missing directories or corrupted individual files are skipped silently.
+ */
+export declare function readRelayFaults(projectRoot: string): Promise<Record<string, RelayFaultRecord>>;
+/**
  * The plan's vocabulary: the questions planning is asked and the action bags it answers with.
  *
  * These types live here rather than in `conductor.ts` because the producers are the planner
@@ -1986,6 +2024,10 @@ interface NextQuery extends ConductorTarget {
  * (`conductor.dispatch` / `conductor.close`), and the plan only calls the "not settled yet" of it `settling`.
  */
 type NextPlan = DispatchPlan | OpenNodePlan | StopPlan | WaitPlan | AskPlan | NoCyclePlan;
+/** The latest background relay fault carried on any plan that names a node, when one is recorded. */
+interface RelayFaultCarrier {
+  last_relay_fault?: RelayFaultRecord;
+}
 /** One node's cell in one dispatch. */
 interface PlanNodeEntry {
   node_id: string;
@@ -1997,7 +2039,7 @@ interface PlanNodeEntry {
   prompt_text: string;
 }
 /** Dispatch: the node and the prompt are both ready, hand it to the executor. */
-interface DispatchPlan {
+interface DispatchPlan extends RelayFaultCarrier {
   action: 'dispatch';
   cycle: string;
   node_id: string;
@@ -2009,7 +2051,7 @@ interface DispatchPlan {
   steps: string[];
 }
 /** Pinning: claim the nodes the ranking picked (this step still carries mechanical steps, which is what `settling` speaks of). */
-interface OpenNodePlan {
+interface OpenNodePlan extends RelayFaultCarrier {
   action: 'open_node';
   cycle: string;
   node_id: string;
@@ -2033,7 +2075,7 @@ interface PlanAttention {
   hint: string;
 }
 /** Stop: nothing left to do, or someone called a stop. The reason is in `reason`. */
-interface StopPlan {
+interface StopPlan extends RelayFaultCarrier {
   action: 'stop_pipeline';
   cycle: string;
   node_id: string | null;
@@ -2043,7 +2085,7 @@ interface StopPlan {
   settling?: true;
 }
 /** Wait: the ticket has no verdict yet, the session is still running, the ticket is still pending — read `note`, do not poll. */
-interface WaitPlan {
+interface WaitPlan extends RelayFaultCarrier {
   action: 'wait';
   cycle: string;
   node_id?: string;
@@ -2052,7 +2094,7 @@ interface WaitPlan {
   note: string;
 }
 /** Ask a person: the state cannot explain itself. */
-interface AskPlan {
+interface AskPlan extends RelayFaultCarrier {
   action: 'ask_user';
   cycle: null;
   question: string;
@@ -2062,7 +2104,7 @@ interface AskPlan {
   hint?: string;
 }
 /** No line yet: opening one comes from a person's intent, and the plan does not invent one for them. */
-interface NoCyclePlan {
+interface NoCyclePlan extends RelayFaultCarrier {
   action: 'no_cycle';
   cycle: null;
   note: string;
@@ -2735,42 +2777,4 @@ export declare const CONSULT_PROMPT = "/sw-route 本工作区的记录目录已�
  * session's own conversation with its reader.
  */
 export declare const UNASSIGNED_PROMPT: string;
-/**
- * Per-node latest background relay fault: one ephemeral machine-local file under
- * `<record>/meta/relay-faults/<node>.json` that records why the last automated handoff or recovery
- * failed, without appending history or bloating `ideas.json` / `state.json`.
- */
-interface RelayFaultRecord {
-  readonly v: 1;
-  readonly node: string;
-  readonly cycle: string;
-  readonly code: string;
-  readonly detail?: string;
-  readonly source: string;
-  readonly host?: string;
-  readonly count: number;
-  readonly at: SecondsTimestamp;
-}
-interface RelayFaultInput {
-  readonly node: string;
-  readonly cycle: string;
-  readonly code: string;
-  readonly detail?: string;
-  readonly source: string;
-  readonly host?: string;
-}
-/**
- * Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
- */
-export declare function recordRelayFault(projectRoot: string, input: RelayFaultInput): Promise<RelayFaultRecord>;
-/**
- * Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
- * Fast-paths when no fault file exists so normal dispatches take no ledger lock.
- */
-export declare function clearRelayFault(projectRoot: string, nodeId: string): Promise<void>;
-/**
- * Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
- * Missing directories or corrupted individual files are skipped silently.
- */
-export declare function readRelayFaults(projectRoot: string): Promise<Record<string, RelayFaultRecord>>;
 export { type AddedNode, type AdvanceFailure, type AdvanceReceipt, everyRow as COMMANDS, type CleanTempEntry, type CleanTempOptions, type CleanTempReport, type ConductorAdvanceInput, type ConductorDispatchInput, type ConductorDoctorOptions, type ConductorHandoffInput, type ConductorNamespace, type ConductorNamespaceOptions, type ConductorPluginCommandInput, type ConductorTarget, type ConfigDefault, type ConfigLayer, type ConfigLayerName, type ConfigNamespace, type ConfigReading, type ConfigSource, type ConfigValue, type CycleCloseInput, type CycleCreateInput, type CycleHolder, type CycleHolding, type CyclePathStep, type CyclePolicies, type CyclePolicySet, type CyclePolicyValue, type CyclePreflightHostReport, type CyclePreflightOptions, type CyclePreflightReport, type CycleRecord, type CycleStanding, type CycleStandingSignal, type CycleStandingStep, type CycleStartInput, type CyclesNamespace, type DagAddInput, type DagAddManyOptions, type DagAddManyRow, type DagInfo, type DagInfoEdge, type DagInfoOptions, type DagListFilter, type DagNamespace, type DagRemoveOptions, type DagSearchHit, type DagSearchOptions, type DagSplitReading, type DagUpdateInput, type DagValidationReport, type DispatchPreview, type DispatchReceipt, type DispatchRequest, type DoctorCheck, type DoctorReport, type ExcludeReading, type Executor, groupRows as GROUPS, type HandoffForm, type HandoffFormReading, type HandoffRecord, type HostCapability, type HostPreflightCheck, type HostPreflightInput, type HostPreflightProbe, type InitPresetReading, type InitReport, type IssueDecision, type IssueLedger, type IssueRecord, type IssueSeverity, type IssueSource, type IssueStatus, type KnobSpec, type KnownGeneration, type LedgerInitOptions, type LedgerMigrateOptions, type LedgerNamespace, type LedgerRegisterOptions, type MergeDriverReading, type MicroTimestamp, type MigrationReading, type MigrationRefusal, type MigrationReport, type NextPlan, type NodeContext, type NodeContextEntry, type NodeMode, type NodeRecord, type NodeResult, type NodeStatus, type NodeSummary, type NodeWeight, type NormalizedOffer, type OpenedSession, type ParsedVerbArgs, type PluginAction, type PluginBase, type PluginCommandAnswer, type PluginCommandCell, type PluginCommandEntry, type PluginContext, type PluginDeclaration, type PluginFolder, type PluginGraphSnapshot, type PluginImplModule, type PluginInsertTarget, type PluginKnobCell, type PluginKnobKind, type PluginMetricCell, type PluginOffer, type PluginReadingCell, type PluginReadingEntry, type PluginScan, type PluginSkillFolder, type PluginSourceCell, type PluginTiming, type PreflightSeverity, type PreparedDispatch, type PreparedNode, type PresetValue, type RecordLocations, type RecordLockOptions, type RecordOpenOptions, type RecordPaths, type RelayFaultInput, type RelayFaultRecord, type RouteSessionReading, type SecondsTimestamp, type SessionHost, type SessionNoteEntry, type SessionNoteRecord, type SessionNoteRole, type SessionNoteSummary, type SessionShow, type SessionsNamespace, type SettlePreview, type SettlePreviewSeam, type SimulationScript, type StarterPresetName, type StarterPresetStanding, type Superworker, type UsageError, type VerbFlagCell, type VerbFlagKind, type VerbRunner, type VerbSpec, type VerbSurface, type VerbSurfaceTables, type WordsIO, type WordsIndex };

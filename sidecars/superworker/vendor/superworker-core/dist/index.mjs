@@ -10698,7 +10698,7 @@ async function recordRelayFault(projectRoot, input) {
 async function clearRelayFault(projectRoot, nodeId) {
 	const paths = recordPaths(projectRoot);
 	const file = relayFaultPath(paths, nodeId);
-	if (isMissingPath(file)) return;
+	if (!isFileThere(file)) return;
 	await withLedgerLock(paths, async () => {
 		await rm(file, { force: true });
 	});

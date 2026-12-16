@@ -167,6 +167,9 @@
     dropSpark: function (_sessionId, workspaceRoot, id) {
       return postOutcome('/api/ui/spark', { root: workspaceRoot, action: 'drop', id: id })
     },
+    doneSpark: function (_sessionId, workspaceRoot, id) {
+      return postOutcome('/api/ui/spark', { root: workspaceRoot, action: 'done', id: id })
+    },
     readConfig: function (_sessionId, workspaceRoot) {
       return callApi('/api/ui/config?root=' + encodeURIComponent(workspaceRoot) + '&layer=project').then(function (answer) { return answer.config })
     },

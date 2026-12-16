@@ -193,6 +193,12 @@ test('the API face reads frames and workspaces, keeps preferences, and writes re
     assert.equal(Object.keys(after.body.frame.reading.sparks).length, 1)
     assert.notEqual(after.body.version, frame.body.version, 'the writes moved the fingerprint')
 
+    const sparkId = Object.keys(after.body.frame.reading.sparks)[0]
+    const sparkDone = await call('POST', '/api/ui/spark', JSON.stringify({ root: project, action: 'done', id: sparkId }))
+    assert.equal(sparkDone.body.ok, true)
+    const afterDone = await call('GET', '/api/ui/frame', '', new URLSearchParams({ root: project }))
+    assert.equal(afterDone.body.frame.reading.sparks[sparkId].status, 'done')
+
     // The consult doors: first words verbatim, session tracked in the registry.
     const route = await call('POST', '/api/ui/open', JSON.stringify({ root: project, kind: 'route' }))
     assert.equal(route.body.ok, true)

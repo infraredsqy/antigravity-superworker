@@ -569,7 +569,9 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           ? await words.sparkAdd(root, { title: body.title, note: body.note })
           : body.action === 'drop'
             ? await words.sparkDrop(root, body.id)
-            : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+            : body.action === 'done'
+              ? await words.sparkDone(root, body.id)
+              : { ok: false, code: 'arg-not-allowed', detail: 'action' }
         return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
       }
 

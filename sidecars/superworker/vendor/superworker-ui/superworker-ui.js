@@ -11706,10 +11706,11 @@ var SuperworkerUI = (function(exports) {
 	const RANK = {
 		open: 0,
 		promoted: 1,
-		dropped: 2
+		done: 2,
+		dropped: 3
 	};
 	function stateOf$1(raw) {
-		return raw === "promoted" || raw === "dropped" ? raw : "open";
+		return raw === "promoted" || raw === "done" || raw === "dropped" ? raw : "open";
 	}
 	function readSparks(sparks, at) {
 		const rows = [];
@@ -11728,6 +11729,7 @@ var SuperworkerUI = (function(exports) {
 		const counts = {
 			open: 0,
 			promoted: 0,
+			done: 0,
 			dropped: 0
 		};
 		for (const row of rows) counts[row.state] += 1;
@@ -13857,6 +13859,7 @@ var SuperworkerUI = (function(exports) {
 		"issue.resolved": "Resolved",
 		"spark.state.open": "Unpromoted",
 		"spark.state.promoted": "Promoted",
+		"spark.state.done": "Done",
 		"spark.state.dropped": "Dropped",
 		"spark.empty": "This record holds no sparks yet.",
 		"spark.list.aria": "Spark pool",
@@ -13868,6 +13871,8 @@ var SuperworkerUI = (function(exports) {
 		"spark.add": "Add",
 		"spark.detail-level.aria": "Spark pool detail",
 		"spark.lean.tip": "{state} × {count}",
+		"spark.done": "Done",
+		"spark.done.tip": "Done: this idea was handled outside the pipeline; it is marked done",
 		"spark.drop": "Drop",
 		"spark.drop.tip": "Drop: this spark stops waiting to become work; it is marked dropped",
 		"spark.to.tip": "Open the board focused on {target}",
@@ -14431,6 +14436,7 @@ var SuperworkerUI = (function(exports) {
 		"issue.resolved": "已解决",
 		"spark.state.open": "未转化",
 		"spark.state.promoted": "已转化",
+		"spark.state.done": "已完成",
 		"spark.state.dropped": "已放弃",
 		"spark.empty": "这份记录里还没有灵感。",
 		"spark.list.aria": "灵感池",
@@ -14442,6 +14448,8 @@ var SuperworkerUI = (function(exports) {
 		"spark.add": "添加",
 		"spark.detail-level.aria": "灵感池的详略",
 		"spark.lean.tip": "{state} {count} 条",
+		"spark.done": "完成",
+		"spark.done.tip": "完成：这条灵感已在管线之外处理，标记为已完成",
 		"spark.drop": "放弃",
 		"spark.drop.tip": "放弃：这条灵感不再等着转化，标记为已放弃",
 		"spark.to.tip": "转到概览，聚焦{target}",
@@ -15370,13 +15378,18 @@ var SuperworkerUI = (function(exports) {
 	const SPARK_WORDS = {
 		open: "spark.state.open",
 		promoted: "spark.state.promoted",
+		done: "spark.state.done",
 		dropped: "spark.state.dropped"
 	};
 	function sparkWord(t, state) {
 		return t(SPARK_WORDS[state]);
 	}
 	function closedSparksWord(t, census) {
-		return ["promoted", "dropped"].map((key) => `${sparkWord(t, key)} ${String(census[key])}`).join(" · ");
+		return [
+			"promoted",
+			"done",
+			"dropped"
+		].map((key) => `${sparkWord(t, key)} ${String(census[key])}`).join(" · ");
 	}
 	function strandedTitle(t, cycleId, nodeId) {
 		return t("cell.stranded", {
@@ -23337,7 +23350,7 @@ var SuperworkerUI = (function(exports) {
 		return pool.rows.length - visibleSparkRows(pool, showClosed).length;
 	}
 	function hasClosedSparks(pool) {
-		return pool.census.promoted > 0 || pool.census.dropped > 0;
+		return pool.census.promoted > 0 || pool.census.done > 0 || pool.census.dropped > 0;
 	}
 	//#endregion
 	//#region src/client/spark-jump.ts
@@ -23422,6 +23435,11 @@ var SuperworkerUI = (function(exports) {
 		}, row.promotedTo)) : row.state === "open" ? import_react.createElement("span", { className: "superworker-spark-acts" }, import_react.createElement("button", {
 			type: "button",
 			className: "superworker-mini",
+			title: t("spark.done.tip"),
+			onClick: () => props.onDone(row.id)
+		}, t("spark.done")), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-mini",
 			title: t("spark.drop.tip"),
 			onClick: () => props.onDrop(row.id)
 		}, t("spark.drop"))) : null;
@@ -23466,6 +23484,10 @@ var SuperworkerUI = (function(exports) {
 			cls: "is-promoted",
 			n: pool.census.promoted,
 			label: sparkWord(t, "promoted")
+		}) : null, pool.census.done > 0 ? import_react.createElement(Pill, {
+			cls: "is-done",
+			n: pool.census.done,
+			label: sparkWord(t, "done")
 		}) : null, pool.census.dropped > 0 ? import_react.createElement(Pill, {
 			cls: "is-dropped",
 			n: pool.census.dropped,
@@ -23483,6 +23505,7 @@ var SuperworkerUI = (function(exports) {
 			project: props.project,
 			at: props.project.at,
 			onDrop: props.onDrop,
+			onDone: props.onDone,
 			onOpen: props.onOpen
 		})))), corner);
 	}
@@ -23564,6 +23587,7 @@ var SuperworkerUI = (function(exports) {
 		const [birthplaces, setBirthplaces] = import_react.useState(NO_NOTES);
 		const [claims, setClaims] = import_react.useState(NO_CLAIMS);
 		const [tickets, setTickets] = import_react.useState(NO_TICKETS);
+		const [relayFaultsRaw, setRelayFaultsRaw] = import_react.useState(void 0);
 		const [alive, setAlive] = import_react.useState(null);
 		const [sessionsRead, setSessionsRead] = import_react.useState(false);
 		const windows = props.windows ?? NO_WINDOWS;
@@ -23618,6 +23642,7 @@ var SuperworkerUI = (function(exports) {
 					setBirthplaces(NO_NOTES);
 					setClaims(NO_CLAIMS);
 					setTickets(NO_TICKETS);
+					setRelayFaultsRaw(void 0);
 					setAlive(null);
 					setSessionsRead(false);
 					return;
@@ -23626,6 +23651,7 @@ var SuperworkerUI = (function(exports) {
 				setBirthplaces(readBirthplaces(frame.sessions.notes));
 				setClaims(frame.sessions.claims);
 				setTickets(frame.sessions.tickets ?? NO_TICKETS);
+				setRelayFaultsRaw(frame.sessions.relayFaults ?? {});
 				setAlive(frame.sessions.alive === null ? null : new Set(frame.sessions.alive));
 				setSessionsRead(true);
 			});
@@ -23693,8 +23719,8 @@ var SuperworkerUI = (function(exports) {
 			alive,
 			knownHere
 		]);
-		const relayFaults = import_react.useMemo(() => readRelayFaultsMap(sessions?.relayFaults, project?.nodes ?? [], stranded), [
-			sessions?.relayFaults,
+		const relayFaults = import_react.useMemo(() => readRelayFaultsMap(relayFaultsRaw, project?.nodes ?? [], stranded), [
+			relayFaultsRaw,
 			project?.nodes,
 			stranded
 		]);
@@ -24169,6 +24195,9 @@ var SuperworkerUI = (function(exports) {
 			onAdd: (title, note) => onWrite(() => port.addSpark(sessionId ?? "", workspaceRoot, title, note)),
 			onDrop: (id) => {
 				onWrite(() => port.dropSpark(sessionId ?? "", workspaceRoot, id));
+			},
+			onDone: (id) => {
+				onWrite(() => port.doneSpark(sessionId ?? "", workspaceRoot, id));
 			},
 			onOpen: openSparkTarget
 		})), import_react.createElement(ConfigPane, {

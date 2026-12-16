@@ -157,6 +157,13 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
       return this.run(root, ['spark', 'drop', '--', named])
     },
 
+    /** Mark one parked idea finished outside the pipeline, by the id the pool gave it. */
+    async sparkDone(root, id) {
+      const named = typeof id === 'string' ? id : ''
+      if (named.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'id' }
+      return this.run(root, ['spark', 'done', '--', named])
+    },
+
     /**
      * The knob declaration table, read off the engine's one merge of the built-ins and the shipped
      * plugins' declarations: candidate words, accepted layers, and the declaring plugin's own
