@@ -4,18 +4,18 @@
   "files": [
     {
       "path": "dist/index.d.mts",
-      "bytes": 156805,
-      "sha256": "16124fb8eb58fc0fd8f65f120e1af66ed0714f9f02c38b3884021841932f4153"
+      "bytes": 162550,
+      "sha256": "0aed509013dbd6b0a36705a0056a009374240cdc35d572580335378e83d3dd04"
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 706568,
-      "sha256": "9e922af1c6ef6d091a367fce651e4777b85eb2fcc7a4e768023fc6cd9cd844ac"
+      "bytes": 703683,
+      "sha256": "9150e860fd9c7c8b3de3468e1b604201372133503abda7001c9307827b4aaefa"
     },
     {
       "path": "dist/merge-ledger.mjs",
-      "bytes": 88380,
-      "sha256": "06afbe5a91c52930cad753180fcb29981b8c22c55f2704b105db2c1d044779c9"
+      "bytes": 89228,
+      "sha256": "86f50cd8ac6526765e9fc6124c9d46b6bdf804942ed6534b481ccfef9edea794"
     },
     {
       "path": "package.json",
@@ -169,13 +169,13 @@
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-repair/SKILL.md",
-      "bytes": 5836,
-      "sha256": "74713b1ce2c175fad861ef5b4454d0cc69f1a62114a248d0de3921fbf41053f8"
+      "bytes": 6315,
+      "sha256": "679cffaf192e7a3ce860fe7f7217ef372311ae94aa1f7f60c690dda4dd21b29a"
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-repair/anti-patterns.md",
-      "bytes": 2334,
-      "sha256": "9defb852d246b438d919644f88bd6d5d2ad57c26666cb892891215b3100d39e6"
+      "bytes": 2821,
+      "sha256": "0b005a07e61bff0ddc9a5ef0a42559f45f76a4cac53dc47fc5cd2f7011f6bf71"
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-repair/pool.md",
@@ -183,44 +183,14 @@
       "sha256": "a6ce0570787848d65c9f138ed14fc844c3facd22296c25e2d671986d88b9d13b"
     },
     {
-      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-anti-patterns/execute.md",
-      "bytes": 4518,
-      "sha256": "2fc4cd4ac7807e1dcb706c6429d22cbb1fbea29ccb7d3e56798cda4633ee85d1"
-    },
-    {
-      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-anti-patterns/review.md",
-      "bytes": 3381,
-      "sha256": "17a0c5a3d9f2eab573c694d6d0c3d5a9b51e5d9c5178a96231af073a9393f891"
-    },
-    {
-      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-prompts/README.md",
-      "bytes": 575,
-      "sha256": "d9a4635574e7b16cd710df98a8c8030b56c598202a03dc39edccf19b0d4bcc71"
-    },
-    {
-      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-prompts/execute.md",
-      "bytes": 5972,
-      "sha256": "daa37511183c8befe546fec253c7430c3e918093de1e2d0b04b66771c035f23a"
-    },
-    {
-      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-prompts/fix.md",
-      "bytes": 3346,
-      "sha256": "f743fc50833701ecaed577a07785494cfde88f0d227cbc9912f46b7c11db8dc5"
-    },
-    {
-      "path": "plugins/issue/skills/en/sw-issue-repair/subagent-prompts/review.md",
-      "bytes": 7609,
-      "sha256": "d2daea2e18abd4809bbb10e61fe50243582e4771223cd7bcfa32edbfae1986d9"
-    },
-    {
       "path": "plugins/issue/skills/en/sw-issue-scan/SKILL.md",
-      "bytes": 3956,
-      "sha256": "cd14b4d953af64c3c24eeb80b272df1aff80a66349c2bf3a07055c7d43a46483"
+      "bytes": 4084,
+      "sha256": "414b610c129eff94169974cf0de9555614cdf999905b9f0cee92750ff5d4562b"
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-scan/anti-patterns.md",
-      "bytes": 2550,
-      "sha256": "978c4d12e01aa7a31e39f13274a1c78c0d2be6b233f734626d79da7f2b760292"
+      "bytes": 3002,
+      "sha256": "89c72face3b5f53dcb6a80bff21403a3dd2854187b291018b4ecc1ac49ee0243"
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-scan/scan.md",
@@ -244,13 +214,13 @@
     },
     {
       "path": "plugins/issue/skills/zh/sw-issue-repair/SKILL.md",
-      "bytes": 5405,
-      "sha256": "985d60366c3fe923d2c68a929139bb75d552d6ce846c29b24df9d2fc577db286"
+      "bytes": 5820,
+      "sha256": "e8dd5b685d2eb74e09c3ca21b7758953e73eba0800ee091f7844a0a62ab0ece5"
     },
     {
       "path": "plugins/issue/skills/zh/sw-issue-repair/anti-patterns.md",
-      "bytes": 2125,
-      "sha256": "08be4458f632913967f944f4f89d8be130269931490123012d8c524ca0aa90ad"
+      "bytes": 2580,
+      "sha256": "ce448290270b678e8f583f68eea8c392f18d2192647f7ecfe517aa3f522efcee"
     },
     {
       "path": "plugins/issue/skills/zh/sw-issue-repair/pool.md",
@@ -258,44 +228,14 @@
       "sha256": "aec8a9bbd425ce71f0d5dc960f55accac09cf5f475f423d3005220acca6fbf72"
     },
     {
-      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-anti-patterns/execute.md",
-      "bytes": 3819,
-      "sha256": "59d052bae2c70baa72476fc798554627540032df133960a41b7427f69230059d"
-    },
-    {
-      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-anti-patterns/review.md",
-      "bytes": 2878,
-      "sha256": "999e02b690cfbda6f4d0c9d1ff05d5164c076e78d7840e00ad79924ddd05b1f5"
-    },
-    {
-      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-prompts/README.md",
-      "bytes": 616,
-      "sha256": "d2a10952e2c09f103b4d8bf5e0c0a4100b4ac34a7713d62bed219b5b62e637e8"
-    },
-    {
-      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-prompts/execute.md",
-      "bytes": 4668,
-      "sha256": "e00c23b36773a1d9bbb817923b662bd6c5492e29d7c2cc42077a8b6d7d3d7485"
-    },
-    {
-      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-prompts/fix.md",
-      "bytes": 3170,
-      "sha256": "beb10dcd8c442bc649ff6933f724748595e416aebbe2d0cb5a60303263b55367"
-    },
-    {
-      "path": "plugins/issue/skills/zh/sw-issue-repair/subagent-prompts/review.md",
-      "bytes": 6701,
-      "sha256": "2007f52f61d9b8948e41388b3f0c1d25038328e567477735b020c44d3cd68f1c"
-    },
-    {
       "path": "plugins/issue/skills/zh/sw-issue-scan/SKILL.md",
-      "bytes": 3562,
-      "sha256": "612a1718313425704a5cf314050a63ce93612819473c5db72e88669089732dd6"
+      "bytes": 3685,
+      "sha256": "17f4b61fc9f95fe1cc1ae5426bfd0722b703df4bd97b583ac5a6bb7e0249b7de"
     },
     {
       "path": "plugins/issue/skills/zh/sw-issue-scan/anti-patterns.md",
-      "bytes": 2244,
-      "sha256": "d579fbacff720079f6cf624482e6d952c1813a1cbc944999f72ada8844dd8676"
+      "bytes": 2663,
+      "sha256": "453549dc7984b8ab96b5c3e357aa1616bc7efad026e6de4a9923086059e5eb35"
     },
     {
       "path": "plugins/issue/skills/zh/sw-issue-scan/scan.md",
@@ -344,13 +284,13 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/conduct-dispatch-troubleshooting.md",
-      "bytes": 2231,
-      "sha256": "d6c06f7ed65a41f7337ddb9448ab5caceb621bf5dd916c6950eeddbdba258cce"
+      "bytes": 2232,
+      "sha256": "c2d2cb86d8bfa3c5ac653ba47e045d9aee77f3508f00276d5fc93e125b648469"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/conduct-dsh-dispatch.md",
-      "bytes": 2564,
-      "sha256": "c67f10e0ee6cb192da4d9c3de297612e08cff6c21c4d1762b3cb9d3a37c01926"
+      "bytes": 2468,
+      "sha256": "39b340574a94c22889b7d199e9800347d5d96f20c74672660f275e33b0a08aae"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/conduct-node-tags.md",
@@ -369,8 +309,8 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/review-fix.md",
-      "bytes": 4463,
-      "sha256": "c168db9a11d4240881f9550dd3dc3e06fd70c42e4c02ecc3266d4360999f83cc"
+      "bytes": 4603,
+      "sha256": "7e3e0880afe568ca073e6148054ac08ba54b151dc1904ad6423918a3c49b7769"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/startup.md",
@@ -389,28 +329,28 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/subagent-anti-patterns/execute.md",
-      "bytes": 4837,
-      "sha256": "89c409ea29b1eec227d06a3c8a2d9c02c6252908ad2871898ac4f25449bc82d5"
+      "bytes": 4971,
+      "sha256": "8fbf75a985a979641c248910795753e1f0a4b8f18a330094423d0c8f707648a0"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/subagent-anti-patterns/review.md",
-      "bytes": 4155,
-      "sha256": "1ab44b907122a3f44c95270a0062a6e4e0f4e1814b8ae78f9ba0d4b12bdb617e"
+      "bytes": 4998,
+      "sha256": "1c644a41a2c73300eb40ad0b3d2a6adf4738556fcf4e3e2486cce5fb65112c68"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/subagent-prompts/execute.md",
-      "bytes": 5569,
-      "sha256": "74163cfd6e7d448891f4d01f870745b00010179a42be7e4ac522c6da6f1fd4ab"
+      "bytes": 4947,
+      "sha256": "f59008f867e198958a8a222a95991a2243f97723647bcd248eafe53f18adb6ae"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/subagent-prompts/fix.md",
-      "bytes": 3346,
-      "sha256": "f743fc50833701ecaed577a07785494cfde88f0d227cbc9912f46b7c11db8dc5"
+      "bytes": 4262,
+      "sha256": "6e199947912b134259b330201c034b7a130c74c30939096d5a131f61fd794e96"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/subagent-prompts/review.md",
-      "bytes": 7609,
-      "sha256": "d2daea2e18abd4809bbb10e61fe50243582e4771223cd7bcfa32edbfae1986d9"
+      "bytes": 6075,
+      "sha256": "e5d4c8cd999294d7f61e4cc20642a7aeee026b8c81bcb4c222954db13ebf6e89"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/SKILL.md",
@@ -464,13 +404,13 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dispatch-troubleshooting.md",
-      "bytes": 2013,
-      "sha256": "4f6b3f4a3e83632a5c725d5da9b50c0175738bb25865c2e5cf63ee90ca7004c7"
+      "bytes": 1944,
+      "sha256": "0258e0350cafe436c3631f2af66b3c7ca84676fe89f5308055646dc897c4fdb0"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dsh-dispatch.md",
-      "bytes": 2472,
-      "sha256": "3db758685879435e6f63d0fba6a8bf7700c6089aac7d54c4d99944b632d72095"
+      "bytes": 2361,
+      "sha256": "3267ce370fe2cc54a43fede09c8f2aca322bee45c4dcb523c49dcb6abfc2537b"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/conduct-node-tags.md",
@@ -489,8 +429,8 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/review-fix.md",
-      "bytes": 4432,
-      "sha256": "afc85b5538c3322ffff851c499317683a363b77e5089def5162ffb4ed43e96b5"
+      "bytes": 4580,
+      "sha256": "b68840b93d192440b99688ee01b6a7ae7178fe11f91fd57d2f5efcfc56d62eea"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/startup.md",
@@ -509,28 +449,28 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/execute.md",
-      "bytes": 4338,
-      "sha256": "39a758e2d836ac32ed3454e6122e91224fc3d5babfa544ab9ced0cf350dd315e"
+      "bytes": 4448,
+      "sha256": "3b4aeeb08adcdea00253fe1cbe6c2ec1f684bc01dc4a1311cae15009bc54ba45"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/review.md",
-      "bytes": 3729,
-      "sha256": "18991b22932505aae39cbf4cbb4fbbb5933cf3196adbff2325dbcb669e453748"
+      "bytes": 4464,
+      "sha256": "017f18ee84f0d138deb273a6484cebb3d9d3bc35bf272ac07aac51f3ee385500"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/execute.md",
-      "bytes": 5106,
-      "sha256": "c9aeac8b7a1372cedb3822a4a3e7ceaa2dda6975870e997ba87e7872461df22f"
+      "bytes": 4567,
+      "sha256": "1589b551f7a455e46e077bade2aa5c9780903986803c0767c665bf5b3cf96bc6"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/fix.md",
-      "bytes": 3170,
-      "sha256": "beb10dcd8c442bc649ff6933f724748595e416aebbe2d0cb5a60303263b55367"
+      "bytes": 4163,
+      "sha256": "2e8f75aea199d9691317855c770704f543a364e5f4591dcc2648621bb611de12"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/review.md",
-      "bytes": 6701,
-      "sha256": "2007f52f61d9b8948e41388b3f0c1d25038328e567477735b020c44d3cd68f1c"
+      "bytes": 5579,
+      "sha256": "398be27770909b6a297165e9a40393ddb343733cff706d098be1ea6dea617841"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/SKILL.md",
@@ -569,13 +509,13 @@
     },
     {
       "path": "plugins/review/AGENTS.md",
-      "bytes": 757,
-      "sha256": "a25e6448440b1a48765c9eb5fd60072ea19f9623adc8e75825f6c4b7715811cb"
+      "bytes": 911,
+      "sha256": "e118c7d71ef09499f4a65c232902ac839df3a49534f0e95575bdb4a8590c00fe"
     },
     {
       "path": "plugins/review/impl.mjs",
-      "bytes": 14863,
-      "sha256": "2f95e8755d4dec31cdd059e6413767fdf8759f34d1cdf7bdfb90b563810b736b"
+      "bytes": 14951,
+      "sha256": "e6a818e71c7bb50d01a211a243d5e07f297f3e8af37e3dce8c3c277562337ac1"
     },
     {
       "path": "plugins/review/plugin.json",
@@ -591,6 +531,11 @@
       "path": "plugins/review/skills/zh/sw-review/SKILL.md",
       "bytes": 3895,
       "sha256": "a11a01dede3fce996e24140e4d9eba7a6670197566fafa22b11e4a6886dfcead"
+    },
+    {
+      "path": "plugins/review/tools/round.mjs",
+      "bytes": 2179,
+      "sha256": "c37491f30d4d4e10bfce6ba0c9f91b7d50dd5bece2e57a0df67b4ddb64cf38f1"
     },
     {
       "path": "plugins/spark/AGENTS.md",

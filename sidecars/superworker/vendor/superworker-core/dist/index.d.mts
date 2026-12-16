@@ -568,6 +568,14 @@ interface StarterPresetStanding {
    * write) asks this fact first and stays out of a file it cannot read.
    */
   readonly configUnreadable: boolean;
+  /**
+   * Whether the no-explicit-`code` hint applies to this standing: `missingCode` judged against
+   * `configUnreadable`, in its one place. "No explicit code" is a guess over a file nobody could
+   * take a document from, so a hint over it would name writes that cannot land — both hint writers
+   * read this one field (`doctor.presetChecks`, `config describe`), and the state cannot present
+   * two faces.
+   */
+  readonly hintApplies: boolean;
 }
 /** The options of `starterPresetStanding`: where the machine layer's home is (tests shut it into a temporary directory). */
 interface StarterPresetStandingOptions {
@@ -602,6 +610,10 @@ type MergeDriverReading =
 'kept' |
 /** No writable git config (no runner, not a checkout, or git refused). */
 'skipped-no-config';
+/** One environment table as a reader hands it in: this process's own, or one a caller injected (tests, a host scanner reading another env). */
+type EnvLike = {
+  readonly [name: string]: string | undefined;
+};
 /**
  * The `.superworker` directory layout: the record directory, the records this engine keeps, the signals
  * directory, node directories, metadata and session files.
@@ -668,10 +680,33 @@ interface RecordPaths {
  * door file here (`<host>-<pid>.json`), so discovery scans one directory instead of knowing each
  * host's private location. The dedicated `SW_DOORS_DIR` switch wins over everything; otherwise the
  * explicit home option wins over `SUPERWORKER_HOME_DIR`, and this machine's user home is the default.
+ * Both switches are read through the one switch reader in `env.ts`; an injected `env` (a caller that
+ * scans another environment, tests above all) answers the same two switches off the table handed in —
+ * the one spelling of this location, with or without an injected env.
  */
-export declare function globalDoorsDir(homeDir?: string): string;
+export declare function globalDoorsDir(homeDir?: string, env?: EnvLike): string;
 /** One host's own unified door file: `<doors>/<host>-<pid>.json`. */
 export declare function globalDoorPath(host: string, pid: number, homeDir?: string): string;
+/**
+ * The legacy DSH door directory under one DSH home: `<dshHome>/superworker/doors/` — the one spelling
+ * both directions of the mirror read. The `hosts` word scans it for the per-process door records a
+ * DSH host's older half publishes there, and that half's inbound door writes its own `<pid>.json`
+ * into the same directory; a drift on either side would strand the other's doors. Only the DSH home
+ * itself is resolved per side — the reader takes the DSH_HOME a caller's env names, else the
+ * `<home>/.dsh` default, while the writer pins this process's own home — the directory shape under
+ * it is the shared part.
+ */
+export declare function legacyDshDoorsDir(dshHome: string): string;
+/**
+ * The Antigravity sidecar's discovery files under a home, in probe order: the hosted `plugin_data`
+ * location first, then the legacy/standalone plugin `data/` one. The one spelling both readers of
+ * the contract share — the `hosts` word scans them for a live sidecar's discovery record, and this
+ * repo's own Antigravity dispatcher probes the same two before it falls to the hub road. Only the
+ * home is resolved per side (the scan takes the env a caller injected, the dispatcher takes its
+ * deps' homedir), and each reader keeps its own explicit-file override: the two files themselves
+ * are the shared part.
+ */
+export declare function sidecarDiscoveryPaths(home: string): string[];
 /**
  * The record tree's own locations as one read: the directory spellings, plus the two file builders a
  * caller prints (a refusal naming the ticket it expected, a dispatch naming the prompt it wrote). A
@@ -917,8 +952,6 @@ interface CleanTempEntry {
   /** The name in the listing: the node id. */
   readonly name: string;
   readonly node: string;
-  /** Which worktree this cell belongs to; every cell swept is the main tree's, so this is always `null`. */
-  readonly worktree: string | null;
   /** The absolute location of `temp/`. */
   readonly dir: string;
   /** The number of files in the directory (recursive). */
@@ -1068,12 +1101,19 @@ interface DagSearchHit {
   /** Deep tier only, a body hit: a short excerpt around the match — never the whole spec. */
   snippet?: string;
 }
+/** The check one validation problem fails, carried as its own field: a reader groups by it instead of parsing the sentence, so rewording a problem cannot move it into another check's group. */
+type DagValidationCheck = 'no_cycles' | 'no_dangling' | 'no_duplicate_edges';
+/** One problem of a validation: the check it fails (`kind` — the field a reader groups by), and the sentence that says it (`text` — display only, the wording may move). */
+interface DagValidationProblem {
+  kind: DagValidationCheck;
+  text: string;
+}
 interface DagValidationReport {
   ok: boolean;
   total: number;
   status_counts: Record<string, number>;
-  /** One line per problem (cycle paths, dangling references, duplicate edges). */
-  problems: string[];
+  /** One entry per problem (cycle paths, dangling references, duplicate edges): grouped by `kind`, printed from `text`. */
+  problems: DagValidationProblem[];
   /** The isolated nodes found (ids of nodes with no `dependencies` and no dependents, in on-disk order).
    *  Isolated nodes are only named, not marked red: the verdict of `ok` still covers only cycles / dangling / duplicate edges. */
   isolated?: string[];
@@ -1334,6 +1374,176 @@ interface DoctorCheck {
 interface DoctorReport {
   ok: boolean;
   checks: DoctorCheck[];
+}
+/**
+ * Per-node latest background relay fault: one ephemeral machine-local file under
+ * `<record>/meta/relay-faults/<node>.json` that records why the last automated handoff or recovery
+ * failed, without appending history or bloating `ideas.json` / `state.json`.
+ */
+interface RelayFaultRecord {
+  readonly v: 1;
+  readonly node: string;
+  readonly cycle: string;
+  readonly code: string;
+  readonly detail?: string;
+  readonly source: string;
+  readonly host?: string;
+  readonly count: number;
+  readonly at: SecondsTimestamp;
+}
+interface RelayFaultInput {
+  readonly node: string;
+  readonly cycle: string;
+  readonly code: string;
+  readonly detail?: string;
+  readonly source: string;
+  readonly host?: string;
+}
+/**
+ * Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
+ */
+export declare function recordRelayFault(projectRoot: string, input: RelayFaultInput): Promise<RelayFaultRecord>;
+/**
+ * Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
+ * Fast-paths when no fault file exists so normal dispatches take no ledger lock.
+ */
+export declare function clearRelayFault(projectRoot: string, nodeId: string): Promise<void>;
+/**
+ * Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
+ * Missing directories or corrupted individual files are skipped silently.
+ */
+export declare function readRelayFaults(projectRoot: string): Promise<Record<string, RelayFaultRecord>>;
+/**
+ * The plan's vocabulary: the questions planning is asked and the action bags it answers with.
+ *
+ * These types live here rather than in `conductor.ts` because the producers are the planner
+ * (`planNext`) and the preparation (`prepareDispatch`), and a type's home is where its producer is —
+ * a type-only import back into `conductor` would close a module cycle around the namespace that
+ * collects both halves. `conductor` re-exports every name here, so the package's export surface does
+ * not move.
+ */
+/** Which line and which node to answer about; by default the line currently in service is read. */
+interface ConductorTarget {
+  cycle?: string;
+  node?: string;
+}
+/**
+ * One query of `next`: which line, and the closing rehearsal.
+ *
+ * - `cycle` — the line to read; without a name the one active line is taken.
+ * - `after` — the closing rehearsal: name the node whose work is already handed back (the ticket is on
+ *   disk) and ask "settling on it, where would this line go". Nothing is written on this path: the
+ *   rehearsal is a reading of the criteria the settle itself uses, and the settle is `conductor.settle`.
+ *
+ * There is no "execute it on the way" mode here: this action reads the records and hands back what the
+ * next step is, and the action that carries a step out is `conductor.advance` (or `dispatch`).
+ */
+interface NextQuery extends ConductorTarget {
+  after?: string;
+}
+/**
+ * The next step: a plan that can be read and explained and is not executed.
+ *
+ * The literals of the action bag and their key order are fixed (the output of `plan --json`), and
+ * the byte-for-byte comparison rests on exactly that; the six actions each take one word:
+ *
+ * - `dispatch` — the node is pinned and the prompt's location is named too: hand this step to the executor.
+ * - `open_node` — the line holds no node, and the one (or ones) the ranking picked should be pinned down.
+ * - `stop_pipeline` — nothing left to do / someone called a stop / this line is not in service: close out and
+ *   explain how it ended.
+ * - `wait` — the time has not come yet: read `note` (and `close_with`), never poll.
+ * - `ask_user` — the state cannot explain itself and a person has to be asked.
+ * - `no_cycle` — there is no line yet: opening one is a person's intent.
+ *
+ * An action carries no command for the caller to run: mechanical steps belong to the write side
+ * (`conductor.dispatch` / `conductor.close`), and the plan only calls the "not settled yet" of it `settling`.
+ */
+type NextPlan = DispatchPlan | OpenNodePlan | StopPlan | WaitPlan | AskPlan | NoCyclePlan;
+/** The latest background relay fault carried on any plan that names a node, when one is recorded. */
+interface RelayFaultCarrier {
+  last_relay_fault?: RelayFaultRecord;
+}
+/** One node's cell in one dispatch. */
+interface PlanNodeEntry {
+  node_id: string;
+  node_title: string;
+  mode: NodeMode;
+  /** Where this node's prompt lands (`<record>/meta/launch/<line>/<node>/prompt.txt`). */
+  prompt: string;
+  /** The one line to write into that file. */
+  prompt_text: string;
+}
+/** Dispatch: the node and the prompt are both ready, hand it to the executor. */
+interface DispatchPlan extends RelayFaultCarrier {
+  action: 'dispatch';
+  cycle: string;
+  node_id: string;
+  node_title: string;
+  nodes: PlanNodeEntry[];
+  mode: NodeMode;
+  prompt: string;
+  prompt_text: string;
+  steps: string[];
+}
+/** Pinning: claim the nodes the ranking picked (this step still carries mechanical steps, which is what `settling` speaks of). */
+interface OpenNodePlan extends RelayFaultCarrier {
+  action: 'open_node';
+  cycle: string;
+  node_id: string;
+  node_title: string;
+  nodes?: string[];
+  note: string;
+  follow?: {
+    action: 'dispatch';
+    cycle: string;
+    node_id: string;
+    node_title: string;
+  };
+  settling?: true;
+}
+/** One loose end handed to a person when it stops: which node was shelved, and how to put it back. */
+interface PlanAttention {
+  kind: 'node_shelved';
+  cycle: string;
+  node_id: string;
+  node_title: string;
+  hint: string;
+}
+/** Stop: nothing left to do, or someone called a stop. The reason is in `reason`. */
+interface StopPlan extends RelayFaultCarrier {
+  action: 'stop_pipeline';
+  cycle: string;
+  node_id: string | null;
+  reason: string;
+  note: string;
+  attention: PlanAttention[];
+  settling?: true;
+}
+/** Wait: the ticket has no verdict yet, the session is still running, the ticket is still pending — read `note`, do not poll. */
+interface WaitPlan extends RelayFaultCarrier {
+  action: 'wait';
+  cycle: string;
+  node_id?: string;
+  /** The one command that settles this node (given when `wait` lands in the cell "the ticket is in, the node is not settled yet"). */
+  close_with?: string;
+  note: string;
+}
+/** Ask a person: the state cannot explain itself. */
+interface AskPlan extends RelayFaultCarrier {
+  action: 'ask_user';
+  cycle: null;
+  question: string;
+  requested?: string;
+  candidates?: string[];
+  known_cycles?: string[];
+  hint?: string;
+}
+/** No line yet: opening one comes from a person's intent, and the plan does not invent one for them. */
+interface NoCyclePlan extends RelayFaultCarrier {
+  action: 'no_cycle';
+  cycle: null;
+  note: string;
+  known_cycles: string[];
 }
 interface JsonBytesOptions {
   /** Sort keys deeply (compared by code point). */
@@ -1940,176 +2150,6 @@ interface PluginAssembly {
   /** The plugins that may act this round: the usable set, worked out once (one disk ask per folder, not per door). */
   available(): Promise<PluginFolder[]>;
 }
-/**
- * Per-node latest background relay fault: one ephemeral machine-local file under
- * `<record>/meta/relay-faults/<node>.json` that records why the last automated handoff or recovery
- * failed, without appending history or bloating `ideas.json` / `state.json`.
- */
-interface RelayFaultRecord {
-  readonly v: 1;
-  readonly node: string;
-  readonly cycle: string;
-  readonly code: string;
-  readonly detail?: string;
-  readonly source: string;
-  readonly host?: string;
-  readonly count: number;
-  readonly at: SecondsTimestamp;
-}
-interface RelayFaultInput {
-  readonly node: string;
-  readonly cycle: string;
-  readonly code: string;
-  readonly detail?: string;
-  readonly source: string;
-  readonly host?: string;
-}
-/**
- * Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
- */
-export declare function recordRelayFault(projectRoot: string, input: RelayFaultInput): Promise<RelayFaultRecord>;
-/**
- * Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
- * Fast-paths when no fault file exists so normal dispatches take no ledger lock.
- */
-export declare function clearRelayFault(projectRoot: string, nodeId: string): Promise<void>;
-/**
- * Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
- * Missing directories or corrupted individual files are skipped silently.
- */
-export declare function readRelayFaults(projectRoot: string): Promise<Record<string, RelayFaultRecord>>;
-/**
- * The plan's vocabulary: the questions planning is asked and the action bags it answers with.
- *
- * These types live here rather than in `conductor.ts` because the producers are the planner
- * (`planNext`) and the preparation (`prepareDispatch`), and a type's home is where its producer is —
- * a type-only import back into `conductor` would close a module cycle around the namespace that
- * collects both halves. `conductor` re-exports every name here, so the package's export surface does
- * not move.
- */
-/** Which line and which node to answer about; by default the line currently in service is read. */
-interface ConductorTarget {
-  cycle?: string;
-  node?: string;
-}
-/**
- * One query of `next`: which line, and the closing rehearsal.
- *
- * - `cycle` — the line to read; without a name the one active line is taken.
- * - `after` — the closing rehearsal: name the node whose work is already handed back (the ticket is on
- *   disk) and ask "settling on it, where would this line go". Nothing is written on this path: the
- *   rehearsal is a reading of the criteria the settle itself uses, and the settle is `conductor.settle`.
- *
- * There is no "execute it on the way" mode here: this action reads the records and hands back what the
- * next step is, and the action that carries a step out is `conductor.advance` (or `dispatch`).
- */
-interface NextQuery extends ConductorTarget {
-  after?: string;
-}
-/**
- * The next step: a plan that can be read and explained and is not executed.
- *
- * The literals of the action bag and their key order are fixed (the output of `plan --json`), and
- * the byte-for-byte comparison rests on exactly that; the six actions each take one word:
- *
- * - `dispatch` — the node is pinned and the prompt's location is named too: hand this step to the executor.
- * - `open_node` — the line holds no node, and the one (or ones) the ranking picked should be pinned down.
- * - `stop_pipeline` — nothing left to do / someone called a stop / this line is not in service: close out and
- *   explain how it ended.
- * - `wait` — the time has not come yet: read `note` (and `close_with`), never poll.
- * - `ask_user` — the state cannot explain itself and a person has to be asked.
- * - `no_cycle` — there is no line yet: opening one is a person's intent.
- *
- * An action carries no command for the caller to run: mechanical steps belong to the write side
- * (`conductor.dispatch` / `conductor.close`), and the plan only calls the "not settled yet" of it `settling`.
- */
-type NextPlan = DispatchPlan | OpenNodePlan | StopPlan | WaitPlan | AskPlan | NoCyclePlan;
-/** The latest background relay fault carried on any plan that names a node, when one is recorded. */
-interface RelayFaultCarrier {
-  last_relay_fault?: RelayFaultRecord;
-}
-/** One node's cell in one dispatch. */
-interface PlanNodeEntry {
-  node_id: string;
-  node_title: string;
-  mode: NodeMode;
-  /** Where this node's prompt lands (`<record>/meta/launch/<line>/<node>/prompt.txt`). */
-  prompt: string;
-  /** The one line to write into that file. */
-  prompt_text: string;
-}
-/** Dispatch: the node and the prompt are both ready, hand it to the executor. */
-interface DispatchPlan extends RelayFaultCarrier {
-  action: 'dispatch';
-  cycle: string;
-  node_id: string;
-  node_title: string;
-  nodes: PlanNodeEntry[];
-  mode: NodeMode;
-  prompt: string;
-  prompt_text: string;
-  steps: string[];
-}
-/** Pinning: claim the nodes the ranking picked (this step still carries mechanical steps, which is what `settling` speaks of). */
-interface OpenNodePlan extends RelayFaultCarrier {
-  action: 'open_node';
-  cycle: string;
-  node_id: string;
-  node_title: string;
-  nodes?: string[];
-  note: string;
-  follow?: {
-    action: 'dispatch';
-    cycle: string;
-    node_id: string;
-    node_title: string;
-  };
-  settling?: true;
-}
-/** One loose end handed to a person when it stops: which node was shelved, and how to put it back. */
-interface PlanAttention {
-  kind: 'node_shelved';
-  cycle: string;
-  node_id: string;
-  node_title: string;
-  hint: string;
-}
-/** Stop: nothing left to do, or someone called a stop. The reason is in `reason`. */
-interface StopPlan extends RelayFaultCarrier {
-  action: 'stop_pipeline';
-  cycle: string;
-  node_id: string | null;
-  reason: string;
-  note: string;
-  attention: PlanAttention[];
-  settling?: true;
-}
-/** Wait: the ticket has no verdict yet, the session is still running, the ticket is still pending — read `note`, do not poll. */
-interface WaitPlan extends RelayFaultCarrier {
-  action: 'wait';
-  cycle: string;
-  node_id?: string;
-  /** The one command that settles this node (given when `wait` lands in the cell "the ticket is in, the node is not settled yet"). */
-  close_with?: string;
-  note: string;
-}
-/** Ask a person: the state cannot explain itself. */
-interface AskPlan extends RelayFaultCarrier {
-  action: 'ask_user';
-  cycle: null;
-  question: string;
-  requested?: string;
-  candidates?: string[];
-  known_cycles?: string[];
-  hint?: string;
-}
-/** No line yet: opening one comes from a person's intent, and the plan does not invent one for them. */
-interface NoCyclePlan extends RelayFaultCarrier {
-  action: 'no_cycle';
-  cycle: null;
-  note: string;
-  known_cycles: string[];
-}
 /** The material of one node in one dispatch: the prompt, the run doc and the handoff template, handed back together with their locations. */
 interface PreparedNode {
   readonly node_id: string;
@@ -2469,6 +2509,63 @@ interface Superworker {
  */
 export declare function open(root: string, options?: RecordOpenOptions): Superworker;
 /**
+ * The host-discovery contract: what one online host reads as, and the seam (`HostsProbe`) the
+ * words layer answers the `hosts` word through. The engine package holds only these shapes; the
+ * scan and loopback probing live in the host half, and the caller injects the seam through `WordsIO`.
+ */
+/**
+ * One online host, read off its own `/health` self-description. Named apart from `plugins/base.ts`'s
+ * `HostCapability` (the host half's `meta/host.json` capability statement): this is the discovery
+ * reading, not a capability declaration.
+ */
+interface DiscoveredHost {
+  readonly host: string;
+  readonly pid: number;
+  readonly port: number;
+  readonly modelFormat: string | null;
+  readonly defaultModel: string | null;
+  /** The capabilities the host advertises in `/health`; an empty list means it named none. */
+  readonly capabilities: readonly string[];
+  /** Whether the host refuses an open that names no model; `null` when the host states neither way. */
+  readonly requireExplicitModel: boolean | null;
+}
+/** One model route a host lists for its `/models` query. */
+interface HostModel {
+  readonly id: string;
+  readonly label: string;
+  readonly group?: string;
+}
+/** The answer of one targeted `GET /models` query, or its graceful fallback when the host lacks it. */
+interface HostModelsReading {
+  readonly host: string;
+  /** Whether the host served `/models`; `false` is the degraded reading built off `/health`. */
+  readonly supported: boolean;
+  readonly defaultModel: {
+    readonly id: string;
+    readonly label: string;
+  } | null;
+  readonly models: readonly HostModel[];
+  readonly complete: boolean;
+  readonly modelFormat: string | null;
+  readonly requireExplicitModel: boolean | null;
+  /** Why the degraded answer was taken, when `/models` itself did not answer. */
+  readonly detail?: string;
+}
+/** One candidate after its own `/health` answered: the capability, and the credential it needs for `/models`. */
+interface ProbedHost {
+  readonly capability: DiscoveredHost;
+  readonly token: string;
+  readonly address: string;
+  readonly startedAt: string;
+}
+/** The seam the `hosts` word discovers and probes through: implemented and injected by the host half. */
+interface HostsProbe {
+  /** Every online host this machine holds, read off its own door record and `/health`. */
+  readonly discover: (homeDir?: string) => Promise<readonly ProbedHost[]>;
+  /** Ask one host for its live model list, only that host. */
+  readonly fetchModels: (host: ProbedHost, timeoutMs?: number) => Promise<HostModelsReading>;
+}
+/**
  * The words layer's own shapes: the table row and its cells, the spec a row becomes, the parse
  * result, the call a verb receives, and the answer the layer hands back. Nothing here is a second
  * spelling of a record type — these are the words layer's own.
@@ -2609,6 +2706,12 @@ interface WordsIO {
   readonly language?: string;
   /** Optional read-only host preflight probe for `cycle preflight`. */
   readonly preflightHost?: HostPreflightProbe;
+  /**
+   * The host-discovery seam the `hosts` word answers through: door-record scanning and the
+   * loopback `/health` and `/models` probing live in the host half, never in the engine package.
+   * Absent, the `hosts` word discovers no online hosts.
+   */
+  readonly hostsProbe?: HostsProbe;
   /** Host name of the driving process when node/cycle/project layers leave `host` unset. */
   readonly drivingHost?: string;
 }
@@ -2777,4 +2880,4 @@ export declare const CONSULT_PROMPT = "/sw-route 本工作区的记录目录已�
  * session's own conversation with its reader.
  */
 export declare const UNASSIGNED_PROMPT: string;
-export { type AddedNode, type AdvanceFailure, type AdvanceReceipt, everyRow as COMMANDS, type CleanTempEntry, type CleanTempOptions, type CleanTempReport, type ConductorAdvanceInput, type ConductorDispatchInput, type ConductorDoctorOptions, type ConductorHandoffInput, type ConductorNamespace, type ConductorNamespaceOptions, type ConductorPluginCommandInput, type ConductorTarget, type ConfigDefault, type ConfigLayer, type ConfigLayerName, type ConfigNamespace, type ConfigReading, type ConfigSource, type ConfigValue, type CycleCloseInput, type CycleCreateInput, type CycleHolder, type CycleHolding, type CyclePathStep, type CyclePolicies, type CyclePolicySet, type CyclePolicyValue, type CyclePreflightHostReport, type CyclePreflightOptions, type CyclePreflightReport, type CycleRecord, type CycleStanding, type CycleStandingSignal, type CycleStandingStep, type CycleStartInput, type CyclesNamespace, type DagAddInput, type DagAddManyOptions, type DagAddManyRow, type DagInfo, type DagInfoEdge, type DagInfoOptions, type DagListFilter, type DagNamespace, type DagRemoveOptions, type DagSearchHit, type DagSearchOptions, type DagSplitReading, type DagUpdateInput, type DagValidationReport, type DispatchPreview, type DispatchReceipt, type DispatchRequest, type DoctorCheck, type DoctorReport, type ExcludeReading, type Executor, groupRows as GROUPS, type HandoffForm, type HandoffFormReading, type HandoffRecord, type HostCapability, type HostPreflightCheck, type HostPreflightInput, type HostPreflightProbe, type InitPresetReading, type InitReport, type IssueDecision, type IssueLedger, type IssueRecord, type IssueSeverity, type IssueSource, type IssueStatus, type KnobSpec, type KnownGeneration, type LedgerInitOptions, type LedgerMigrateOptions, type LedgerNamespace, type LedgerRegisterOptions, type MergeDriverReading, type MicroTimestamp, type MigrationReading, type MigrationRefusal, type MigrationReport, type NextPlan, type NodeContext, type NodeContextEntry, type NodeMode, type NodeRecord, type NodeResult, type NodeStatus, type NodeSummary, type NodeWeight, type NormalizedOffer, type OpenedSession, type ParsedVerbArgs, type PluginAction, type PluginBase, type PluginCommandAnswer, type PluginCommandCell, type PluginCommandEntry, type PluginContext, type PluginDeclaration, type PluginFolder, type PluginGraphSnapshot, type PluginImplModule, type PluginInsertTarget, type PluginKnobCell, type PluginKnobKind, type PluginMetricCell, type PluginOffer, type PluginReadingCell, type PluginReadingEntry, type PluginScan, type PluginSkillFolder, type PluginSourceCell, type PluginTiming, type PreflightSeverity, type PreparedDispatch, type PreparedNode, type PresetValue, type RecordLocations, type RecordLockOptions, type RecordOpenOptions, type RecordPaths, type RelayFaultInput, type RelayFaultRecord, type RouteSessionReading, type SecondsTimestamp, type SessionHost, type SessionNoteEntry, type SessionNoteRecord, type SessionNoteRole, type SessionNoteSummary, type SessionShow, type SessionsNamespace, type SettlePreview, type SettlePreviewSeam, type SimulationScript, type StarterPresetName, type StarterPresetStanding, type Superworker, type UsageError, type VerbFlagCell, type VerbFlagKind, type VerbRunner, type VerbSpec, type VerbSurface, type VerbSurfaceTables, type WordsIO, type WordsIndex };
+export { type AddedNode, type AdvanceFailure, type AdvanceReceipt, everyRow as COMMANDS, type CleanTempEntry, type CleanTempOptions, type CleanTempReport, type ConductorAdvanceInput, type ConductorDispatchInput, type ConductorDoctorOptions, type ConductorHandoffInput, type ConductorNamespace, type ConductorNamespaceOptions, type ConductorPluginCommandInput, type ConductorTarget, type ConfigDefault, type ConfigLayer, type ConfigLayerName, type ConfigNamespace, type ConfigReading, type ConfigSource, type ConfigValue, type CycleCloseInput, type CycleCreateInput, type CycleHolder, type CycleHolding, type CyclePathStep, type CyclePolicies, type CyclePolicySet, type CyclePolicyValue, type CyclePreflightHostReport, type CyclePreflightOptions, type CyclePreflightReport, type CycleRecord, type CycleStanding, type CycleStandingSignal, type CycleStandingStep, type CycleStartInput, type CyclesNamespace, type DagAddInput, type DagAddManyOptions, type DagAddManyRow, type DagInfo, type DagInfoEdge, type DagInfoOptions, type DagListFilter, type DagNamespace, type DagRemoveOptions, type DagSearchHit, type DagSearchOptions, type DagSplitReading, type DagUpdateInput, type DagValidationReport, type DiscoveredHost, type DispatchPreview, type DispatchReceipt, type DispatchRequest, type DoctorCheck, type DoctorReport, type ExcludeReading, type Executor, groupRows as GROUPS, type HandoffForm, type HandoffFormReading, type HandoffRecord, type HostCapability, type HostModel, type HostModelsReading, type HostPreflightCheck, type HostPreflightInput, type HostPreflightProbe, type HostsProbe, type InitPresetReading, type InitReport, type IssueDecision, type IssueLedger, type IssueRecord, type IssueSeverity, type IssueSource, type IssueStatus, type KnobSpec, type KnownGeneration, type LedgerInitOptions, type LedgerMigrateOptions, type LedgerNamespace, type LedgerRegisterOptions, type MergeDriverReading, type MicroTimestamp, type MigrationReading, type MigrationRefusal, type MigrationReport, type NextPlan, type NodeContext, type NodeContextEntry, type NodeMode, type NodeRecord, type NodeResult, type NodeStatus, type NodeSummary, type NodeWeight, type NormalizedOffer, type OpenedSession, type ParsedVerbArgs, type PluginAction, type PluginBase, type PluginCommandAnswer, type PluginCommandCell, type PluginCommandEntry, type PluginContext, type PluginDeclaration, type PluginFolder, type PluginGraphSnapshot, type PluginImplModule, type PluginInsertTarget, type PluginKnobCell, type PluginKnobKind, type PluginMetricCell, type PluginOffer, type PluginReadingCell, type PluginReadingEntry, type PluginScan, type PluginSkillFolder, type PluginSourceCell, type PluginTiming, type PreflightSeverity, type PreparedDispatch, type PreparedNode, type PresetValue, type ProbedHost, type RecordLocations, type RecordLockOptions, type RecordOpenOptions, type RecordPaths, type RelayFaultInput, type RelayFaultRecord, type RouteSessionReading, type SecondsTimestamp, type SessionHost, type SessionNoteEntry, type SessionNoteRecord, type SessionNoteRole, type SessionNoteSummary, type SessionShow, type SessionsNamespace, type SettlePreview, type SettlePreviewSeam, type SimulationScript, type StarterPresetName, type StarterPresetStanding, type Superworker, type UsageError, type VerbFlagCell, type VerbFlagKind, type VerbRunner, type VerbSpec, type VerbSurface, type VerbSurfaceTables, type WordsIO, type WordsIndex };

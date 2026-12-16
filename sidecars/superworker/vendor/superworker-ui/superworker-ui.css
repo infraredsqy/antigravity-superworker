@@ -37,6 +37,10 @@
    * height it reserves and the lane its opener claims on the left (a 12px seat offset, a 28px
    * opener, an 8px gap). The header reads it as the band it may ride in. */
   --superworker-drawer-band: 48px;
+  /* The walking dash's tooth and gap, on every line that animates the shared flow
+   * (`superworker-flow`): the overview's child links and the tour's live link both state the same
+   * value, so the one number lives here and the two cannot grow apart. */
+  --superworker-dash-flow: 3 5;
 }
 
 /* Reduced motion: the timing is spent here once for the whole panel, and only a motion's *form* is a
@@ -273,6 +277,28 @@
   }
 }
 
+/* The panel's self-looping motions, stated once and named here so every sheet that draws one
+ * references the same keyframes: a full turn (`superworker-spin`), a line's dashes walking toward
+ * where it points (`superworker-flow`, one 16px step per pass), and a person gate's border breathing
+ * (`superworker-breathe`). A motion's clock and duration stay with the rule that draws it; only the
+ * keyframes are shared. A fourth self-looping motion is a change to the design, and the overview
+ * sheet's own guard says so. */
+@keyframes superworker-flow {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+@keyframes superworker-breathe {
+  0%,
+  100% {
+    border-color: color-mix(in srgb, var(--superworker-state-gate) 55%, transparent);
+  }
+  50% {
+    border-color: var(--superworker-state-gate);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .superworker-page .superworker-state.is-run {
     animation: none;
@@ -406,21 +432,26 @@
   color: var(--dsw-alias-label-caption);
 }
 
-/* The picker. Every view that offers a choice out of a list says it the same way,
- * so the field is one object: the engine's own arrow is painted over by a caret
- * of ours (the native arrow ignores the theme), and the field keeps its reading
- * ink quiet — it is a control, not a reading. One wrapper, four call sites: the
- * workspace in a header, the scope over the instruction list, a policy row in a
- * line's own settings, a value in the panel's settings.
- *
- * The open list belongs to the engine, so the body colour goes back on every row
- * through `option`. Without it the whole column follows the field's grey and
- * only the row under the pointer is readable. */
+/* The picker. Every view that offers a choice out of a list says it the same way, so the field is
+ * one object: the engine's own arrow is painted over by a caret of ours (the native arrow ignores
+ * the theme), and the field keeps its reading ink quiet — it is a control, not a reading. */
 .superworker-page .superworker-pick {
   position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
+}
+
+.superworker-page .superworker-pick::after {
+  content: '\25BE';
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 9px;
+  line-height: 1;
+  color: var(--dsw-alias-label-caption);
+  pointer-events: none;
 }
 
 .superworker-page .superworker-pick select {
@@ -440,26 +471,16 @@
   background: var(--dsw-alias-bg-layer-2);
 }
 
-.superworker-page .superworker-pick select optgroup {
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-tertiary);
-}
-
 .superworker-page .superworker-pick select option {
   background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-primary);
 }
 
-.superworker-page .superworker-pick::after {
-  content: '\25BE';
-  position: absolute;
-  right: 9px;
-  top: 50%;
-  transform: translateY(-50%);
-  font-size: 9px;
-  line-height: 1;
-  color: var(--dsw-alias-label-caption);
-  pointer-events: none;
+/* The open list belongs to the engine, so the body colour goes back on every group through
+ * `optgroup`: without it the column follows the field's grey. */
+.superworker-page .superworker-pick select optgroup {
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* The counter over a list: one line of arithmetic, not one cell per entry — a
@@ -876,28 +897,6 @@
   margin-bottom: 0;
 }
 
-/* The tail's own expand control: it reports how many rows are still folded
- * under it. Hover moves the fill under a row that is a control, never the
- * surface of a card. */
-.superworker-page .superworker-trim {
-  flex: none;
-  width: 100%;
-  height: 28px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--dsw-radius-xs);
-  background: none;
-  font: var(--dsw-font-xs-13);
-  color: var(--dsw-alias-label-caption);
-  text-align: left;
-  cursor: pointer;
-}
-
-.superworker-page .superworker-trim:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-tertiary);
-}
-
 /* The setting's name: the row's one prominent word, at the reading tier. */
 .superworker-page .superworker-setlabel {
   font: var(--dsw-font-s-14);
@@ -913,8 +912,8 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* A number box, at the standard control's height and radius. Digits go through the
- * code face with tabular figures, and the view that draws it sets its own width. */
+/* A number box, at the standard control's height and radius. Digits go through the code face with
+ * tabular figures, and the view that draws it sets its own width. */
 .superworker-page .superworker-numin {
   flex: none;
   width: 76px;
@@ -931,8 +930,8 @@
   border-radius: var(--dsw-radius-md);
 }
 
-/* The line has never written this number: the box says so. It carries no digits,
- * so it does not wear the code face. */
+/* The line has never written this number: the box says so. It carries no digits, so it does not
+ * wear the code face. */
 .superworker-page .superworker-numin.is-unset {
   font-family: var(--dsw-font-family);
   font-size: 12px;
@@ -940,15 +939,10 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* ---- the count box's hands -------------------------------------------------
- * A whole-number box may wear a minus and a plus flanking it: the group is the
- * box, so the face (fill, hairline, corner) sits on the group and the word
- * inside stands naked — the count's own code face, stated on the word itself,
- * with none of the box's old fill left to double a frame under the group's.
- * 28px is the pick's height and radius-xs its corner, so the stepped box and
- * the picker beside it are one size, where the plain count box stands a tier
- * above both. The hands take no tab stop — the keyboard's road stays the box's
- * own ↑/↓ — and the word itself stays the box: typed, keyed, unset as before. */
+/* A whole-number box worn as a minus and a plus flanking it: the group is the box, so the face
+ * (fill, hairline, corner) sits on the group and the word inside stands naked. 28px is the pick's
+ * height and radius-xs its corner, so the stepped box and the picker beside it are one size. The
+ * hands take no tab stop — the keyboard's road stays the box's own ↑/↓. */
 .superworker-page .superworker-numstep {
   flex: none;
   display: inline-flex;
@@ -964,9 +958,8 @@
   background: var(--dsw-alias-bg-layer-3);
 }
 
-/* A hand: quiet ink at rest, the reading ink under the pointer, and the
- * hairline between hand and word so the three segments read as one object with
- * joints. */
+/* A hand: quiet ink at rest, the reading ink under the pointer, and the hairline between hand and
+ * word so the three segments read as one object with joints. */
 .superworker-page .superworker-numstep > button {
   flex: none;
   width: 26px;
@@ -1001,12 +994,10 @@
   cursor: not-allowed;
 }
 
-/* The word takes its lane and nothing else: the group owns every pixel of the
- * box's face, so the word states the count's own type itself. The native
- * spinner stays hidden under it — the hands are this group's, and a second
- * pair growing at the word's edge on hover would be two answers to one press.
- * The lane is as wide as the four-character inherit word the unset face wears,
- * so a stated value and an inherited one keep the same box. */
+/* The word takes its lane and nothing else: the group owns every pixel of the box's face, so the
+ * word states the count's own type itself. The native spinner stays hidden under it — the hands
+ * are this group's, and a second pair growing at the word's edge on hover would be two answers to
+ * one press. */
 .superworker-page .superworker-numword {
   width: 52px;
   height: auto;
@@ -1037,11 +1028,10 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* ---- the count that wears its states ----------------------------------------
- * A count row whose states are choices draws the pick and the stepped box as one
- * control: the pick names the states, the box states the count and stands dead
- * under every other state — the browser's own disabled semantics carry it, so
- * the wrapper is a fieldset with its chrome reset, dimmed like a gated row. */
+/* A count row whose states are choices draws the pick and the stepped box as one control: the pick
+ * names the states, the box states the count and stands dead under every other state — the
+ * browser's own disabled semantics carry it, so the wrapper is a fieldset with its chrome reset,
+ * dimmed like a gated row. */
 .superworker-page .superworker-countmode {
   display: inline-flex;
   align-items: center;
@@ -2269,7 +2259,8 @@
  * stage without standing in the pointer's way, and the windows are drawn over it.
  *
  * `is-live` says the child is running this round, and the dash walks toward it — the picture the
- * reader asked for. This panel's self-looping motions are exactly three: this walk, the person
+ * reader asked for. The walking keyframes are the panel's shared ones (`tokens.css`); this sheet
+ * states only the clock. This panel's self-looping motions are exactly three: this walk, the person
  * gate's border, and the running ring. A fourth one is a change to the design, and the sheet's own
  * guard says so. */
 .superworker-page .superworker-olinks {
@@ -2286,16 +2277,12 @@
   stroke-width: 1;
 }
 .superworker-page .superworker-olink.is-live {
-  stroke-dasharray: 3 5;
-  animation: superworker-olink-flow 1.2s linear infinite;
+  stroke-dasharray: var(--superworker-dash-flow);
+  animation: superworker-flow 1.2s linear infinite;
 }
-/* The flow: the dashes walk toward the child the line reached. One keyframe, the same 16px the demo
- * carries; the dash stays 3 5, so the line reads as moving without changing its density. */
-@keyframes superworker-olink-flow {
-  to {
-    stroke-dashoffset: -16;
-  }
-}
+/* The flow: the dashes walk toward the child the line reached. The dash stays the shared tooth and
+ * gap (`--superworker-dash-flow`, `tokens.css`), so the line reads as moving without changing its
+ * density. */
 /* Reduced motion keeps the dash and drops only the walking: the line still says "alive", it just
  * holds still. */
 @media (prefers-reduced-motion: reduce) {
@@ -2668,21 +2655,13 @@
 }
 
 /* Breathing border — the window's node stands at a person's gate, so the reader is what it waits on.
- * The one motion that loops by itself; being seen is its whole job. The gate is one fact with two
+ * The one motion that loops by itself; being seen is its whole job. The keyframes are the panel's
+ * shared gate breath (`tokens.css`); this sheet states only the clock. The gate is one fact with two
  * doors — a checkpoint waiting to be approved, or a manual node nobody has started — and the border
  * is drawn for the fact, never for the mode: which door it is, the nameplate's readings say. A
  * window waiting on work it sent out keeps its ring and does not breathe: one border, one fact. */
-@keyframes superworker-opane-breathe {
-  0%,
-  100% {
-    border-color: color-mix(in srgb, var(--superworker-state-gate) 55%, transparent);
-  }
-  50% {
-    border-color: var(--superworker-state-gate);
-  }
-}
 .superworker-page .superworker-opane.is-wait {
-  animation: superworker-opane-breathe 2.6s ease-in-out infinite;
+  animation: superworker-breathe 2.6s ease-in-out infinite;
 }
 
 /* ---- The main window's nameplate ------------------------------------------ */
@@ -3001,8 +2980,9 @@
 
 /* ---- A running window's ring ---------------------------------------------- */
 /* "Still moving", in its smallest voice: 10px across on a 1.5px track, one turn every 1.3 seconds —
- * half the waiting border's 2.6s breath, so the two rhythms land on one beat. The box is the
- * geometry's (`RING_SIZE` in the child's title-line cell). Only the cell says it: a window that is
+ * half the waiting border's 2.6s breath, so the two rhythms land on one beat. The turn itself is the
+ * panel's shared spin (`tokens.css`); this sheet states only the ring's face and clock. The box is
+ * the geometry's (`RING_SIZE` in the child's title-line cell). Only the cell says it: a window that is
  * waiting wears the border and keeps its cell empty, so the two never stand on one window. */
 .superworker-page .superworker-oring {
   position: absolute;
@@ -3012,12 +2992,7 @@
   border-right-color: var(--superworker-state-run);
   border-radius: 50%;
   corner-shape: round;
-  animation: superworker-oring-spin 1.3s linear infinite;
-}
-@keyframes superworker-oring-spin {
-  to {
-    transform: rotate(1turn);
-  }
+  animation: superworker-spin 1.3s linear infinite;
 }
 /* Reduced motion: the ring stops and stays a dashed ring — the panel's own still form for work in
  * hand (the state mark's) — while the check, which never moved, is untouched. A leaving pane fades
@@ -4706,7 +4681,10 @@
   }
 }
 
-/* dsh-superworker · settings —— this workspace's own project settings, read here and edited here.
+/* dsh-superworker · config —— the panel's project settings pane (`config.tsx`): this workspace's
+ * own settings, read here and edited here. The pane's rules are the `superworker-cfg` family; the
+ * panel's section inside DSH's own settings page is another sheet's (`settings-section.css`, which
+ * serves `settings.tsx`).
  *
  * The pane is one page under a scope band: the band says which layer is being edited (the project's
  * own defaults, or the chain one line sees), the page stands the frequent rows first, the inspection
@@ -5027,9 +5005,8 @@
 }
 
 /* The on / off control: a switch in DSH's own shape — the same track and thumb the settings
- * section's rows wear, stated here because that page stands outside the page root this sheet
- * covers (the same reason its pick and count box are drawn there twice). The checked track is the
- * theme's link ink, the one colour this panel uses for "in play". */
+ * section's rows wear. The checked track is the theme's link ink, the one colour this panel uses
+ * for "in play". */
 .superworker-page .superworker-cfgswitch {
   flex: none;
   display: inline-flex;
@@ -5546,9 +5523,8 @@
   flex: none; width: 10px; height: 10px; border-radius: 50%; corner-shape: round;
   border: 1.5px solid color-mix(in srgb, var(--superworker-state-run) 25%, transparent);
   border-top-color: var(--superworker-state-run);
-  animation: spin 1.3s linear infinite;
+  animation: superworker-spin 1.3s linear infinite;
 }
-@keyframes spin { to { transform: rotate(360deg); } }
 .superworker-page .superworker-tour-tick { flex: none; color: var(--superworker-state-done); }
 .superworker-page .superworker-tour-win {
   position: absolute;
@@ -5556,16 +5532,13 @@
   border: 0.5px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);
 }
-.superworker-page .superworker-tour-win.is-gate { border: 1px solid var(--superworker-state-gate); animation: breathe 2.2s ease-in-out infinite; }
-@keyframes breathe {
-  0%, 100% { border-color: color-mix(in srgb, var(--superworker-state-gate) 85%, transparent); }
-  50% { border-color: color-mix(in srgb, var(--superworker-state-gate) 30%, transparent); }
-}
+.superworker-page .superworker-tour-win.is-gate { border: 1px solid var(--superworker-state-gate); animation: superworker-breathe 2.2s ease-in-out infinite; }
 .superworker-page .superworker-tour-link { fill: none; stroke: color-mix(in srgb, var(--dsw-alias-link) 62%, transparent); stroke-width: 1; }
-.superworker-page .superworker-tour-link.is-live { stroke-dasharray: 3 5; animation: flow 1.2s linear infinite; }
+/* The walking dash rides the shared value (`--superworker-dash-flow`, `tokens.css`) and the shared
+ * keyframes, the same line the overview draws. */
+.superworker-page .superworker-tour-link.is-live { stroke-dasharray: var(--superworker-dash-flow); animation: superworker-flow 1.2s linear infinite; }
 .superworker-page .superworker-tour-link.is-done { stroke: var(--superworker-ink-4); }
 .superworker-page .superworker-tour-link.is-idle { stroke: var(--superworker-ink-4); stroke-dasharray: 2 4; }
-@keyframes flow { to { stroke-dashoffset: -16; } }
 
 /* ============================================================================
  * Screen 2 — welcome: idea → plan → push, lit one after another
@@ -5724,14 +5697,15 @@
   color: var(--sp-c);
   opacity: .45;
   transition: opacity .2s ease;
-  animation: sp-orbit-spin 4.4s linear infinite;
+  /* The same full turn every spinner on the panel rides (`superworker-spin`, `tokens.css`): the
+   * rotation is stated once and only this sheet's clock is its own. */
+  animation: superworker-spin 4.4s linear infinite;
   animation-play-state: paused;
 }
 .superworker-page .superworker-tour-sp-track.is-picked .superworker-tour-sp-orbit {
   animation-play-state: running;
   opacity: 1;
 }
-@keyframes sp-orbit-spin { to { transform: rotate(360deg); } }
 .superworker-page .superworker-tour-sp-bullets {
   margin: 0; padding: 0; list-style: none;
   display: flex; flex-direction: column; gap: 5px;
@@ -5935,7 +5909,7 @@
   border-radius: var(--dsw-radius-sm);
 }
 .superworker-page .superworker-tour-node.is-run { border: 1px solid color-mix(in srgb, var(--superworker-state-run) 55%, transparent); }
-.superworker-page .superworker-tour-node.is-gate { border: 1px solid var(--superworker-state-gate); animation: breathe 2.2s ease-in-out infinite; }
+.superworker-page .superworker-tour-node.is-gate { border: 1px solid var(--superworker-state-gate); animation: superworker-breathe 2.2s ease-in-out infinite; }
 .superworker-page .superworker-tour-node.is-idle { color: var(--superworker-ink-3); background: transparent; border: 0.5px dashed var(--dsw-alias-border-l4); }
 .superworker-page .superworker-tour-hollow { flex: none; width: 8px; height: 8px; border-radius: 50%; corner-shape: round; border: 1px solid var(--superworker-ink-3); }
 .superworker-page .superworker-tour-s4-links { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }

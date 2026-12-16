@@ -11395,46 +11395,6 @@ var SuperworkerUI = (function(exports) {
 		module.exports = require_react_dom_client_production();
 	}));
 	//#endregion
-	//#region src/model/fields.ts
-	function text(value) {
-		return typeof value === "string" && value.length > 0 ? value : void 0;
-	}
-	function asRecord(value) {
-		if (typeof value !== "object" || value === null || Array.isArray(value)) return void 0;
-		return value;
-	}
-	function toMoment(raw) {
-		if (typeof raw !== "string" || raw.length === 0) return null;
-		const ms = Date.parse(raw);
-		return Number.isNaN(ms) ? null : new Date(ms);
-	}
-	function toEpoch(raw) {
-		if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-		if (typeof raw === "string" && raw.length > 0) {
-			const ms = Date.parse(raw);
-			if (!Number.isNaN(ms)) return ms;
-		}
-		return null;
-	}
-	function happenedAt(moment, at) {
-		return moment !== null && moment.getTime() <= at.getTime();
-	}
-	function cutAt(moment, at) {
-		return happenedAt(moment, at) ? moment : null;
-	}
-	function writtenBy(moment, at) {
-		return moment === null || moment.getTime() <= at.getTime();
-	}
-	function secondsBetween(from, to) {
-		if (from === null || to === null) return null;
-		return Math.round((to.getTime() - from.getTime()) / 1e3);
-	}
-	function field(key, value) {
-		const out = {};
-		if (value !== void 0 && value !== null) out[key] = value;
-		return out;
-	}
-	//#endregion
 	//#region src/model/graph.ts
 	function depthsOf(ids, up) {
 		const inside = new Set(ids);
@@ -11496,6 +11456,62 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	//#endregion
+	//#region src/model/buckets.ts
+	function bucketOf$1(into, key) {
+		const held = into.get(key);
+		if (held !== void 0) return held;
+		const fresh = [];
+		into.set(key, fresh);
+		return fresh;
+	}
+	function append(into, key, value) {
+		bucketOf$1(into, key).push(value);
+	}
+	function appendOnce(into, key, value) {
+		const bucket = bucketOf$1(into, key);
+		if (!bucket.includes(value)) bucket.push(value);
+	}
+	//#endregion
+	//#region src/model/fields.ts
+	function text(value) {
+		return typeof value === "string" && value.length > 0 ? value : void 0;
+	}
+	function asRecord(value) {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) return void 0;
+		return value;
+	}
+	function toMoment(raw) {
+		if (typeof raw !== "string" || raw.length === 0) return null;
+		const ms = Date.parse(raw);
+		return Number.isNaN(ms) ? null : new Date(ms);
+	}
+	function toEpoch(raw) {
+		if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+		if (typeof raw === "string" && raw.length > 0) {
+			const ms = Date.parse(raw);
+			if (!Number.isNaN(ms)) return ms;
+		}
+		return null;
+	}
+	function happenedAt(moment, at) {
+		return moment !== null && moment.getTime() <= at.getTime();
+	}
+	function cutAt(moment, at) {
+		return happenedAt(moment, at) ? moment : null;
+	}
+	function writtenBy(moment, at) {
+		return moment === null || moment.getTime() <= at.getTime();
+	}
+	function secondsBetween(from, to) {
+		if (from === null || to === null) return null;
+		return Math.round((to.getTime() - from.getTime()) / 1e3);
+	}
+	function field(key, value) {
+		const out = {};
+		if (value !== void 0 && value !== null) out[key] = value;
+		return out;
+	}
+	//#endregion
 	//#region src/model/instructions.ts
 	const RESTING_STATES = new Set(["idle", "archived"]);
 	function readInstructions(source, cycleById, at) {
@@ -11529,17 +11545,10 @@ var SuperworkerUI = (function(exports) {
 	}
 	function groupInstructions(cycles, entries) {
 		const groups = new Map();
-		const group = (key) => {
-			const held = groups.get(key);
-			if (held !== void 0) return held;
-			const fresh = [];
-			groups.set(key, fresh);
-			return fresh;
-		};
-		group("global");
-		for (const cycle of cycles) group(`cycle:${cycle.id}`);
-		group("cycle:");
-		for (const entry of entries) group(entry.scope === "cycle" ? entry.cycleId === null ? "cycle:" : `cycle:${entry.cycleId}` : "global").push(entry);
+		bucketOf$1(groups, "global");
+		for (const cycle of cycles) bucketOf$1(groups, `cycle:${cycle.id}`);
+		bucketOf$1(groups, "cycle:");
+		for (const entry of entries) append(groups, entry.scope === "cycle" ? entry.cycleId === null ? "cycle:" : `cycle:${entry.cycleId}` : "global", entry);
 		const order = [
 			"global",
 			...[...groups.keys()].filter((key) => key.startsWith("cycle:") && key !== "cycle:"),
@@ -11592,13 +11601,6 @@ var SuperworkerUI = (function(exports) {
 		const line = readLine(cycles);
 		const rows = [];
 		const piles = new Map();
-		const pileOf = (state) => {
-			const known = piles.get(state);
-			if (known !== void 0) return known;
-			const made = [];
-			piles.set(state, made);
-			return made;
-		};
 		const countOf = (state) => piles.get(state)?.length ?? 0;
 		for (const entry of Object.values(issues)) {
 			const discoveredAt = cutAt(toMoment(entry.discovered), at);
@@ -11631,7 +11633,7 @@ var SuperworkerUI = (function(exports) {
 				...field("planPath", text(entry.plan_path))
 			};
 			rows.push(row);
-			pileOf(row.status).push(row);
+			append(piles, row.status, row);
 		}
 		const groups = [];
 		for (const pile of GROUPS) {
@@ -11772,6 +11774,9 @@ var SuperworkerUI = (function(exports) {
 		for (const holder of node.heldBy) if (!owners.includes(holder)) owners.push(holder);
 		return owners;
 	}
+	function isAdrift(node) {
+		return node.state !== "completed" && ownersOf(node).length === 0;
+	}
 	function belongsTo(node, cycleId) {
 		return node.ownedBy.includes(cycleId) || node.heldBy.includes(cycleId);
 	}
@@ -11792,121 +11797,8 @@ var SuperworkerUI = (function(exports) {
 		return mine(project.columns.completed).slice().sort((left, right) => (right.completedAt?.getTime() ?? 0) - (left.completedAt?.getTime() ?? 0));
 	}
 	//#endregion
-	//#region src/model/project.ts
+	//#region src/model/project/cell.ts
 	const PARKED_RESULTS = new Set(["failed", "stopped"]);
-	function readProject(input) {
-		const at = input.at;
-		if (!(at instanceof Date) || Number.isNaN(at.getTime())) throw new TypeError("read at: the input is not a moment");
-		const cut = input.cycles.map((cycle) => cutCycle(cycle, at, input.defaultWhenShelved));
-		const nodes = readFacts(input.nodes, cut, at).map((item) => readNode(item, at));
-		const nodeById = Object.fromEntries(nodes.map((node) => [node.id, node]));
-		const cycles = cut.map((item) => finishCycle(item, nodes, nodeById));
-		const cycleById = Object.fromEntries(cycles.map((cycle) => [cycle.id, cycle]));
-		const unassigned = nodes.filter((node) => node.state !== "completed" && ownersOf(node).length === 0);
-		return {
-			at,
-			nodes,
-			nodeById,
-			columns: columnsOf(nodes),
-			unassigned,
-			cycles,
-			cycleById,
-			instructions: readInstructions(input.instructions, cycleById, at),
-			graph: readGraph(nodes),
-			pool: readPool(input.cycles, input.issues, input.poolWeights ?? null, at),
-			sparks: readSparks(input.sparks, at)
-		};
-	}
-	function cutCycle(cycle, at, defaultWhenShelved) {
-		const id = text(cycle.id) ?? "";
-		const steps = [];
-		const path = [];
-		for (const step of cycle.path ?? []) {
-			const cut = cutStep(step, id, at);
-			if (cut === null) continue;
-			steps.push(cut);
-			if (cut.reading.endedAt !== null) path.push(cut.reading);
-		}
-		const holding = readHolding(cycle, at);
-		const whenShelved = text(cycle.policies?.when_shelved) ?? defaultWhenShelved;
-		return {
-			id,
-			title: text(cycle.title),
-			whenShelved,
-			nodes: subgraphOf(cycle),
-			paused: cycle.paused === true,
-			holding,
-			path,
-			lastStep: path.length > 0 ? path[path.length - 1] ?? null : null,
-			steps
-		};
-	}
-	function subgraphOf(cycle) {
-		const nodes = cycle.nodes;
-		if (!Array.isArray(nodes)) return [];
-		const out = [];
-		for (const id of nodes) if (typeof id === "string" && id !== "" && !out.includes(id)) out.push(id);
-		return out;
-	}
-	function readHolding(cycle, at) {
-		const id = text(cycle.id) ?? "";
-		const out = [];
-		for (const entry of cycle.holding ?? []) {
-			const holding = holdingOf(entry, at);
-			if (holding !== null) out.push({
-				cycleId: id,
-				holding
-			});
-		}
-		if (out.length > 0) return out;
-		const current = text(cycle.current_node);
-		if (current === void 0) return out;
-		const startedAt = toMoment(cycle.current_started_at);
-		if (startedAt !== null && !happenedAt(startedAt, at)) return out;
-		return [{
-			cycleId: id,
-			holding: {
-				nodeId: current,
-				since: startedAt
-			}
-		}];
-	}
-	function holdingOf(entry, at) {
-		if (typeof entry === "string") return entry.length > 0 ? {
-			nodeId: entry,
-			since: null
-		} : null;
-		if (typeof entry !== "object" || entry === null) return null;
-		const fields = entry;
-		const nodeId = text(fields.id);
-		if (nodeId === void 0) return null;
-		const since = toMoment(fields.since);
-		if (since !== null && !happenedAt(since, at)) return null;
-		return {
-			nodeId,
-			since
-		};
-	}
-	function cutStep(step, cycleId, at) {
-		const rawStart = toMoment(step.started_at);
-		const rawEnd = toMoment(step.ended_at);
-		if (!(rawStart !== null ? happenedAt(rawStart, at) : rawEnd === null || happenedAt(rawEnd, at))) return null;
-		const startedAt = cutAt(rawStart, at);
-		const endedAt = cutAt(rawEnd, at);
-		const nodeId = text(step.node) ?? null;
-		const result = text(step.result);
-		return {
-			nodeId,
-			reading: {
-				cycleId,
-				startedAt,
-				endedAt,
-				seconds: secondsBetween(startedAt, endedAt),
-				...field("node", nodeId),
-				...field("result", result)
-			}
-		};
-	}
 	function stateOf(node, lastVerdict, at) {
 		const word = text(node.status);
 		const wordAtCut = writtenBy(toMoment(node.updated_at), at);
@@ -11922,15 +11814,15 @@ var SuperworkerUI = (function(exports) {
 		const ownedBy = new Map();
 		const heldOf = new Map();
 		for (const cycle of cut) {
-			for (const nodeId of cycle.nodes) collect(ownedBy, nodeId, cycle.id);
+			for (const nodeId of cycle.nodes) append(ownedBy, nodeId, cycle.id);
 			for (const step of cycle.steps) {
 				if (step.nodeId === null) continue;
-				collect(stepsOf, step.nodeId, step.reading);
+				append(stepsOf, step.nodeId, step.reading);
 				const walkers = walkedBy.get(step.nodeId);
 				if (walkers === void 0) walkedBy.set(step.nodeId, [cycle.id]);
 				else if (!walkers.includes(cycle.id)) walkers.push(cycle.id);
 			}
-			for (const holding of cycle.holding) collect(heldOf, holding.holding.nodeId, holding);
+			for (const holding of cycle.holding) append(heldOf, holding.holding.nodeId, holding);
 		}
 		const seeds = Object.entries(source).map(([id, node]) => {
 			const steps = stepsOf.get(id) ?? [];
@@ -11951,7 +11843,7 @@ var SuperworkerUI = (function(exports) {
 		});
 		const completed = new Set(seeds.filter((seed) => seed.state === "completed").map((seed) => seed.id));
 		const dependents = new Map();
-		for (const [id, node] of Object.entries(source)) for (const dependency of node.dependencies ?? []) collect(dependents, dependency, id);
+		for (const [id, node] of Object.entries(source)) for (const dependency of node.dependencies ?? []) append(dependents, dependency, id);
 		const seedById = new Map(seeds.map((seed) => [seed.id, seed]));
 		return seeds.map((seed) => ({
 			...seed,
@@ -12071,6 +11963,132 @@ var SuperworkerUI = (function(exports) {
 		if (completedAt === null || approvedAt === null) return false;
 		return approvedAt.getTime() >= completedAt.getTime();
 	}
+	function columnsOf(nodes) {
+		const completed = [];
+		const running = [];
+		const shelved = [];
+		const todo = [];
+		const ready = [];
+		const blocked = [];
+		for (const node of nodes) switch (classify(node)) {
+			case "completed":
+				completed.push(node);
+				break;
+			case "shelved":
+				shelved.push(node);
+				break;
+			case "running":
+				running.push(node);
+				break;
+			case "ready":
+				todo.push(node);
+				ready.push(node);
+				break;
+			case "blocked":
+				todo.push(node);
+				blocked.push(node);
+		}
+		return {
+			completed,
+			running,
+			shelved,
+			todo,
+			ready,
+			blocked
+		};
+	}
+	//#endregion
+	//#region src/model/project/line.ts
+	function cutCycle(cycle, at, defaultWhenShelved) {
+		const id = text(cycle.id) ?? "";
+		const steps = [];
+		const path = [];
+		for (const step of cycle.path ?? []) {
+			const cut = cutStep(step, id, at);
+			if (cut === null) continue;
+			steps.push(cut);
+			if (cut.reading.endedAt !== null) path.push(cut.reading);
+		}
+		const holding = readHolding(cycle, at);
+		const whenShelved = text(cycle.policies?.when_shelved) ?? defaultWhenShelved;
+		return {
+			id,
+			title: text(cycle.title),
+			whenShelved,
+			nodes: subgraphOf(cycle),
+			paused: cycle.paused === true,
+			holding,
+			path,
+			lastStep: path.length > 0 ? path[path.length - 1] ?? null : null,
+			steps
+		};
+	}
+	function subgraphOf(cycle) {
+		const nodes = cycle.nodes;
+		if (!Array.isArray(nodes)) return [];
+		const out = [];
+		for (const id of nodes) if (typeof id === "string" && id !== "" && !out.includes(id)) out.push(id);
+		return out;
+	}
+	function readHolding(cycle, at) {
+		const id = text(cycle.id) ?? "";
+		const out = [];
+		for (const entry of cycle.holding ?? []) {
+			const holding = holdingOf(entry, at);
+			if (holding !== null) out.push({
+				cycleId: id,
+				holding
+			});
+		}
+		if (out.length > 0) return out;
+		const current = text(cycle.current_node);
+		if (current === void 0) return out;
+		const startedAt = toMoment(cycle.current_started_at);
+		if (startedAt !== null && !happenedAt(startedAt, at)) return out;
+		return [{
+			cycleId: id,
+			holding: {
+				nodeId: current,
+				since: startedAt
+			}
+		}];
+	}
+	function holdingOf(entry, at) {
+		if (typeof entry === "string") return entry.length > 0 ? {
+			nodeId: entry,
+			since: null
+		} : null;
+		if (typeof entry !== "object" || entry === null) return null;
+		const fields = entry;
+		const nodeId = text(fields.id);
+		if (nodeId === void 0) return null;
+		const since = toMoment(fields.since);
+		if (since !== null && !happenedAt(since, at)) return null;
+		return {
+			nodeId,
+			since
+		};
+	}
+	function cutStep(step, cycleId, at) {
+		const rawStart = toMoment(step.started_at);
+		const rawEnd = toMoment(step.ended_at);
+		if (!(rawStart !== null ? happenedAt(rawStart, at) : rawEnd === null || happenedAt(rawEnd, at))) return null;
+		const startedAt = cutAt(rawStart, at);
+		const endedAt = cutAt(rawEnd, at);
+		const nodeId = text(step.node) ?? null;
+		const result = text(step.result);
+		return {
+			nodeId,
+			reading: {
+				cycleId,
+				startedAt,
+				endedAt,
+				seconds: secondsBetween(startedAt, endedAt),
+				...field("node", nodeId),
+				...field("result", result)
+			}
+		};
+	}
 	function cycleStateOf(cycle, nodeById) {
 		if (cycle.paused) return "paused";
 		if (cycleArchived(cycle, nodeById)) return "archived";
@@ -12113,44 +12131,30 @@ var SuperworkerUI = (function(exports) {
 			...field("title", cycle.title)
 		};
 	}
-	function columnsOf(nodes) {
-		const completed = [];
-		const running = [];
-		const shelved = [];
-		const todo = [];
-		const ready = [];
-		const blocked = [];
-		for (const node of nodes) switch (classify(node)) {
-			case "completed":
-				completed.push(node);
-				break;
-			case "shelved":
-				shelved.push(node);
-				break;
-			case "running":
-				running.push(node);
-				break;
-			case "ready":
-				todo.push(node);
-				ready.push(node);
-				break;
-			case "blocked":
-				todo.push(node);
-				blocked.push(node);
-		}
+	//#endregion
+	//#region src/model/project.ts
+	function readProject(input) {
+		const at = input.at;
+		if (!(at instanceof Date) || Number.isNaN(at.getTime())) throw new TypeError("read at: the input is not a moment");
+		const cut = input.cycles.map((cycle) => cutCycle(cycle, at, input.defaultWhenShelved));
+		const nodes = readFacts(input.nodes, cut, at).map((item) => readNode(item, at));
+		const nodeById = Object.fromEntries(nodes.map((node) => [node.id, node]));
+		const cycles = cut.map((item) => finishCycle(item, nodes, nodeById));
+		const cycleById = Object.fromEntries(cycles.map((cycle) => [cycle.id, cycle]));
+		const unassigned = nodes.filter(isAdrift);
 		return {
-			completed,
-			running,
-			shelved,
-			todo,
-			ready,
-			blocked
+			at,
+			nodes,
+			nodeById,
+			columns: columnsOf(nodes),
+			unassigned,
+			cycles,
+			cycleById,
+			instructions: readInstructions(input.instructions, cycleById, at),
+			graph: readGraph(nodes),
+			pool: readPool(input.cycles, input.issues, input.poolWeights ?? null, at),
+			sparks: readSparks(input.sparks, at)
 		};
-	}
-	function collect(into, key, value) {
-		const known = into.get(key);
-		if (known === void 0) into.set(key, [value]);
-		else known.push(value);
 	}
 	//#endregion
 	//#region src/model/sessions.ts
@@ -12253,6 +12257,26 @@ var SuperworkerUI = (function(exports) {
 		return out;
 	}
 	//#endregion
+	//#region src/model/cutline.ts
+	function orphanedAtHead(cut) {
+		const first = cut.charCodeAt(0);
+		if (first >= 56320 && first <= 57343) return true;
+		const next = cut.charCodeAt(1);
+		return first >= 55296 && first <= 56319 && !(next >= 56320 && next <= 57343);
+	}
+	function orphanedAtTail(cut) {
+		const last = cut.charCodeAt(cut.length - 1);
+		if (last >= 55296 && last <= 56319) return true;
+		const before = cut.charCodeAt(cut.length - 2);
+		return last >= 56320 && last <= 57343 && !(before >= 55296 && before <= 56319);
+	}
+	function cutText(full, limit, from) {
+		const flat = full.replace(/\s+/gu, " ").trim();
+		if (flat.length <= limit) return flat;
+		const cut = from === "head" ? flat.slice(0, limit) : flat.slice(-limit);
+		return (from === "head" ? orphanedAtTail(cut) : orphanedAtHead(cut)) ? from === "head" ? cut.slice(0, -1) : cut.slice(1) : cut;
+	}
+	//#endregion
 	//#region src/model/brief.ts
 	const PROCESS_ROWS = new Set([
 		"think",
@@ -12294,15 +12318,8 @@ var SuperworkerUI = (function(exports) {
 		if (row.kind === "run") return "commands";
 		return null;
 	}
-	function headOf(full) {
-		const flat = full.replace(/\s+/gu, " ").trim();
-		if (flat.length <= BRIEF_HEAD) return flat;
-		const cut = flat.slice(0, BRIEF_HEAD);
-		const last = cut.charCodeAt(cut.length - 1);
-		return last >= 55296 && last <= 56319 ? cut.slice(0, -1) : cut;
-	}
 	function replyTextOf(row) {
-		return row.live === true ? headOf(row.full) : row.text;
+		return row.live === true ? cutText(row.full, BRIEF_HEAD, "head") : row.text;
 	}
 	function briefRowsOf(input) {
 		const { rows, running } = input;
@@ -12424,14 +12441,8 @@ var SuperworkerUI = (function(exports) {
 		let cut = buffer.length;
 		while (cut > 0) {
 			const start = buffer.lastIndexOf("\n", cut - 1) + 1;
-			const line = buffer.slice(start, cut).replace(/\s+/gu, " ").trim();
-			if (line.length > 0) {
-				if (line.length <= limit) return line;
-				const tail = line.slice(-limit);
-				const head = tail.charCodeAt(0);
-				const next = tail.charCodeAt(1);
-				return (head >= 55296 && head <= 56319 ? !(next >= 56320 && next <= 57343) : head >= 56320 && head <= 57343) ? tail.slice(1) : tail;
-			}
+			const tail = cutText(buffer.slice(start, cut), limit, "tail");
+			if (tail.length > 0) return tail;
 			cut = start === 0 ? 0 : start - 1;
 		}
 		return "";
@@ -12781,6 +12792,10 @@ var SuperworkerUI = (function(exports) {
 		if (input.cell === void 0) return null;
 		return input.yielding ? null : "alert";
 	}
+	function barWordsOf(verdict) {
+		if (verdict === "waiting") return { waiting: true };
+		return verdict === "alert" ? { alert: true } : {};
+	}
 	function factsOf(input) {
 		const ending = input.ending === void 0 ? {} : { ending: input.ending };
 		const settled = input.settled ? { settled: true } : {};
@@ -12805,51 +12820,51 @@ var SuperworkerUI = (function(exports) {
 			...ending
 		};
 	}
-	function debtOf(id, held, judgement) {
-		return held.has(id) || strandedOf(judgement, id);
+	function debtOf(id, ctx) {
+		return ctx.sets.held.has(id) || strandedOf(ctx.judgement, id);
 	}
-	function isLegOf(id, named) {
-		return named !== void 0 && named.has(id);
+	function isLegOf(id, ctx) {
+		return ctx.named !== void 0 && ctx.named.has(id);
 	}
-	function atGateOf(id, waiting, rows) {
-		return waiting.has(id) && rows[id]?.running !== true;
+	function atGateOf(id, ctx) {
+		return ctx.sets.waiting.has(id) && ctx.rows[id]?.running !== true;
 	}
-	function leftOf(id, delivered, waiting, rows) {
-		return delivered.has(id) && !atGateOf(id, waiting, rows);
+	function leftOf(id, ctx) {
+		return ctx.sets.delivered.has(id) && !atGateOf(id, ctx);
 	}
-	function yieldingOf(id, rowIds, rows, links, named, derived) {
-		const spoken = derivedIn(derived, id).turnedAt;
-		const mine = links.of.get(id);
+	function yieldingOf(id, ctx) {
+		const spoken = derivedIn(ctx.derived, id).turnedAt;
+		const mine = ctx.links.of.get(id);
 		if (mine === void 0) return false;
-		for (const child of rowIds) {
-			if (child === id || isLegOf(child, named) || !mine.has(child)) continue;
-			if (rows[child]?.running === true) return true;
-			const ended = derivedIn(derived, child).turnedAt;
+		for (const child of ctx.rowIds) {
+			if (child === id || isLegOf(child, ctx) || !mine.has(child)) continue;
+			if (ctx.rows[child]?.running === true) return true;
+			const ended = derivedIn(ctx.derived, child).turnedAt;
 			if (ended !== null && (spoken === null || ended >= spoken)) return true;
 		}
 		return false;
 	}
-	function ofThisLineOf(id, mainId, order, named, links) {
-		return mainId !== void 0 && links.of.get(mainId)?.has(id) === true || (named === void 0 ? order.includes(id) : named.has(id));
+	function ofThisLineOf(id, mainId, order, ctx) {
+		return mainId !== void 0 && ctx.links.of.get(mainId)?.has(id) === true || (ctx.named === void 0 ? order.includes(id) : ctx.named.has(id));
 	}
-	function supersededByOf(id, mainId, order, named, links, derived) {
-		const end = derivedIn(derived, id).endedAt;
+	function supersededByOf(id, mainId, order, ctx) {
+		const end = derivedIn(ctx.derived, id).endedAt;
 		if (end === null) return false;
 		for (const other of order) {
-			if (other === id || other === mainId || !ofThisLineOf(other, mainId, order, named, links)) continue;
-			const start = derivedIn(derived, other).startedAt;
+			if (other === id || other === mainId || !ofThisLineOf(other, mainId, order, ctx)) continue;
+			const start = derivedIn(ctx.derived, other).startedAt;
 			if (start !== null && start.getTime() > end.getTime()) return true;
 		}
 		return false;
 	}
-	function movingOf(movingLegs, kids, named, order, rows) {
-		return movingLegs.length > 0 || kids.length > 0 || (named === void 0 ? order : [...named]).some((id) => rows[id]?.running === true);
+	function movingOf(movingLegs, kids, ctx, order) {
+		return movingLegs.length > 0 || kids.length > 0 || (ctx.named === void 0 ? order : [...ctx.named]).some((id) => ctx.rows[id]?.running === true);
 	}
 	function ownMovingOf(kids) {
 		return kids.length > 0;
 	}
-	function owesOf(id, judgement, undelivered, rows, waiting) {
-		return judgement === void 0 ? rows[id]?.running === true : undelivered.has(id) || rows[id]?.running === true || atGateOf(id, waiting, rows);
+	function owesOf(id, ctx) {
+		return ctx.judgement === void 0 ? ctx.rows[id]?.running === true : ctx.sets.undelivered.has(id) || ctx.rows[id]?.running === true || atGateOf(id, ctx);
 	}
 	//#endregion
 	//#region src/model/overview/window.ts
@@ -12892,7 +12907,8 @@ var SuperworkerUI = (function(exports) {
 	}
 	//#endregion
 	//#region src/model/overview/seats.ts
-	function seatKindsOf(mainId, rowIds, rows, links, named, undelivered, mainWindowDebt, judgement, derived) {
+	function seatKindsOf(mainId, ctx, mainWindowDebt) {
+		const { rows, links, judgement, derived, rowIds, sets } = ctx;
 		const kids = [];
 		const movingLegs = [];
 		const ghosts = [];
@@ -12904,18 +12920,18 @@ var SuperworkerUI = (function(exports) {
 				if (row === void 0) continue;
 				const parentedByMain = mine?.has(id) === true;
 				if (row.running !== true) {
-					if (undelivered.has(id)) ghosts.push(id);
+					if (sets.undelivered.has(id)) ghosts.push(id);
 					else if (parentedByMain && mainWindowDebt && cutShortOf(derivedIn(derived, id).ending)) ghosts.push(id);
 					continue;
 				}
-				if (isLegOf(id, named)) {
+				if (isLegOf(id, ctx)) {
 					movingLegs.push(id);
 					continue;
 				}
 				if (parentedByMain) kids.push(id);
 			}
 		}
-		for (const id of undelivered) {
+		for (const id of sets.undelivered) {
 			if (id === mainId || rows[id] !== void 0) continue;
 			if (nodeIdOf(judgement, id) === void 0) continue;
 			ghosts.push(id);
@@ -12926,86 +12942,78 @@ var SuperworkerUI = (function(exports) {
 			ghosts
 		};
 	}
-	function standingOf(ghosts, mainId, order, named, links, derived, moving) {
-		return ghosts.filter((id) => !supersededByOf(id, mainId, order, named, links, derived) && (isLegOf(id, named) || !moving));
+	function standingOf(ghosts, mainId, order, ctx, moving) {
+		return ghosts.filter((id) => !supersededByOf(id, mainId, order, ctx) && (isLegOf(id, ctx) || !moving));
 	}
-	function aStepOf(id, named, judgement, undelivered, rows, waiting, mainId, self) {
-		return isLegOf(id, named) && (owesOf(id, judgement, undelivered, rows, waiting) || id === mainId || id === self);
+	function aStepOf(id, ctx, mainId, self) {
+		return isLegOf(id, ctx) && (owesOf(id, ctx) || id === mainId || id === self);
 	}
-	function legIdsOf(rowIds, undelivered, named, judgement, rows, waiting, mainId, self) {
+	function legIdsOf(ctx, mainId, self) {
 		const legIds = [];
-		for (const id of rowIds) {
-			if (!aStepOf(id, named, judgement, undelivered, rows, waiting, mainId, self) || legIds.includes(id)) continue;
+		for (const id of ctx.rowIds) {
+			if (!aStepOf(id, ctx, mainId, self) || legIds.includes(id)) continue;
 			legIds.push(id);
 		}
-		for (const id of undelivered) {
-			if (legIds.includes(id) || !isLegOf(id, named)) continue;
+		for (const id of ctx.sets.undelivered) {
+			if (legIds.includes(id) || !isLegOf(id, ctx)) continue;
 			legIds.push(id);
 		}
 		return legIds;
 	}
-	function childSeatsOf(kids, standing, named, rowIds, stock) {
+	function childSeatsOf(kids, standing, stock, ctx) {
 		const seats = [];
 		for (const id of kids) {
 			const window = windowFor(id, stock);
 			if (window.title === null && window.rows.length === 0) continue;
-			const ending = derivedIn(stock.derived, id).ending;
+			const ending = derivedIn(ctx.derived, id).ending;
 			seats.push(ending === void 0 ? window : {
 				...window,
 				ending
 			});
 		}
 		for (const id of standing) {
-			if (isLegOf(id, named)) continue;
+			if (isLegOf(id, ctx)) continue;
 			const window = windowFor(id, stock);
 			if (window.title === null && window.rows.length === 0) continue;
-			const ending = derivedIn(stock.derived, id).ending;
-			const verdict = verdictOf({
-				cell: cellOf(stock.judgement, id),
-				settled: true,
-				delivered: false,
-				owed: true,
-				moving: false,
-				yielding: yieldingOf(id, rowIds, stock.rows, stock.links, named, stock.derived),
-				ending
-			});
 			seats.push({
 				...window,
-				settled: true,
-				...verdict === "waiting" ? { waiting: true } : verdict === "alert" ? { alert: true } : {},
-				...ending === void 0 ? {} : { ending }
+				...factsOf({
+					cell: cellOf(ctx.judgement, id),
+					settled: true,
+					delivered: false,
+					owed: true,
+					moving: false,
+					yielding: yieldingOf(id, ctx),
+					ending: derivedIn(ctx.derived, id).ending
+				})
 			});
 		}
 		return seats;
 	}
-	function legsOf(legIds, named, rowIds, delivered, undelivered, stock) {
+	function legsOf(legIds, stock, ctx) {
 		return legIds.map((id) => {
 			const window = windowFor(id, stock);
 			const leg = {
 				id,
 				title: window.title,
 				rows: window.rows.length,
-				readable: stock.rows[id] !== void 0
+				readable: ctx.rows[id] !== void 0
 			};
-			const mine = stock.links.of.get(id);
-			const moving = mine !== void 0 && [...mine].some((child) => !isLegOf(child, named) && stock.rows[child]?.running === true);
+			const mine = ctx.links.of.get(id);
+			const moving = mine !== void 0 && [...mine].some((child) => !isLegOf(child, ctx) && ctx.rows[child]?.running === true);
 			const verdict = verdictOf({
-				cell: cellOf(stock.judgement, id),
-				settled: stock.rows[id]?.running !== true,
-				delivered: delivered.has(id),
-				owed: undelivered.has(id),
+				cell: cellOf(ctx.judgement, id),
+				settled: ctx.rows[id]?.running !== true,
+				delivered: ctx.sets.delivered.has(id),
+				owed: ctx.sets.undelivered.has(id),
 				moving,
-				yielding: yieldingOf(id, rowIds, stock.rows, stock.links, named, stock.derived),
-				ending: derivedIn(stock.derived, id).ending
+				yielding: yieldingOf(id, ctx),
+				ending: derivedIn(ctx.derived, id).ending
 			});
-			if (verdict === "waiting") return {
+			return {
 				...leg,
-				waiting: true
+				...barWordsOf(verdict)
 			};
-			return verdict === "alert" ? {
-				...leg,
-				alert: true
-			} : leg;
 		});
 	}
 	//#endregion
@@ -13103,6 +13111,7 @@ var SuperworkerUI = (function(exports) {
 		const derived = derivedAll(input.events);
 		const folded = foldsOnce(input.events);
 		const links = childLinksOf(rows);
+		const rowIds = rowIdsOf(order, links);
 		const stock = {
 			rows,
 			links,
@@ -13114,34 +13123,47 @@ var SuperworkerUI = (function(exports) {
 			derived,
 			folded
 		};
-		const left = (id) => leftOf(id, delivered, waiting, rows);
-		const choice = mainIdOf(input, rows, order, held, left);
+		const sets = {
+			held,
+			waiting,
+			delivered,
+			undelivered: new Set(owedSessions(judgement))
+		};
+		const verdict = {
+			rows,
+			links,
+			rowIds,
+			named,
+			judgement,
+			derived,
+			sets
+		};
+		const left = (id) => leftOf(id, verdict);
+		const choice = mainIdOf(input, rows, order, sets.held, left);
 		const mainId = choice?.id;
 		const main = mainId === void 0 ? void 0 : rows[mainId];
-		const undelivered = new Set(owedSessions(judgement));
-		const rowIds = rowIdsOf(order, links);
-		const mainWindowDebt = mainId === void 0 ? false : debtOf(mainId, held, judgement);
-		const { kids, movingLegs, ghosts } = seatKindsOf(mainId, rowIds, rows, links, named, undelivered, mainWindowDebt, judgement, derived);
-		const moving = movingOf(movingLegs, kids, named, order, rows);
+		const mainWindowDebt = mainId === void 0 ? false : debtOf(mainId, verdict);
+		const { kids, movingLegs, ghosts } = seatKindsOf(mainId, verdict, mainWindowDebt);
+		const moving = movingOf(movingLegs, kids, verdict, order);
 		const ownMoving = ownMovingOf(kids);
-		const standing = standingOf(ghosts, mainId, order, named, links, derived, moving);
-		const legIds = legIdsOf(rowIds, undelivered, named, judgement, rows, waiting, mainId, text(input.ownSession));
+		const standing = standingOf(ghosts, mainId, order, verdict, moving);
+		const legIds = legIdsOf(verdict, mainId, text(input.ownSession));
 		const mainWindow = main === void 0 || mainId === void 0 ? null : {
 			...windowFor(mainId, stock),
 			...factsOf({
 				cell: cellOf(judgement, mainId),
 				settled: main.running !== true,
-				delivered: delivered.has(mainId),
+				delivered: verdict.sets.delivered.has(mainId),
 				owed: mainWindowDebt,
 				moving: ownMoving,
-				yielding: yieldingOf(mainId, rowIds, rows, links, named, derived),
+				yielding: yieldingOf(mainId, verdict),
 				ending: derivedIn(derived, mainId).ending
 			})
 		};
 		const anchors = dispatchAnchorsOf(mainId === void 0 ? void 0 : input.events?.[mainId]);
-		const seats = childSeatsOf(kids, standing, named, rowIds, stock);
+		const seats = childSeatsOf(kids, standing, stock, verdict);
 		const drawn = seats.slice(-5);
-		const legs = legsOf(legIds, named, rowIds, delivered, undelivered, stock);
+		const legs = legsOf(legIds, stock, verdict);
 		const mainChildIds = mainId === void 0 ? [] : [...links.of.get(mainId) ?? []];
 		return {
 			main: mainWindow,
@@ -13156,6 +13178,16 @@ var SuperworkerUI = (function(exports) {
 			mainChildIds,
 			legs,
 			hiddenChildren: seats.length - drawn.length
+		};
+	}
+	//#endregion
+	//#region src/model/stage.ts
+	function readStage(input) {
+		const empty = input.mainWindow !== false || !input.sessionsRead ? null : input.nodes === null || input.nodes.length === 0 ? "no-nodes" : input.namedSessions === 0 ? "no-session" : "no-window";
+		return {
+			empty,
+			idleInHand: empty === "no-window" && input.nodes !== null ? input.nodes.filter((one) => one.running).length : 0,
+			runnable: input.nodes !== null && input.nodes.some((one) => one.state === "todo")
 		};
 	}
 	//#endregion
@@ -13219,16 +13251,11 @@ var SuperworkerUI = (function(exports) {
 		const byId = new Map(archived.map((cycle) => [cycle.id, cycle]));
 		const up = new Map();
 		const down = new Map();
-		const add = (into, key, value) => {
-			const held = into.get(key);
-			if (held === void 0) into.set(key, [value]);
-			else if (!held.includes(value)) held.push(value);
-		};
 		for (const edge of project.graph.edges) {
 			const waiting = ofCell.get(edge.to);
 			const owed = ofCell.get(edge.from);
-			if (waiting !== void 0 && waiting !== owed) add(up, waiting, edge.from);
-			if (owed !== void 0 && owed !== waiting) add(down, owed, edge.to);
+			if (waiting !== void 0 && waiting !== owed) appendOnce(up, waiting, edge.from);
+			if (owed !== void 0 && owed !== waiting) appendOnce(down, owed, edge.to);
 		}
 		const milestones = [];
 		for (const line of work) {
@@ -13289,6 +13316,92 @@ var SuperworkerUI = (function(exports) {
 			measuredLines,
 			measuredCells
 		};
+	}
+	function lensNodesOf(project, base, scope) {
+		if (scope !== null) {
+			const owned = project.nodes.filter((node) => belongsTo(node, scope));
+			if (owned.length > 0) return owned;
+			const milestone = readMilestones(project).find((one) => one.cycleId === scope);
+			if (milestone === void 0) return [];
+			const stood = new Set(milestone.nodeIds);
+			return project.nodes.filter((node) => stood.has(node.id));
+		}
+		if (base === "all") return project.nodes;
+		const open = project.cycles.filter((cycle) => cycle.state !== "archived");
+		const adrift = project.nodes.filter((node) => isAdrift(node));
+		if (open.length > 0 || adrift.length > 0) {
+			const lines = new Set(open.map((cycle) => cycle.id));
+			const moving = project.nodes.filter((node) => node.ownedBy.some((id) => lines.has(id)) || node.heldBy.some((id) => lines.has(id)) || isAdrift(node));
+			if (moving.length > 0) return moving;
+		}
+		const kept = new Set();
+		let count = 0;
+		for (const milestone of byDelivery(readMilestones(project))) {
+			if (kept.size > 0 && count + milestone.count > 30) break;
+			for (const id of milestone.nodeIds) kept.add(id);
+			count += milestone.count;
+		}
+		return project.nodes.filter((node) => kept.has(node.id));
+	}
+	function lensRowsOf(project) {
+		const count = new Map();
+		for (const node of project.nodes) for (const owner of ownersOf(node)) count.set(owner, (count.get(owner) ?? 0) + 1);
+		const row = (cycle) => ({
+			cycle,
+			count: count.get(cycle.id) ?? 0
+		});
+		const open = project.cycles.filter((cycle) => cycle.state !== "archived").map(row);
+		const delivered = byDelivery(readMilestones(project)).flatMap((milestone) => {
+			const cycle = project.cycles.find((one) => one.id === milestone.cycleId);
+			if (cycle === void 0) return [];
+			return [{
+				cycle,
+				count: count.get(cycle.id) ?? milestone.count
+			}];
+		});
+		return [...open, ...delivered].filter((one) => one.count > 0);
+	}
+	function behindOf(project, scope) {
+		if (scope !== null) return new Set();
+		const day = new Set(lensNodesOf(project, "recent", null).map((node) => node.id));
+		const behind = new Set();
+		for (const node of project.nodes) {
+			if (day.has(node.id) || node.gate !== null) continue;
+			behind.add(node.id);
+		}
+		return behind;
+	}
+	//#endregion
+	//#region src/model/detail-groups.ts
+	function detailGroupsOf(project) {
+		const byRank = (nodes) => [...nodes].sort((left, right) => rankOf(left) - rankOf(right));
+		const delivered = byDelivery(readMilestones(project));
+		const deliveredAt = new Map(delivered.map((milestone) => [milestone.cycleId, milestone.completedAt]));
+		const ordered = [...project.cycles.filter((cycle) => cycle.state !== "archived"), ...delivered.flatMap((milestone) => {
+			const cycle = project.cycleById[milestone.cycleId];
+			return cycle === void 0 ? [] : [cycle];
+		})];
+		const claimed = new Set();
+		for (const cycle of ordered) for (const node of project.nodes) if (belongsTo(node, cycle.id)) claimed.add(node.id);
+		const groups = [];
+		for (const cycle of ordered) {
+			const nodes = byRank(project.nodes.filter((node) => belongsTo(node, cycle.id)));
+			if (nodes.length === 0) continue;
+			groups.push({
+				cycle,
+				nodes,
+				folded: cycle.state === "archived",
+				deliveredAt: deliveredAt.get(cycle.id) ?? null
+			});
+		}
+		const orphans = byRank(project.nodes.filter((node) => !claimed.has(node.id)));
+		if (orphans.length > 0) groups.push({
+			cycle: null,
+			nodes: orphans,
+			folded: orphans.every((node) => node.state === "completed"),
+			deliveredAt: null
+		});
+		return groups;
 	}
 	//#endregion
 	//#region src/model/format.ts
@@ -13362,7 +13475,7 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	//#endregion
-	//#region src/client/store.ts
+	//#region src/client/shared/store.ts
 	var import_react = __toESM(require_react(), 1);
 	var import_client = require_client();
 	function createStore(initial, same = Object.is) {
@@ -13485,7 +13598,8 @@ var SuperworkerUI = (function(exports) {
 		antigravityLaunchCommand: "antigravityLaunchCommand",
 		antigravityApprovalHandling: "antigravityApprovalHandling",
 		checkUpdates: "checkUpdates",
-		updateChannel: "updateChannel"
+		updateChannel: "updateChannel",
+		updateDismissedVersion: "updateDismissedVersion"
 	};
 	const UPDATE_CHANNELS = [
 		"follow",
@@ -13533,10 +13647,11 @@ var SuperworkerUI = (function(exports) {
 		antigravityLaunchCommand: "",
 		antigravityApprovalHandling: "warn",
 		checkUpdates: true,
-		updateChannel: "follow"
+		updateChannel: "follow",
+		updateDismissedVersion: ""
 	};
 	//#endregion
-	//#region src/client/tabs.ts
+	//#region src/client/shared/tabs.ts
 	function isTabView(value) {
 		return typeof value === "string" && TAB_VIEW_IDS.includes(value);
 	}
@@ -13569,7 +13684,7 @@ var SuperworkerUI = (function(exports) {
 		return next;
 	}
 	//#endregion
-	//#region src/client/prefs.ts
+	//#region src/client/seams/prefs.ts
 	function clampConfigWidth(px) {
 		return Math.round(Math.min(CONFIG_WIDTH_MAX, Math.max(480, px)));
 	}
@@ -13590,7 +13705,8 @@ var SuperworkerUI = (function(exports) {
 		inboundDoor: PANEL_PREF_DEFAULTS.inboundDoor,
 		requireExplicitModel: PANEL_PREF_DEFAULTS.requireExplicitModel,
 		checkUpdates: PANEL_PREF_DEFAULTS.checkUpdates,
-		updateChannel: PANEL_PREF_DEFAULTS.updateChannel
+		updateChannel: PANEL_PREF_DEFAULTS.updateChannel,
+		updateDismissedVersion: null
 	};
 	function parseGuideVersions(raw) {
 		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return DEFAULT_PREFS.guideVersions;
@@ -13620,7 +13736,8 @@ var SuperworkerUI = (function(exports) {
 			inboundDoor: typeof held[PANEL_PREF_FIELDS.inboundDoor] === "boolean" ? held[PANEL_PREF_FIELDS.inboundDoor] : DEFAULT_PREFS.inboundDoor,
 			requireExplicitModel: typeof held[PANEL_PREF_FIELDS.requireExplicitModel] === "boolean" ? held[PANEL_PREF_FIELDS.requireExplicitModel] : DEFAULT_PREFS.requireExplicitModel,
 			checkUpdates: typeof held[PANEL_PREF_FIELDS.checkUpdates] === "boolean" ? held[PANEL_PREF_FIELDS.checkUpdates] : DEFAULT_PREFS.checkUpdates,
-			updateChannel: UPDATE_CHANNELS.includes(held[PANEL_PREF_FIELDS.updateChannel]) ? held[PANEL_PREF_FIELDS.updateChannel] : DEFAULT_PREFS.updateChannel
+			updateChannel: UPDATE_CHANNELS.includes(held[PANEL_PREF_FIELDS.updateChannel]) ? held[PANEL_PREF_FIELDS.updateChannel] : DEFAULT_PREFS.updateChannel,
+			updateDismissedVersion: typeof held[PANEL_PREF_FIELDS.updateDismissedVersion] === "string" && held[PANEL_PREF_FIELDS.updateDismissedVersion].length > 0 ? held[PANEL_PREF_FIELDS.updateDismissedVersion] : DEFAULT_PREFS.updateDismissedVersion
 		};
 	}
 	function prefsWriteOp(field, value) {
@@ -13750,7 +13867,16 @@ var SuperworkerUI = (function(exports) {
 	}
 	const DEFAULT_SOURCE = createPrefsSource();
 	//#endregion
-	//#region src/client/view-memory.ts
+	//#region src/client/shared/storage.ts
+	function safeStorage(kind) {
+		try {
+			return globalThis[kind] ?? null;
+		} catch {
+			return null;
+		}
+	}
+	//#endregion
+	//#region src/client/seams/view-memory.ts
 	const VIEW_MEMORY_KEY = "dsh-superworker.view-memory";
 	const VIEW_MEMORY_DEFAULTS = Object.freeze({
 		lastTab: PANEL_PREF_DEFAULTS.lastTab,
@@ -13763,11 +13889,7 @@ var SuperworkerUI = (function(exports) {
 		configWidth: PANEL_PREF_DEFAULTS.configWidth
 	});
 	function defaultStorage() {
-		try {
-			return globalThis.sessionStorage ?? null;
-		} catch {
-			return null;
-		}
+		return safeStorage("sessionStorage");
 	}
 	function storageOf(explicit) {
 		return explicit === void 0 ? defaultStorage() : explicit;
@@ -14987,7 +15109,7 @@ var SuperworkerUI = (function(exports) {
 		en
 	};
 	//#endregion
-	//#region src/client/locale.ts
+	//#region src/client/seams/locale.ts
 	const LOCALE_NS = "superworker";
 	const FALLBACK_LOCALE = "zh";
 	function interpolate(template, params) {
@@ -15120,911 +15242,7 @@ var SuperworkerUI = (function(exports) {
 		return import_react.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot).t;
 	}
 	//#endregion
-	//#region src/client/tab-row.tsx
-	function SettingsDoor(props) {
-		const word = useT()("common.settings");
-		return import_react.createElement("button", {
-			type: "button",
-			className: "superworker-gear",
-			id: "superworker-settings-door",
-			"aria-label": word,
-			title: word,
-			"aria-pressed": props.active,
-			"aria-controls": "pane-config",
-			onClick: props.onPress
-		}, import_react.createElement("svg", {
-			viewBox: "0 0 16 16",
-			width: "16",
-			height: "16",
-			"aria-hidden": "true",
-			fill: "none",
-			strokeWidth: "1.3"
-		}, import_react.createElement("path", {
-			d: "M8 9.75012C8.9665 9.75012 9.75 8.96662 9.75 8.00012C9.75 7.03362 8.9665 6.25012 8 6.25012C7.0335 6.25012 6.25 7.03362 6.25 8.00012C6.25 8.96662 7.0335 9.75012 8 9.75012Z",
-			stroke: "currentColor"
-		}), import_react.createElement("path", {
-			d: "M13.0107 7.79377C12.9505 7.89401 12.9205 7.94413 12.9205 7.99951C12.9205 8.0549 12.9505 8.10502 13.0106 8.20528L13.9849 9.83006C14.045 9.93029 14.0751 9.9804 14.0751 10.0358C14.0751 10.0911 14.045 10.1413 13.9849 10.2415L13.0037 11.8777C12.9468 11.9726 12.9184 12.0201 12.8725 12.0461C12.8267 12.072 12.7713 12.072 12.6607 12.072H10.6704C10.5598 12.072 10.5045 12.072 10.4586 12.098C10.4128 12.1239 10.3843 12.1714 10.3274 12.2662L9.33825 13.9142C9.28133 14.009 9.25287 14.0564 9.20703 14.0823C9.16118 14.1083 9.10588 14.1083 8.99529 14.1083H7.00486C6.89426 14.1083 6.83896 14.1083 6.79312 14.0823C6.74727 14.0564 6.71881 14.009 6.6619 13.9142L5.67273 12.2662C5.61581 12.1714 5.58735 12.1239 5.54151 12.098C5.49566 12.072 5.44036 12.072 5.32977 12.072H3.33945C3.2288 12.072 3.17347 12.072 3.12761 12.0461C3.08176 12.0201 3.0533 11.9726 2.9964 11.8777L2.0152 10.2415C1.9551 10.1413 1.92505 10.0911 1.92505 10.0358C1.92505 9.9804 1.9551 9.93029 2.0152 9.83006L2.98951 8.20528C3.04963 8.10502 3.07969 8.0549 3.07969 7.99951C3.07968 7.94413 3.04961 7.89401 2.98946 7.79377L2.01529 6.17011C1.95514 6.06987 1.92507 6.01975 1.92507 5.96437C1.92506 5.90899 1.95512 5.85886 2.01524 5.7586L2.9964 4.1224C3.0533 4.0275 3.08176 3.98005 3.12761 3.95408C3.17347 3.92811 3.2288 3.92811 3.33945 3.92811H5.32977C5.44036 3.92811 5.49566 3.92811 5.54151 3.90216C5.58735 3.87621 5.61581 3.82879 5.67273 3.73397L6.6619 2.08599C6.71881 1.99116 6.74727 1.94375 6.79312 1.9178C6.83896 1.89185 6.89426 1.89185 7.00486 1.89185H8.99529C9.10588 1.89185 9.16118 1.89185 9.20703 1.9178C9.25287 1.94375 9.28133 1.99116 9.33825 2.08599L10.3274 3.73397C10.3843 3.82879 10.4128 3.87621 10.4586 3.90216C10.5045 3.92811 10.5598 3.92811 10.6704 3.92811H12.6607C12.7713 3.92811 12.8267 3.92811 12.8725 3.95408C12.9184 3.98005 12.9468 4.0275 13.0037 4.1224L13.9849 5.7586C14.045 5.85886 14.0751 5.90899 14.0751 5.96437C14.0751 6.01975 14.045 6.06987 13.9849 6.17011L13.0107 7.79377Z",
-			stroke: "currentColor",
-			strokeMiterlimit: "10"
-		})));
-	}
-	function PinGlyph() {
-		return import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "12",
-			height: "12",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M4.5 1.7h3l-.45 2.9 1.45 1.25v.95h-5v-.95L4.95 4.6z",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.1",
-			strokeLinejoin: "round"
-		}), import_react.createElement("path", {
-			d: "M6 6.9v3.4",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.1",
-			strokeLinecap: "round"
-		}));
-	}
-	function TabRow(props) {
-		const t = useT();
-		const [open, setOpen] = import_react.useState(false);
-		const [dragId, setDragId] = import_react.useState(null);
-		const [dropAt, setDropAt] = import_react.useState(null);
-		const moreRef = import_react.useRef(null);
-		const triggerRef = import_react.useRef(null);
-		const handBack = import_react.useRef(false);
-		const waiting = unpinnedViews(props.order, props.disabled);
-		const waitingHere = waiting.includes(props.active) ? props.active : null;
-		import_react.useEffect(() => {
-			if (waiting.length === 0) setOpen(false);
-		}, [waiting.length]);
-		import_react.useEffect(() => {
-			if (!open) return void 0;
-			const away = (event) => {
-				if (event.target instanceof Node && moreRef.current?.contains(event.target)) return;
-				setOpen(false);
-			};
-			const key = (event) => {
-				if (event.key !== "Escape") return;
-				if (moreRef.current?.contains(event.target) === true) handBack.current = true;
-				setOpen(false);
-			};
-			document.addEventListener("pointerdown", away);
-			document.addEventListener("keydown", key);
-			return () => {
-				document.removeEventListener("pointerdown", away);
-				document.removeEventListener("keydown", key);
-			};
-		}, [open]);
-		import_react.useEffect(() => {
-			if (open || !handBack.current) return;
-			handBack.current = false;
-			triggerRef.current?.focus();
-		}, [open]);
-		return import_react.createElement("div", { className: "superworker-tabs" }, import_react.createElement("div", {
-			className: "superworker-tablist",
-			role: "tablist",
-			"aria-label": t("tabs.row.aria")
-		}, props.order.map((id) => {
-			const side = dragId === null || dragId === id || dropAt?.id !== id ? null : dropAt.side;
-			return import_react.createElement("div", {
-				key: id,
-				role: "presentation",
-				className: `superworker-tabwrap${dragId === id ? " is-dragging" : ""}${side === null ? "" : ` is-drop-${side}`}`,
-				"data-view": id,
-				draggable: true,
-				onDragStart: (event) => {
-					setDragId(id);
-					const carrier = event.dataTransfer;
-					if (carrier === null) return;
-					carrier.setData("text/plain", id);
-					carrier.effectAllowed = "move";
-				},
-				onDragEnd: () => {
-					setDragId(null);
-					setDropAt(null);
-				},
-				onDragOver: (event) => {
-					if (dragId === null || dragId === id) return;
-					event.preventDefault();
-					const carrier = event.dataTransfer;
-					if (carrier !== null) carrier.dropEffect = "move";
-					const box = event.currentTarget.getBoundingClientRect();
-					setDropAt({
-						id,
-						side: event.clientX < box.left + box.width / 2 ? "before" : "after"
-					});
-				},
-				onDragLeave: () => {
-					setDropAt((held) => held?.id === id ? null : held);
-				},
-				onDrop: (event) => {
-					event.preventDefault();
-					const from = dragId;
-					const landed = dropAt?.id === id ? dropAt.side : "before";
-					setDragId(null);
-					setDropAt(null);
-					if (from !== null && from !== id) props.onMove(from, id, landed);
-				}
-			}, import_react.createElement("button", {
-				type: "button",
-				className: "superworker-tab",
-				id: `tab-${id}`,
-				role: "tab",
-				"aria-selected": id === props.active,
-				"aria-controls": `pane-${id}`,
-				onClick: () => props.onPick(id)
-			}, t(VIEW_WORDS[id])), AUX_VIEW_IDS.includes(id) ? import_react.createElement("button", {
-				type: "button",
-				className: "superworker-tab-unpin",
-				"aria-label": t("tabs.unpin.aria", { view: t(VIEW_WORDS[id]) }),
-				title: t("tabs.unpin"),
-				onClick: () => props.onUnpin(id)
-			}, import_react.createElement("svg", {
-				viewBox: "0 0 12 12",
-				width: "10",
-				height: "10",
-				"aria-hidden": "true"
-			}, import_react.createElement("path", {
-				d: "M2.7 2.7l6.6 6.6M9.3 2.7l-6.6 6.6",
-				fill: "none",
-				stroke: "currentColor",
-				strokeWidth: "1.2",
-				strokeLinecap: "round"
-			}))) : null);
-		})), waiting.length === 0 ? null : import_react.createElement("div", {
-			className: "superworker-more",
-			ref: moreRef
-		}, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-more-trigger",
-			ref: triggerRef,
-			"aria-expanded": open,
-			"aria-controls": open ? "superworker-more-menu" : void 0,
-			"data-current": waitingHere === null ? void 0 : "",
-			onClick: () => setOpen((held) => !held)
-		}, import_react.createElement("span", { className: "superworker-more-word" }, waitingHere === null ? t("tabs.more") : t(VIEW_WORDS[waitingHere])), import_react.createElement("span", {
-			className: "superworker-more-caret",
-			"aria-hidden": "true"
-		}, import_react.createElement("svg", {
-			viewBox: "0 0 16 16",
-			width: "9",
-			height: "9",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M2.6 6 13.4 6 8 13Z",
-			fill: "currentColor"
-		})))), open ? import_react.createElement("div", {
-			className: "superworker-more-menu",
-			id: "superworker-more-menu",
-			role: "group",
-			"aria-label": t("tabs.more.aria")
-		}, waiting.map((id) => import_react.createElement("div", {
-			key: id,
-			className: "superworker-more-item",
-			"data-view": id
-		}, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-more-pick",
-			"aria-controls": `pane-${id}`,
-			"aria-current": id === props.active ? "page" : void 0,
-			onClick: () => {
-				handBack.current = true;
-				setOpen(false);
-				props.onPick(id);
-			}
-		}, t(VIEW_WORDS[id])), import_react.createElement("button", {
-			type: "button",
-			className: "superworker-more-pin",
-			"aria-label": t("tabs.pin.aria", { view: t(VIEW_WORDS[id]) }),
-			title: t("tabs.pin"),
-			onClick: () => props.onPin(id)
-		}, import_react.createElement(PinGlyph, null))))) : null));
-	}
-	//#endregion
-	//#region src/client/words.ts
-	function unit(t, one, other, n) {
-		return t(n === 1 ? one : other);
-	}
-	const NODE_WORDS = {
-		todo: "state.todo",
-		shelved: "state.shelved",
-		completed: "state.done"
-	};
-	const GATE_WORDS = {
-		shelved: "state.shelved",
-		manual: "gate.manual",
-		checkpoint: "gate.checkpoint"
-	};
-	const SOURCE_WORDS = {
-		review: "source.review",
-		"sw-split": "source.sw-split",
-		"sw-issue-repair": "source.sw-issue-repair",
-		"sw-test-audit": "source.sw-test-audit"
-	};
-	function sourceWord(t, insertedBy) {
-		return t(SOURCE_WORDS[insertedBy] ?? "source.unknown");
-	}
-	const ISSUE_WORDS = {
-		open: "issue.open",
-		acknowledged: "issue.acknowledged",
-		rejected: "issue.rejected",
-		resolved: "issue.resolved"
-	};
-	function gateWord(t, gate) {
-		return t(GATE_WORDS[gate.kind]);
-	}
-	function gateTitle(t, node, at) {
-		if (node.gate === null) return "";
-		const word = gateWord(t, node.gate);
-		return node.gate.since === null ? word : `${word} · ${timeOf(t, node.gate.since, at)}`;
-	}
-	function momentTitle(t, node, at) {
-		return node.stampAt === null ? "" : timeOf(t, node.stampAt, at);
-	}
-	function rowTitle(t, node, at, admitted) {
-		const gate = gateTitle(t, node, at);
-		return [node.gate !== null && node.gate.since !== null ? gate : [gate, momentTitle(t, node, at)].filter((one) => one.length > 0).join(" · "), admitted ? t("board.row.go") : ""].filter((one) => one.length > 0).join(" · ");
-	}
-	function issueWord(t, state) {
-		return t(ISSUE_WORDS[state]);
-	}
-	function otherStatesWord(t, pool) {
-		return [
-			"acknowledged",
-			"rejected",
-			"resolved"
-		].map((key) => `${issueWord(t, key)} ${String(pool.census[key])}`).join(" · ");
-	}
-	const SPARK_WORDS = {
-		open: "spark.state.open",
-		promoted: "spark.state.promoted",
-		done: "spark.state.done",
-		dropped: "spark.state.dropped"
-	};
-	function sparkWord(t, state) {
-		return t(SPARK_WORDS[state]);
-	}
-	function closedSparksWord(t, census) {
-		return [
-			"promoted",
-			"done",
-			"dropped"
-		].map((key) => `${sparkWord(t, key)} ${String(census[key])}`).join(" · ");
-	}
-	function strandedTitle(t, cycleId, nodeId) {
-		return t("cell.stranded", {
-			cycle: cycleId,
-			node: nodeId
-		});
-	}
-	function instructionScopeWord(t, entry, nameOf) {
-		if (entry.scope === "cycle") {
-			if (entry.cycleId === null || entry.cycleId.length === 0) return t("workspace.ungrouped");
-			return nameOf === void 0 ? entry.cycleId : nameOf(entry.cycleId);
-		}
-		return t("common.global");
-	}
-	function depsSentence(t, deps) {
-		if (deps.ready) return {
-			said: t("state.ready"),
-			head: "",
-			count: null,
-			tail: ""
-		};
-		const count = deps.count ?? 0;
-		const head = t("deps.owed.head");
-		const tail = t("deps.owed.tail");
-		return {
-			said: `${head}${String(count)}${tail}`,
-			head,
-			count,
-			tail
-		};
-	}
-	function dayLabel(t, parts) {
-		if (parts === null) return "";
-		if (parts.unit === "today") return t("date.today");
-		if (parts.unit === "yesterday") return t("date.yesterday");
-		if (parts.unit === "before-yesterday") return t("date.before-yesterday");
-		return t("date.month-day", {
-			month: parts.month,
-			day: parts.day
-		});
-	}
-	function timeOf(t, moment, at) {
-		return moment === null ? "--" : `${dayLabel(t, dayParts(moment, at))} ${clock(moment)}`;
-	}
-	function elapsedOf(t, seconds) {
-		const parts = elapsedParts(seconds);
-		if (parts === null) return "--";
-		if (parts.unit === "seconds") return t("span.seconds", { seconds: parts.value });
-		if (parts.unit === "minutes") return parts.rest === 0 ? t("span.minutes", { minutes: parts.value }) : t("span.minutes-seconds", {
-			minutes: parts.value,
-			seconds: parts.rest
-		});
-		return parts.rest === 0 ? t("span.hours", { hours: parts.value }) : t("span.hours-minutes", {
-			hours: parts.value,
-			minutes: parts.rest
-		});
-	}
-	const STAMP_WORDS = {
-		added: "stamp.added",
-		started: "stamp.started",
-		delivered: "stamp.delivered",
-		shelved: "stamp.shelved"
-	};
-	const AGE_WORDS = {
-		minutes: {
-			one: "age.minutes.one",
-			other: "age.minutes.other"
-		},
-		hours: {
-			one: "age.hours.one",
-			other: "age.hours.other"
-		},
-		days: {
-			one: "age.days.one",
-			other: "age.days.other"
-		},
-		months: {
-			one: "age.months.one",
-			other: "age.months.other"
-		},
-		years: {
-			one: "age.years.one",
-			other: "age.years.other"
-		}
-	};
-	function stampOf(t, node, at) {
-		const age = ageParts(node.stampAt, at);
-		if (age === null) return "";
-		if (age.unit === "now") return t(STAMP_WORDS[node.stampKind], { when: t("age.now") });
-		const tier = AGE_WORDS[age.unit];
-		const when = t(age.value === 1 ? tier.one : tier.other, { count: age.value });
-		return t(STAMP_WORDS[node.stampKind], { when });
-	}
-	function legacyNoticeWords(t, reading) {
-		if (!everySourceIs(reading, "legacy")) return null;
-		return {
-			title: t("panel.legacy.title"),
-			body: t("panel.legacy.body"),
-			link: t("panel.legacy.link")
-		};
-	}
-	const PRESET_WORDS = {
-		code: "common.preset.code",
-		general: "common.preset.general"
-	};
-	function starterPresetWord(t, name) {
-		return t(PRESET_WORDS[name]);
-	}
-	function presetStandingWords(t, preset) {
-		if (preset.configUnreadable) return null;
-		const label = preset.globalPreset === null ? t("config.preset.custom") : starterPresetWord(t, preset.globalPreset);
-		if (preset.missingCode) return {
-			said: t("config.preset.legacy"),
-			complete: t("config.preset.complete", { preset: label })
-		};
-		if (preset.differsFromGlobal) return {
-			said: t("config.preset.differs", { preset: label }),
-			complete: null
-		};
-		return null;
-	}
-	const EMPTY_WORDS = {
-		"no-nodes": "overview.empty.no-nodes",
-		"no-session": "overview.empty.no-session",
-		"no-window": "overview.empty.no-window"
-	};
-	function overviewEmptySaid(t, kind, running = 0) {
-		if (kind === "no-window" && running > 0) return t("overview.empty.no-window-running", { count: running });
-		return t(EMPTY_WORDS[kind]);
-	}
-	const FAILURE_WORDS = {
-		"arg-not-allowed": "failure.arg-not-allowed",
-		"root-not-string": "failure.root-not-string",
-		"tool-refused": "failure.tool-refused",
-		"scope-unknown": "failure.scope-unknown",
-		"empty-text": "failure.empty-text",
-		"no-session-service": "failure.no-session-service",
-		"prompt-missing": "failure.prompt-missing",
-		"open-failed": "failure.open-failed",
-		"dispatch-refused": "failure.dispatch-refused",
-		"host-workspace-unregistered": "failure.host-workspace-unregistered",
-		"host-offline": "failure.host-offline",
-		"host-auth-failed": "failure.host-auth-failed",
-		"host-approval-required": "failure.host-approval-required",
-		"no-operation": "failure.no-operation",
-		"not-connected": "failure.not-connected",
-		"no-write-channel": "failure.no-write-channel",
-		"unparsable-answer": "failure.unparsable-answer",
-		"transport-failed": "failure.transport-failed",
-		"config-unreadable": "failure.config-unreadable",
-		"config-write-failed": "failure.config-write-failed",
-		"settings-refused": "failure.settings-refused",
-		"settings-unwritable": "failure.settings-unwritable",
-		"unstated": "failure.unstated"
-	};
-	function failureWord(t, failure) {
-		const said = t(FAILURE_WORDS[failure.code], { detail: failure.detail ?? "" }).trim();
-		return said.length > 0 ? said : t("failure.unstated");
-	}
-	const RELAY_FAULT_WORDS = {
-		"host-offline": "relay.fault.host-offline",
-		"dsh-offline": "relay.fault.host-offline",
-		"host-auth-failed": "relay.fault.host-auth-failed",
-		"sidecar-unauthorized": "relay.fault.host-auth-failed",
-		"host-workspace-unregistered": "relay.fault.host-workspace-unregistered",
-		"host-approval-required": "relay.fault.host-approval-required",
-		"recovery-spent": "relay.fault.recovery-spent",
-		"dispatch-refused": "relay.fault.dispatch-refused"
-	};
-	function relayFaultLabel(t, fault) {
-		return t(RELAY_FAULT_WORDS[fault.code] ?? "relay.fault.dispatch-refused");
-	}
-	function relayFaultTitle(t, fault, at) {
-		const label = relayFaultLabel(t, fault);
-		const parts = [];
-		if (fault.host !== void 0 && fault.host.length > 0) parts.push(fault.host);
-		if (fault.detail !== void 0 && fault.detail.length > 0) parts.push(fault.detail);
-		if (fault.at !== null) parts.push(timeOf(t, fault.at, at));
-		const detail = parts.join(" · ");
-		return detail.length > 0 ? t("relay.fault.title", {
-			label,
-			count: fault.count,
-			detail
-		}) : t("relay.fault.title.bare", {
-			label,
-			count: fault.count
-		});
-	}
-	//#endregion
-	//#region src/client/failure.ts
-	var RefusedError = class extends Error {
-		failure;
-		constructor(failure) {
-			super(failure.detail === void 0 || failure.detail.length === 0 ? failure.code : failure.detail);
-			this.name = "RefusedError";
-			this.failure = failure;
-		}
-	};
-	function failureOf(error) {
-		if (error instanceof RefusedError) return error.failure;
-		return {
-			code: "transport-failed",
-			detail: error instanceof Error ? error.message : String(error)
-		};
-	}
-	//#endregion
-	//#region src/client/outcome.ts
-	function noteOf(outcome) {
-		if (outcome.ok) return outcome.text.length > 0 ? {
-			kind: "said",
-			text: outcome.text
-		} : null;
-		return {
-			kind: "failure",
-			failure: {
-				code: outcome.code,
-				...outcome.detail !== void 0 ? { detail: outcome.detail } : {}
-			}
-		};
-	}
-	function failureNote(error) {
-		return {
-			kind: "failure",
-			failure: failureOf(error)
-		};
-	}
-	function writeToNote(run, hands) {
-		return run().then((outcome) => {
-			hands.note(noteOf(outcome));
-			hands.after?.(outcome.ok);
-			return outcome.ok;
-		}, (error) => {
-			hands.note(failureNote(error));
-			hands.after?.(false);
-			return false;
-		});
-	}
-	//#endregion
-	//#region src/client/workspaces.ts
-	const EMPTY$1 = { items: [] };
-	const NO_WORKSPACES = {
-		getSnapshot: () => EMPTY$1,
-		subscribe: () => () => void 0
-	};
-	function workspaceOf(items, sessionId) {
-		if (sessionId === void 0 || sessionId.length === 0) return void 0;
-		return items.find((item) => item.sessionIds.includes(sessionId));
-	}
-	//#endregion
-	//#region src/client/session-events.ts
-	const EMPTY = Object.freeze({});
-	const NO_WINDOWS = {
-		getSnapshot: () => EMPTY,
-		getLive: () => EMPTY,
-		subscribe: () => () => void 0,
-		watch: () => void 0
-	};
-	Object.freeze([]);
-	const FRAME_SIDE = .5;
-	function railBarWidth(rows, lit) {
-		return Math.min(10 + Math.max(0, rows) * 2 + (lit ? 8 : 0), 40);
-	}
-	function roomOf(height, head, foot) {
-		return Math.max(0, Math.floor((height - 2 - head - foot) / 24));
-	}
-	const READING_CAPACITY = roomOf(380, 96, 20);
-	function layoutOverview(input) {
-		const { stage, mainRows, childRows } = input;
-		const wantRail = input.legCount >= 2;
-		const side = Math.max(wantRail ? 56 : 0, 8);
-		const availW = Math.max(0, stage.width - side * 2 - 32);
-		const fieldHeight = Math.min(380, Math.max(0, stage.height - 16));
-		const preferredGapX = Math.max(96, Math.min(150, Math.round(availW * .1)));
-		const gapX = Math.max(0, Math.min(preferredGapX, availW - 240 - 220));
-		const rest = availW - gapX;
-		let mainW;
-		let childW;
-		let shownGapX;
-		if (rest >= 860) {
-			mainW = 440;
-			childW = 420;
-			shownGapX = gapX;
-		} else {
-			const k = rest / 860;
-			mainW = Math.round(440 * k);
-			childW = Math.round(420 * k);
-			shownGapX = gapX;
-		}
-		const childrenShown = childRows.length > 0 && availW >= 460;
-		if (childrenShown && (mainW < 240 || childW < 220)) {
-			mainW = Math.max(240, Math.min(mainW, rest - 220));
-			childW = Math.max(220, rest - mainW);
-		}
-		const railVisible = wantRail;
-		if (!childrenShown) {
-			mainW = Math.max(Math.min(240, availW), Math.min(440, availW));
-			childW = 0;
-			shownGapX = 0;
-		}
-		const fieldWidth = mainW + shownGapX + childW;
-		const centred = Math.floor((stage.width - fieldWidth - 32) / 2) + 32;
-		const fieldLeft = Math.max(side, Math.min(centred, stage.width - fieldWidth));
-		const fieldTop = Math.max(0, Math.floor((stage.height - fieldHeight) / 2));
-		const plateOut = Math.max(0, Math.min(32, fieldLeft - side));
-		const mainH = Math.min(fieldHeight, 96 + Math.max(0, mainRows) * 24 + 20 + 2);
-		const main = {
-			left: fieldLeft,
-			top: fieldTop + Math.round((fieldHeight - mainH) / 2),
-			width: mainW,
-			height: mainH,
-			rowsRoom: roomOf(mainH, 96, 20)
-		};
-		const children = [];
-		const n = childrenShown ? childRows.length : 0;
-		if (n > 0) {
-			const least = 70;
-			const even = Math.max(0, Math.floor((fieldHeight - 12 * (n - 1)) / n));
-			const share = fieldHeight >= least * n ? Math.max(least, even) : even;
-			const heights = childRows.map((rows) => Math.min(share, 32 + Math.max(0, rows) * 24 + 12 + 2));
-			const stack = heights.reduce((a, b) => a + b, 0);
-			const gapY = n > 1 ? Math.max(0, Math.min(12, Math.floor((fieldHeight - stack) / (n - 1)))) : 0;
-			const total = stack + gapY * (n - 1);
-			let y = fieldTop + Math.round((fieldHeight - total) / 2);
-			const childLeft = fieldLeft + mainW + shownGapX;
-			for (const h of heights) {
-				children.push({
-					left: childLeft,
-					top: y,
-					width: childW,
-					height: h,
-					rowsRoom: roomOf(h, 32, 12)
-				});
-				y += h + gapY;
-			}
-		}
-		return {
-			fieldLeft,
-			fieldTop,
-			fieldWidth,
-			fieldHeight,
-			main,
-			children,
-			plateOut,
-			railVisible
-		};
-	}
-	const MARK_CHECK_STROKE = 1.09;
-	function layoutMark(input) {
-		const { width, height, head, foot, size, stroke } = input;
-		const bandTop = Math.min(head, height);
-		const bandBottom = Math.max(bandTop, height - foot);
-		const bandWidth = Math.max(0, width - 24 - 20);
-		const left = 24 + Math.round((bandWidth - size) / 2);
-		const top = bandTop + Math.round((bandBottom - bandTop - size) / 2);
-		return {
-			left: Math.max(0, Math.min(left, width - size)),
-			top: Math.max(0, Math.min(top, height - size)),
-			size,
-			stroke
-		};
-	}
-	function layoutFault(input) {
-		const { width, height, head, foot } = input;
-		const bandTop = Math.min(head, height);
-		const bandBottom = Math.max(bandTop, height - foot);
-		const top = bandTop + Math.round((bandBottom - bandTop - 20) / 2);
-		return {
-			left: 24,
-			top: Math.max(0, Math.min(top, height - 20)),
-			width: Math.max(0, width - 24 - 20),
-			height: 20
-		};
-	}
-	function layoutRing(input) {
-		const cellLeft = input.width - 16 - 20;
-		const left = Math.max(0, cellLeft) + Math.round(5);
-		return {
-			left: Math.max(0, Math.min(left, input.width - 10)),
-			top: 7 + Math.round(5),
-			size: 10
-		};
-	}
-	const LINK_DOT_R = 2.5;
-	function layoutLink(input) {
-		const { main, child, rowIndex, rowCount, gap } = input;
-		if (child.width <= 0) return void 0;
-		const fromX = main.left + main.width;
-		if (child.left < fromX) return void 0;
-		if (gap < 0) return void 0;
-		if (rowIndex === void 0 || !Number.isInteger(rowIndex) || rowIndex < 0) return void 0;
-		if (!Number.isInteger(rowCount) || rowIndex >= rowCount) return void 0;
-		const visible = Math.min(rowCount, main.rowsRoom);
-		const slot = rowIndex - (rowCount - visible);
-		if (slot < 0 || slot >= visible) return void 0;
-		const feedBottom = main.top + main.height - FRAME_SIDE - 20;
-		const fromY = feedBottom - (rowCount - 1 - rowIndex) * 24 - 12;
-		if (fromY < main.top + 96 || fromY > feedBottom) return void 0;
-		const toX = child.left;
-		const toY = child.top + child.height / 2;
-		const midX = fromX + gap / 2;
-		const dy = toY - fromY;
-		if (dy === 0) return {
-			d: `M${fromX} ${fromY} H${toX}`,
-			fromX,
-			fromY,
-			toX,
-			toY
-		};
-		const bend = Math.max(0, Math.min(12, Math.abs(dy), gap / 2));
-		const dir = dy > 0 ? 1 : -1;
-		return {
-			d: bend === 0 ? `M${fromX} ${fromY} H${midX} V${toY} H${toX}` : `M${fromX} ${fromY} H${midX - bend} Q${midX} ${fromY} ${midX} ${fromY + dir * bend} V${toY} H${toX}`,
-			fromX,
-			fromY,
-			toX,
-			toY
-		};
-	}
-	const BORN_SCALE = .28;
-	function layoutBirth(input) {
-		if (input.main || input.link === void 0) return void 0;
-		return {
-			x: input.link.fromX,
-			y: input.link.fromY
-		};
-	}
-	function layoutSpill(input) {
-		const { children, hiddenChildren } = input;
-		const first = children[0];
-		if (hiddenChildren <= 0 || first === void 0) return void 0;
-		const top = first.top - 10 - 12;
-		if (top < 0) return void 0;
-		return {
-			left: first.left + first.width - 40,
-			top,
-			width: 40,
-			height: 12
-		};
-	}
-	//#endregion
-	//#region src/client/timed-marks.ts
-	function useTimedMarks(onExpire) {
-		const [held, setHeld] = import_react.useState(() => new Set());
-		const [, shedPass] = import_react.useState(0);
-		const waits = import_react.useRef(new Map());
-		const expire = import_react.useRef(onExpire);
-		expire.current = onExpire;
-		import_react.useEffect(() => () => {
-			for (const wait of waits.current.values()) clearTimeout(wait.timer);
-			waits.current.clear();
-		}, []);
-		const arm = (id, until) => {
-			const wait = waits.current.get(id);
-			if (wait !== void 0 && wait.until === until) return;
-			if (wait !== void 0) clearTimeout(wait.timer);
-			const timer = setTimeout(() => {
-				waits.current.delete(id);
-				setHeld((marked) => {
-					if (!marked.has(id)) return marked;
-					const next = new Set(marked);
-					next.delete(id);
-					return next;
-				});
-				shedPass((pass) => pass + 1);
-				expire.current?.(id);
-			}, Math.max(0, until - Date.now()));
-			waits.current.set(id, {
-				until,
-				timer
-			});
-		};
-		const hold = (ids, span) => {
-			const at = Date.now();
-			const marked = [];
-			for (const id of ids) marked.push(id);
-			for (const id of marked) arm(id, at + span);
-			setHeld((standing) => {
-				const next = new Set(standing);
-				for (const id of marked) if (!standing.has(id)) next.add(id);
-				return next.size === standing.size ? standing : next;
-			});
-		};
-		const holdUntil = (ids, untilOf) => {
-			for (const id of ids) arm(id, untilOf(id));
-		};
-		const shed = (ids) => {
-			const taken = new Set(ids);
-			for (const id of taken) {
-				const wait = waits.current.get(id);
-				if (wait === void 0) continue;
-				clearTimeout(wait.timer);
-				waits.current.delete(id);
-			}
-			setHeld((standing) => {
-				const kept = [...standing].filter((id) => !taken.has(id));
-				return kept.length === standing.size ? standing : new Set(kept);
-			});
-		};
-		const end = () => {
-			for (const wait of waits.current.values()) clearTimeout(wait.timer);
-			waits.current.clear();
-			setHeld((standing) => standing.size === 0 ? standing : new Set());
-		};
-		return {
-			held,
-			hold,
-			holdUntil,
-			shed,
-			end
-		};
-	}
-	//#endregion
-	//#region src/client/marks.tsx
-	function runningTitle(t, node) {
-		return node.elapsedSeconds === null ? t("state.running") : t("marks.running.elapsed", { elapsed: elapsedOf(t, node.elapsedSeconds) });
-	}
-	function CheckGlyph(props) {
-		return import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: props.size,
-			height: props.size,
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M2.5 6.5l2.4 2.4 4.6-5.4",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: props.stroke,
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		}));
-	}
-	function PauseGlyph(props) {
-		return import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: props.size,
-			height: props.size,
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M4.6 2.6v6.8M7.4 2.6v6.8",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: props.stroke,
-			strokeLinecap: "round"
-		}));
-	}
-	function FaultGlyph(props) {
-		return import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: props.size,
-			height: props.size,
-			"aria-hidden": "true"
-		}, import_react.createElement("circle", {
-			cx: "6",
-			cy: "6",
-			r: "4",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: props.stroke
-		}), import_react.createElement("path", {
-			d: "M6 3.8v2.8",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: props.stroke,
-			strokeLinecap: "round"
-		}), import_react.createElement("circle", {
-			cx: "6",
-			cy: "8.2",
-			r: "0.9",
-			fill: "currentColor"
-		}));
-	}
-	const BUCKET_CLASSES = {
-		gate: "is-gate",
-		shelved: "is-gate",
-		run: "is-run",
-		todo: "is-next",
-		done: "is-done"
-	};
-	function BucketMark(props) {
-		return import_react.createElement("span", {
-			className: `superworker-state ${BUCKET_CLASSES[props.bucket]}`,
-			title: props.title
-		}, props.bucket === "gate" || props.bucket === "shelved" ? import_react.createElement(PauseGlyph, {
-			stroke: 1.7,
-			size: 12
-		}) : null, props.bucket === "done" ? import_react.createElement(CheckGlyph, {
-			stroke: 1.6,
-			size: 12
-		}) : null);
-	}
-	function StateMark(props) {
-		const t = useT();
-		const { node } = props;
-		if (props.dead !== void 0 && props.dead !== null && props.dead.length > 0) return import_react.createElement(StrandedMark, {
-			cycleId: props.dead,
-			nodeId: node.id
-		});
-		const bucket = bucketOf(node);
-		if (bucket === "gate" || bucket === "shelved") return import_react.createElement(BucketMark, {
-			bucket,
-			title: gateTitle(t, node, props.at)
-		});
-		if (bucket === "run") return import_react.createElement(BucketMark, {
-			bucket,
-			title: runningTitle(t, node)
-		});
-		if (bucket === "todo") return import_react.createElement(BucketMark, {
-			bucket,
-			title: t("state.next")
-		});
-		return import_react.createElement(BucketMark, {
-			bucket,
-			title: t("state.done")
-		});
-	}
-	function StrandedMark(props) {
-		const t = useT();
-		return import_react.createElement("span", {
-			className: "superworker-state is-dead",
-			title: strandedTitle(t, props.cycleId, props.nodeId)
-		});
-	}
-	function DepsChip(props) {
-		const t = useT();
-		const deps = readDeps(props.node);
-		if (deps === null) return null;
-		const said = depsSentence(t, deps);
-		return import_react.createElement("span", { className: `superworker-deps${deps.ready ? " is-ready" : ""}` }, said.head, said.count === null ? null : import_react.createElement("b", { className: "superworker-num" }, String(said.count)), said.tail);
-	}
-	//#endregion
-	//#region src/client/config-rows.ts
+	//#region src/client/shared/config-rows.ts
 	const SCOPE_WORDS = {
 		project: "config.scope.project",
 		line: "config.scope.line"
@@ -16065,11 +15283,6 @@ var SuperworkerUI = (function(exports) {
 	function kitSwitchOf(entries) {
 		return entries["code"];
 	}
-	const PLUGIN_SWITCH_KEYS = {
-		issue: ["issue_pool", "issue_repair"],
-		"file-split": ["file_split"],
-		"test-audit": ["test_audit"]
-	};
 	function dependencyGateOf(key, entry, entries) {
 		if (key === "code") return void 0;
 		const declared = entry?.requires;
@@ -16087,27 +15300,76 @@ var SuperworkerUI = (function(exports) {
 	}
 	const CONFIG_PLUGINS = [
 		{
+			id: "issue",
 			switches: ["issue_pool", "issue_repair"],
 			limit: "issue_pool_weight_limit",
-			parent: "code"
+			parent: "code",
+			face: {
+				title: "settings.plugin.issue.name",
+				desc: "settings.plugin.issue.desc",
+				act: {
+					name: "settings.plugin.issue.act.name",
+					desc: "settings.plugin.issue.act.desc"
+				},
+				capability: {
+					tab: "view.issue",
+					skills: [
+						"/sw-issue-scan",
+						"/sw-issue-discuss",
+						"/sw-issue-repair"
+					]
+				}
+			}
 		},
 		{
+			id: "test-audit",
 			switches: ["test_audit"],
 			limit: "test_seconds_limit",
 			extras: ["test_audit_delete", "test_audit_split"],
-			parent: "code"
+			parent: "code",
+			face: {
+				title: "settings.plugin.test-audit.name",
+				desc: "settings.plugin.test-audit.desc",
+				act: {
+					name: "settings.plugin.test-audit.act.name",
+					desc: "settings.plugin.test-audit.act.desc"
+				},
+				capability: { skills: ["/sw-test-audit"] },
+				tag: "updated"
+			}
 		},
 		{
+			id: "review",
 			switches: ["review_auto"],
-			limit: "max_review_rounds"
+			limit: "max_review_rounds",
+			limitWhenOn: false,
+			face: {
+				title: "settings.plugin.review.name",
+				desc: "settings.plugin.review.desc",
+				act: {
+					name: "settings.plugin.review.act.name",
+					desc: "settings.plugin.review.act.desc"
+				},
+				capability: { skills: ["/sw-review"] }
+			}
 		},
 		{
+			id: "file-split",
 			switches: ["file_split"],
 			limit: "split_line_threshold",
-			parent: "code"
+			parent: "code",
+			face: {
+				title: "settings.plugin.file-split.name",
+				desc: "settings.plugin.file-split.desc",
+				act: {
+					name: "settings.plugin.file-split.act.name",
+					desc: "settings.plugin.file-split.act.desc"
+				},
+				capability: { skills: ["/sw-split"] }
+			}
 		}
 	];
-	const KIT_DEPENDENT_IDS = Object.entries(PLUGIN_SWITCH_KEYS).filter(([, switches]) => CONFIG_PLUGINS.some((plugin) => plugin.parent === "code" && plugin.switches.some((key) => switches.includes(key)))).map(([id]) => id);
+	const KIT_DEPENDENT_IDS = CONFIG_PLUGINS.filter((plugin) => plugin.parent === "code").map((plugin) => plugin.id);
 	const KNOWN_CONFIG_ROWS = {
 		worktree_mode: {
 			key: "worktree_mode",
@@ -16266,6 +15528,30 @@ var SuperworkerUI = (function(exports) {
 		"test_tier",
 		"doc_sync"
 	];
+	const CORE_KNOB_ROWS = [
+		{
+			key: "answer",
+			label: "settings.answer.label",
+			desc: "settings.answer.desc"
+		},
+		{
+			key: "node_review_rounds",
+			desc: "settings.defaults.review-rounds.desc"
+		},
+		{
+			key: "on_review_limit",
+			desc: "settings.defaults.review-limit.desc",
+			waitsForNonZero: "node_review_rounds"
+		},
+		{ key: "max_agents" },
+		{ key: "parallel" },
+		{ key: "when_shelved" },
+		{
+			key: "worktree_mode",
+			allowAutoUnset: true
+		}
+	];
+	const KIT_KNOB_ROWS = KIT_KNOB_KEYS.filter((key) => key !== "code").map((key) => ({ key }));
 	const PROJECT_REVIEW_KEYS = ["node_review_rounds", "on_review_limit"];
 	const PROJECT_SETTINGS_KEYS = ["worktree_mode", "answer"];
 	const LINE_COMMON_KEYS = [
@@ -16802,11 +16088,454 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	//#endregion
-	//#region src/client/constants.ts
+	//#region src/client/shared/constants.ts
 	const NOT_ENABLED_WORD = "panel.not-enabled";
+	const ROUTE_SKILL = "/sw-route";
+	const CONDUCT_SKILL = "/sw-conduct";
 	const WRITE_SETTLE_TIMEOUT_MS = 5e3;
 	//#endregion
-	//#region src/client/pane-boundary.tsx
+	//#region src/client/shared/words.ts
+	function unit(t, one, other, n) {
+		return t(n === 1 ? one : other);
+	}
+	const NODE_WORDS = {
+		todo: "state.todo",
+		shelved: "state.shelved",
+		completed: "state.done"
+	};
+	const GATE_WORDS = {
+		shelved: "state.shelved",
+		manual: "gate.manual",
+		checkpoint: "gate.checkpoint"
+	};
+	const SOURCE_WORDS = {
+		review: "source.review",
+		"sw-split": "source.sw-split",
+		"sw-issue-repair": "source.sw-issue-repair",
+		"sw-test-audit": "source.sw-test-audit"
+	};
+	function sourceWord(t, insertedBy) {
+		return t(SOURCE_WORDS[insertedBy] ?? "source.unknown");
+	}
+	const ISSUE_WORDS = {
+		open: "issue.open",
+		acknowledged: "issue.acknowledged",
+		rejected: "issue.rejected",
+		resolved: "issue.resolved"
+	};
+	function gateWord(t, gate) {
+		return t(GATE_WORDS[gate.kind]);
+	}
+	function gateTitle(t, node, at) {
+		if (node.gate === null) return "";
+		const word = gateWord(t, node.gate);
+		return node.gate.since === null ? word : `${word} · ${timeOf(t, node.gate.since, at)}`;
+	}
+	function momentTitle(t, node, at) {
+		return node.stampAt === null ? "" : timeOf(t, node.stampAt, at);
+	}
+	function rowTitle(t, node, at, admitted) {
+		const gate = gateTitle(t, node, at);
+		return [node.gate !== null && node.gate.since !== null ? gate : [gate, momentTitle(t, node, at)].filter((one) => one.length > 0).join(" · "), admitted ? t("board.row.go") : ""].filter((one) => one.length > 0).join(" · ");
+	}
+	function issueWord(t, state) {
+		return t(ISSUE_WORDS[state]);
+	}
+	function otherStatesWord(t, pool) {
+		return [
+			"acknowledged",
+			"rejected",
+			"resolved"
+		].map((key) => `${issueWord(t, key)} ${String(pool.census[key])}`).join(" · ");
+	}
+	const SPARK_WORDS = {
+		open: "spark.state.open",
+		promoted: "spark.state.promoted",
+		done: "spark.state.done",
+		dropped: "spark.state.dropped"
+	};
+	function sparkWord(t, state) {
+		return t(SPARK_WORDS[state]);
+	}
+	function closedSparksWord(t, census) {
+		return [
+			"promoted",
+			"done",
+			"dropped"
+		].map((key) => `${sparkWord(t, key)} ${String(census[key])}`).join(" · ");
+	}
+	function strandedTitle(t, cycleId, nodeId) {
+		return t("cell.stranded", {
+			cycle: cycleId,
+			node: nodeId
+		});
+	}
+	function instructionScopeWord(t, entry, nameOf) {
+		if (entry.scope === "cycle") {
+			if (entry.cycleId === null || entry.cycleId.length === 0) return t("workspace.ungrouped");
+			return nameOf === void 0 ? entry.cycleId : nameOf(entry.cycleId);
+		}
+		return t("common.global");
+	}
+	function depsSentence(t, deps) {
+		if (deps.ready) return {
+			said: t("state.ready"),
+			head: "",
+			count: null,
+			tail: ""
+		};
+		const count = deps.count ?? 0;
+		const head = t("deps.owed.head");
+		const tail = t("deps.owed.tail");
+		return {
+			said: `${head}${String(count)}${tail}`,
+			head,
+			count,
+			tail
+		};
+	}
+	function dayLabel(t, parts) {
+		if (parts === null) return "";
+		if (parts.unit === "today") return t("date.today");
+		if (parts.unit === "yesterday") return t("date.yesterday");
+		if (parts.unit === "before-yesterday") return t("date.before-yesterday");
+		return t("date.month-day", {
+			month: parts.month,
+			day: parts.day
+		});
+	}
+	function timeOf(t, moment, at) {
+		return moment === null ? "--" : `${dayLabel(t, dayParts(moment, at))} ${clock(moment)}`;
+	}
+	function elapsedOf(t, seconds) {
+		const parts = elapsedParts(seconds);
+		if (parts === null) return "--";
+		if (parts.unit === "seconds") return t("span.seconds", { seconds: parts.value });
+		if (parts.unit === "minutes") return parts.rest === 0 ? t("span.minutes", { minutes: parts.value }) : t("span.minutes-seconds", {
+			minutes: parts.value,
+			seconds: parts.rest
+		});
+		return parts.rest === 0 ? t("span.hours", { hours: parts.value }) : t("span.hours-minutes", {
+			hours: parts.value,
+			minutes: parts.rest
+		});
+	}
+	const STAMP_WORDS = {
+		added: "stamp.added",
+		started: "stamp.started",
+		delivered: "stamp.delivered",
+		shelved: "stamp.shelved"
+	};
+	const AGE_WORDS = {
+		minutes: {
+			one: "age.minutes.one",
+			other: "age.minutes.other"
+		},
+		hours: {
+			one: "age.hours.one",
+			other: "age.hours.other"
+		},
+		days: {
+			one: "age.days.one",
+			other: "age.days.other"
+		},
+		months: {
+			one: "age.months.one",
+			other: "age.months.other"
+		},
+		years: {
+			one: "age.years.one",
+			other: "age.years.other"
+		}
+	};
+	function stampOf(t, node, at) {
+		const age = ageParts(node.stampAt, at);
+		if (age === null) return "";
+		if (age.unit === "now") return t(STAMP_WORDS[node.stampKind], { when: t("age.now") });
+		const tier = AGE_WORDS[age.unit];
+		const when = t(age.value === 1 ? tier.one : tier.other, { count: age.value });
+		return t(STAMP_WORDS[node.stampKind], { when });
+	}
+	function legacyNoticeWords(t, reading) {
+		if (!everySourceIs(reading, "legacy")) return null;
+		return {
+			title: t("panel.legacy.title"),
+			body: t("panel.legacy.body"),
+			link: t("panel.legacy.link")
+		};
+	}
+	const PRESET_WORDS = {
+		code: "common.preset.code",
+		general: "common.preset.general"
+	};
+	function starterPresetWord(t, name) {
+		return t(PRESET_WORDS[name]);
+	}
+	function presetStandingWords(t, preset) {
+		if (preset.configUnreadable) return null;
+		const label = preset.globalPreset === null ? t("config.preset.custom") : starterPresetWord(t, preset.globalPreset);
+		if (preset.missingCode) return {
+			said: t("config.preset.legacy"),
+			complete: t("config.preset.complete", { preset: label })
+		};
+		if (preset.differsFromGlobal) return {
+			said: t("config.preset.differs", { preset: label }),
+			complete: null
+		};
+		return null;
+	}
+	const EMPTY_WORDS = {
+		"no-nodes": "overview.empty.no-nodes",
+		"no-session": "overview.empty.no-session",
+		"no-window": "overview.empty.no-window"
+	};
+	function overviewEmptySaid(t, kind, running = 0) {
+		if (kind === "no-window" && running > 0) return t("overview.empty.no-window-running", { count: running });
+		return t(EMPTY_WORDS[kind]);
+	}
+	const FAILURE_WORDS = {
+		"arg-not-allowed": "failure.arg-not-allowed",
+		"root-not-string": "failure.root-not-string",
+		"tool-refused": "failure.tool-refused",
+		"scope-unknown": "failure.scope-unknown",
+		"empty-text": "failure.empty-text",
+		"no-session-service": "failure.no-session-service",
+		"prompt-missing": "failure.prompt-missing",
+		"open-failed": "failure.open-failed",
+		"dispatch-refused": "failure.dispatch-refused",
+		"host-workspace-unregistered": "failure.host-workspace-unregistered",
+		"host-offline": "failure.host-offline",
+		"host-auth-failed": "failure.host-auth-failed",
+		"host-approval-required": "failure.host-approval-required",
+		"no-operation": "failure.no-operation",
+		"not-connected": "failure.not-connected",
+		"no-write-channel": "failure.no-write-channel",
+		"unparsable-answer": "failure.unparsable-answer",
+		"transport-failed": "failure.transport-failed",
+		"config-unreadable": "failure.config-unreadable",
+		"config-write-failed": "failure.config-write-failed",
+		"settings-refused": "failure.settings-refused",
+		"settings-unwritable": "failure.settings-unwritable",
+		"unstated": "failure.unstated"
+	};
+	function failureWord(t, failure) {
+		const said = t(FAILURE_WORDS[failure.code], { detail: failure.detail ?? "" }).trim();
+		return said.length > 0 ? said : t("failure.unstated");
+	}
+	const RELAY_FAULT_WORDS = {
+		"host-offline": "relay.fault.host-offline",
+		"dsh-offline": "relay.fault.host-offline",
+		"host-auth-failed": "relay.fault.host-auth-failed",
+		"sidecar-unauthorized": "relay.fault.host-auth-failed",
+		"host-workspace-unregistered": "relay.fault.host-workspace-unregistered",
+		"host-approval-required": "relay.fault.host-approval-required",
+		"recovery-spent": "relay.fault.recovery-spent",
+		"dispatch-refused": "relay.fault.dispatch-refused"
+	};
+	function relayFaultLabel(t, fault) {
+		return t(RELAY_FAULT_WORDS[fault.code] ?? "relay.fault.dispatch-refused");
+	}
+	function relayFaultTitle(t, fault, at) {
+		const label = relayFaultLabel(t, fault);
+		const parts = [];
+		if (fault.host !== void 0 && fault.host.length > 0) parts.push(fault.host);
+		if (fault.detail !== void 0 && fault.detail.length > 0) parts.push(fault.detail);
+		if (fault.at !== null) parts.push(timeOf(t, fault.at, at));
+		const detail = parts.join(" · ");
+		return detail.length > 0 ? t("relay.fault.title", {
+			label,
+			count: fault.count,
+			detail
+		}) : t("relay.fault.title.bare", {
+			label,
+			count: fault.count
+		});
+	}
+	const ALL_SCOPE_WORDS = {
+		global: "config.scope.global",
+		...SCOPE_WORDS
+	};
+	const LINE_STATE_WORDS = {
+		running: "config.line.state.running",
+		waiting: "config.line.state.waiting",
+		paused: "config.line.state.paused",
+		archived: "config.line.state.archived",
+		idle: "config.line.state.idle"
+	};
+	function modeWordOf(mode) {
+		if (mode === "checkpoint") return "gate.checkpoint";
+		if (mode === "manual") return "gate.manual";
+		return "overview.mode.auto";
+	}
+	const WEIGHT_WORDS = {
+		light: "overview.weight.light",
+		standard: "overview.weight.standard"
+	};
+	function readingsOf(t, window) {
+		if (window.weight === null || window.mode === null) return null;
+		const said = window.insertedBy !== void 0 ? sourceWord(t, window.insertedBy) : t(modeWordOf(window.mode));
+		const line = `${t(WEIGHT_WORDS[window.weight])} · ${said}`;
+		return window.waiting === true && window.mode !== "manual" && window.mode !== "checkpoint" ? `${line} · ${t("state.shelved")}` : line;
+	}
+	function faultWordOf(ending) {
+		if (ending === void 0 || ending.kind === "completed") return "overview.fault.before";
+		if (ending.kind === "aborted") {
+			if (ending.cause === "user") return "overview.fault.user";
+			if (ending.cause === "disposed") return "overview.fault.disposed";
+			return "overview.fault.other";
+		}
+		if (ending.kind === "interrupted") return "overview.fault.interrupted";
+		if (ending.kind === "error") return "overview.fault.error";
+		return "overview.fault.other";
+	}
+	//#endregion
+	//#region src/client/shared/marks.tsx
+	function runningTitle(t, node) {
+		return node.elapsedSeconds === null ? t("state.running") : t("marks.running.elapsed", { elapsed: elapsedOf(t, node.elapsedSeconds) });
+	}
+	function CheckGlyph(props) {
+		return import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: props.size,
+			height: props.size,
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M2.5 6.5l2.4 2.4 4.6-5.4",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: props.stroke,
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		}));
+	}
+	function PauseGlyph(props) {
+		return import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: props.size,
+			height: props.size,
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M4.6 2.6v6.8M7.4 2.6v6.8",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: props.stroke,
+			strokeLinecap: "round"
+		}));
+	}
+	function FaultGlyph(props) {
+		return import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: props.size,
+			height: props.size,
+			"aria-hidden": "true"
+		}, import_react.createElement("circle", {
+			cx: "6",
+			cy: "6",
+			r: "4",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: props.stroke
+		}), import_react.createElement("path", {
+			d: "M6 3.8v2.8",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: props.stroke,
+			strokeLinecap: "round"
+		}), import_react.createElement("circle", {
+			cx: "6",
+			cy: "8.2",
+			r: "0.9",
+			fill: "currentColor"
+		}));
+	}
+	const BUCKET_CLASSES = {
+		gate: "is-gate",
+		shelved: "is-gate",
+		run: "is-run",
+		todo: "is-next",
+		done: "is-done"
+	};
+	function BucketMark(props) {
+		return import_react.createElement("span", {
+			className: `superworker-state ${BUCKET_CLASSES[props.bucket]}`,
+			title: props.title
+		}, props.bucket === "gate" || props.bucket === "shelved" ? import_react.createElement(PauseGlyph, {
+			stroke: 1.7,
+			size: 12
+		}) : null, props.bucket === "done" ? import_react.createElement(CheckGlyph, {
+			stroke: 1.6,
+			size: 12
+		}) : null);
+	}
+	function StateMark(props) {
+		const t = useT();
+		const { node } = props;
+		if (props.dead !== void 0 && props.dead !== null && props.dead.length > 0) return import_react.createElement(StrandedMark, {
+			cycleId: props.dead,
+			nodeId: node.id
+		});
+		const bucket = bucketOf(node);
+		if (bucket === "gate" || bucket === "shelved") return import_react.createElement(BucketMark, {
+			bucket,
+			title: gateTitle(t, node, props.at)
+		});
+		if (bucket === "run") return import_react.createElement(BucketMark, {
+			bucket,
+			title: runningTitle(t, node)
+		});
+		if (bucket === "todo") return import_react.createElement(BucketMark, {
+			bucket,
+			title: t("state.next")
+		});
+		return import_react.createElement(BucketMark, {
+			bucket,
+			title: t("state.done")
+		});
+	}
+	function StrandedMark(props) {
+		const t = useT();
+		return import_react.createElement("span", {
+			className: "superworker-state is-dead",
+			title: strandedTitle(t, props.cycleId, props.nodeId)
+		});
+	}
+	function DepsChip(props) {
+		const t = useT();
+		const deps = readDeps(props.node);
+		if (deps === null) return null;
+		const said = depsSentence(t, deps);
+		return import_react.createElement("span", { className: `superworker-deps${deps.ready ? " is-ready" : ""}` }, said.head, said.count === null ? null : import_react.createElement("b", { className: "superworker-num" }, String(said.count)), said.tail);
+	}
+	function SourceChip(props) {
+		const t = useT();
+		if (props.node.insertedBy === void 0) return null;
+		return import_react.createElement("span", { className: "superworker-mtag" }, sourceWord(t, props.node.insertedBy));
+	}
+	function FaultChip(props) {
+		const t = useT();
+		if (props.fault === void 0) return null;
+		return import_react.createElement("span", {
+			className: "superworker-mtag is-fault",
+			title: relayFaultTitle(t, props.fault, props.at)
+		}, relayFaultLabel(t, props.fault));
+	}
+	function OwnerTag(props) {
+		if (props.owners.length === 0) return null;
+		return import_react.createElement("span", {
+			className: "superworker-mtag",
+			onMouseEnter: props.onSpot === void 0 ? void 0 : () => props.onSpot?.(props.owners[0] ?? null),
+			onMouseLeave: props.onSpot === void 0 ? void 0 : () => props.onSpot?.(null),
+			onClick: props.onPick === void 0 ? void 0 : (event) => {
+				event.stopPropagation();
+				props.onPick?.(props.owners[0] ?? null);
+			}
+		}, props.owners.join("·"));
+	}
+	function GateChip(props) {
+		return import_react.createElement("span", { className: `superworker-gate${props.quiet === true ? " is-quiet" : ""}` }, props.word);
+	}
+	//#endregion
+	//#region src/client/shared/pane-boundary.tsx
 	var PaneBoundary = class extends import_react.Component {
 		state = { crashed: false };
 		static getDerivedStateFromError() {
@@ -16825,7 +16554,107 @@ var SuperworkerUI = (function(exports) {
 		}
 	};
 	//#endregion
-	//#region src/client/widgets.tsx
+	//#region src/client/shared/token-weights.ts
+	const TOKEN_WEIGHTS = {
+		rounds: {
+			none: 0,
+			one: 1,
+			two: 2,
+			many: 3
+		},
+		instruction: .5,
+		review: {
+			off: .5,
+			autoOneRound: 2,
+			autoManyRounds: 3
+		},
+		codeKit: {
+			docSyncOn: .5,
+			testTierFull: .5,
+			issue: {
+				on: 2,
+				off: .5
+			},
+			fileSplit: {
+				on: 1.5,
+				off: .5
+			},
+			testAudit: {
+				on: 2,
+				off: .5
+			}
+		}
+	};
+	const TOKEN_PCT_SCALE = {
+		base: 8,
+		divisor: 12.5,
+		span: 92,
+		max: 100
+	};
+	const TOKEN_LEVEL_CUTOFFS = [
+		{
+			maxPct: 22,
+			level: 1
+		},
+		{
+			maxPct: 38,
+			level: 2
+		},
+		{
+			maxPct: 58,
+			level: 3
+		},
+		{
+			maxPct: 78,
+			level: 4
+		}
+	];
+	function tokenLevelOf(pct) {
+		for (const { maxPct, level } of TOKEN_LEVEL_CUTOFFS) if (pct <= maxPct) return level;
+		return 5;
+	}
+	//#endregion
+	//#region src/client/shared/token-footprint.ts
+	const TOKEN_LEVEL_KEYS = {
+		1: "settings.token.level.1",
+		2: "settings.token.level.2",
+		3: "settings.token.level.3",
+		4: "settings.token.level.4",
+		5: "settings.token.level.5"
+	};
+	function roundWeight(raw) {
+		if (raw === void 0 || raw === "0") return TOKEN_WEIGHTS.rounds.none;
+		if (raw === "unlimited") return TOKEN_WEIGHTS.rounds.many;
+		const parsed = Number(raw);
+		if (!Number.isFinite(parsed) || parsed <= 0) return TOKEN_WEIGHTS.rounds.none;
+		if (parsed === 1) return TOKEN_WEIGHTS.rounds.one;
+		if (parsed === 2) return TOKEN_WEIGHTS.rounds.two;
+		return TOKEN_WEIGHTS.rounds.many;
+	}
+	function estimateTokenFootprint(disabledPlugins, entries) {
+		const disabled = new Set(disabledPlugins);
+		let score = 0;
+		score += roundWeight(configText(entries["node_review_rounds"]));
+		if (!disabled.has("instruction")) score += TOKEN_WEIGHTS.instruction;
+		if (!disabled.has("review")) {
+			if (configText(entries["review_auto"]) === "on") score += configText(entries["max_review_rounds"]) === "1" ? TOKEN_WEIGHTS.review.autoOneRound : TOKEN_WEIGHTS.review.autoManyRounds;
+			else score += TOKEN_WEIGHTS.review.off;
+		}
+		if (entries["code"] === void 0 || configText(entries["code"]) === "on") {
+			if (configText(entries["doc_sync"]) === "on") score += TOKEN_WEIGHTS.codeKit.docSyncOn;
+			if (configText(entries["test_tier"]) === "full") score += TOKEN_WEIGHTS.codeKit.testTierFull;
+			if (!disabled.has("issue")) score += configText(entries["issue_pool"]) === "on" ? TOKEN_WEIGHTS.codeKit.issue.on : TOKEN_WEIGHTS.codeKit.issue.off;
+			if (!disabled.has("file-split")) score += configText(entries["file_split"]) === "on" ? TOKEN_WEIGHTS.codeKit.fileSplit.on : TOKEN_WEIGHTS.codeKit.fileSplit.off;
+			if (!disabled.has("test-audit")) score += configText(entries["test_audit"]) === "on" ? TOKEN_WEIGHTS.codeKit.testAudit.on : TOKEN_WEIGHTS.codeKit.testAudit.off;
+		}
+		const pct = Math.min(TOKEN_PCT_SCALE.max, Math.round(TOKEN_PCT_SCALE.base + score / TOKEN_PCT_SCALE.divisor * TOKEN_PCT_SCALE.span));
+		return {
+			pct,
+			level: tokenLevelOf(pct)
+		};
+	}
+	//#endregion
+	//#region src/client/shared/widgets.tsx
 	function paneWord(t, id) {
 		const key = VIEW_WORDS[id];
 		return key === void 0 ? id : t(key);
@@ -16907,6 +16736,79 @@ var SuperworkerUI = (function(exports) {
 		}, import_react.createElement("span", { className: "superworker-rowhead-key" }, props.title), props.figs === void 0 || props.figs === null ? null : import_react.createElement("span", { className: "superworker-rowhead-figs" }, props.figs));
 		return import_react.createElement("section", { className: `superworker-sec${props.folded ? " is-folded" : ""}` }, props.aside === void 0 || props.aside === null ? head : import_react.createElement("div", { className: "superworker-rowhead-bar" }, head, props.aside), props.children);
 	}
+	function ChevronMark(props) {
+		return import_react.createElement("svg", {
+			className: props.className,
+			viewBox: "0 0 16 16",
+			width: "12",
+			height: "12",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.6",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "M6 4l4 4-4 4" }));
+	}
+	function CollapseCard(props) {
+		const [expanded, setExpanded] = import_react.useState(false);
+		const madeId = import_react.useId();
+		const bodyId = props.bodyId ?? madeId;
+		const isOpen = props.canExpand && props.hasBody && expanded;
+		const flip = () => {
+			if (props.canExpand) setExpanded((open) => !open);
+		};
+		const onHeadClick = (event) => {
+			if (!props.canExpand) return;
+			const target = event.target;
+			if (target !== null && target.closest("button, input, select, a, label") !== null) return;
+			setExpanded((open) => !open);
+		};
+		return import_react.createElement("div", {
+			className: `${props.cardClass}${isOpen ? " is-open" : ""}${props.cardState ?? ""}${props.canExpand ? "" : props.lockedClass ?? ""}`,
+			...props.cardData
+		}, import_react.createElement("div", {
+			className: `${props.headClass}${props.canExpand ? " is-clickable" : ""}`,
+			onClick: onHeadClick
+		}, import_react.createElement("button", {
+			type: "button",
+			className: props.chevronClass,
+			"aria-expanded": props.canExpand ? isOpen : void 0,
+			"aria-controls": props.canExpand ? bodyId : void 0,
+			"aria-label": props.chevronLabel,
+			disabled: !props.canExpand,
+			onClick: flip
+		}, props.chevronFace(props.canExpand)), props.title, props.right), isOpen ? import_react.createElement("div", {
+			className: props.bodyClass,
+			id: bodyId
+		}, props.children) : null);
+	}
+	function LeanFullBand(props) {
+		const t = useT();
+		const pills = props.full ? props.fullPills : props.leanPills;
+		return import_react.createElement("section", { className: `superworker-band${props.className === void 0 ? "" : ` ${props.className}`}` }, import_react.createElement("div", {
+			className: "superworker-seg",
+			role: "group",
+			"aria-label": props.ariaLabel
+		}, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-segbtn",
+			"aria-pressed": !props.full,
+			title: props.leanTip,
+			onClick: () => props.onFull(false)
+		}, t("pool.lean")), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-segbtn",
+			"aria-pressed": props.full,
+			title: props.fullTip,
+			onClick: () => props.onFull(true)
+		}, t("pool.full"))), props.children, import_react.createElement("div", { className: "superworker-count" }, pills.map((pill) => pill.n > 0 ? import_react.createElement(Pill, {
+			key: pill.label,
+			cls: pill.cls,
+			n: pill.n,
+			label: pill.label
+		}) : null)));
+	}
 	function Grip(props) {
 		const { value, clamp, onChange } = props;
 		const from = import_react.useRef(0);
@@ -16973,18 +16875,73 @@ var SuperworkerUI = (function(exports) {
 			title: props.label
 		}, import_react.createElement("i", { className: `superworker-cell${props.cls.length === 0 ? "" : ` ${props.cls}`}` }), import_react.createElement("b", { className: "superworker-num" }, `× ${String(props.n)}`));
 	}
+	function useDismiss(open, isInside, onClose, options = {}) {
+		const escape = options.escape ?? true;
+		const away = options.away ?? isInside !== null;
+		const onScroll = options.onScroll ?? false;
+		const { onEscape, onKey } = options;
+		import_react.useEffect(() => {
+			if (!open) return void 0;
+			const inside = (event) => isInside !== null && isInside(event.target);
+			const onPointer = away ? (event) => {
+				if (!inside(event)) onClose();
+			} : void 0;
+			const key = escape || onKey !== void 0 ? (event) => {
+				if (event.key !== "Escape") {
+					onKey?.(event);
+					return;
+				}
+				onEscape?.(event);
+				if (escape) onClose();
+			} : void 0;
+			const moved = onScroll ? (event) => {
+				if (!inside(event)) onClose();
+			} : void 0;
+			if (onPointer !== void 0) document.addEventListener("pointerdown", onPointer);
+			if (key !== void 0) document.addEventListener("keydown", key);
+			if (moved !== void 0) {
+				document.addEventListener("scroll", moved, true);
+				window.addEventListener("resize", moved);
+			}
+			return () => {
+				if (onPointer !== void 0) document.removeEventListener("pointerdown", onPointer);
+				if (key !== void 0) document.removeEventListener("keydown", key);
+				if (moved !== void 0) {
+					document.removeEventListener("scroll", moved, true);
+					window.removeEventListener("resize", moved);
+				}
+			};
+		}, [
+			open,
+			isInside,
+			onClose,
+			escape,
+			away,
+			onScroll,
+			onEscape,
+			onKey
+		]);
+	}
+	function DoorButton(props) {
+		return import_react.createElement("button", {
+			type: "button",
+			className: "superworker-gear",
+			id: props.id,
+			"aria-label": props.word,
+			title: props.word,
+			"aria-pressed": props.active,
+			"aria-controls": props.controls,
+			onClick: props.onPress
+		}, props.children);
+	}
 	function ModalShell(props) {
 		const t = useT();
 		const { onClose } = props;
 		const panel = import_react.useRef(null);
 		import_react.useEffect(() => {
-			const onKey = (event) => {
-				if (event.key === "Escape") onClose();
-			};
 			panel.current?.focus();
-			document.addEventListener("keydown", onKey);
-			return () => document.removeEventListener("keydown", onKey);
-		}, [onClose]);
+		}, []);
+		useDismiss(true, null, onClose);
 		return import_react.createElement("div", {
 			className: "superworker-modal",
 			onClick: (event) => {
@@ -17079,6 +17036,16 @@ var SuperworkerUI = (function(exports) {
 		})));
 		return import_react.createElement("span", { className: "superworker-numstep" }, hand(-1), box, hand(1));
 	}
+	function wholeCountCommit(options) {
+		if (options.typed.length === 0) return options.empty();
+		if (!/^\d+$/u.test(options.typed)) return false;
+		const whole = Number(options.typed);
+		if (!Number.isSafeInteger(whole) || whole < options.floor) return false;
+		const value = String(whole);
+		if (value === options.held) return true;
+		options.write(value);
+		return true;
+	}
 	function CountModeInput(props) {
 		const t = useT();
 		const boxFloor = Math.max(props.floor, 1);
@@ -17114,21 +17081,18 @@ var SuperworkerUI = (function(exports) {
 			describedBy: props.describedBy,
 			...props.revision === void 0 ? {} : { revision: props.revision },
 			pending: props.pending,
-			onCommit: (typed) => {
-				if (typed.length === 0) {
+			onCommit: (typed) => wholeCountCommit({
+				typed,
+				held: props.held,
+				floor: boxFloor,
+				empty: () => {
 					const value = String(boxFloor);
 					if (value === props.held) return false;
 					props.write(value);
 					return true;
-				}
-				if (!/^\d+$/u.test(typed)) return false;
-				const whole = Number(typed);
-				if (!Number.isSafeInteger(whole) || whole < boxFloor) return false;
-				const value = String(whole);
-				if (value === props.held) return true;
-				props.write(value);
-				return true;
-			}
+				},
+				write: (value) => props.write(value)
+			})
 		})));
 	}
 	function LensControl(props) {
@@ -17148,40 +17112,11 @@ var SuperworkerUI = (function(exports) {
 				left: r.left
 			});
 		}, [props.open, fixed]);
-		import_react.useEffect(() => {
-			if (!props.open) return void 0;
-			const inside = (event) => {
-				const element = event.target;
-				return element !== null && typeof element.closest === "function" && element.closest(".superworker-lens") !== null;
-			};
-			const away = (event) => {
-				if (!inside(event)) props.onToggle();
-			};
-			const onKey = (event) => {
-				if (event.key === "Escape") props.onToggle();
-			};
-			const moved = fixed ? (event) => {
-				if (!inside(event)) props.onToggle();
-			} : void 0;
-			document.addEventListener("pointerdown", away);
-			document.addEventListener("keydown", onKey);
-			if (moved !== void 0) {
-				document.addEventListener("scroll", moved, true);
-				window.addEventListener("resize", moved);
-			}
-			return () => {
-				document.removeEventListener("pointerdown", away);
-				document.removeEventListener("keydown", onKey);
-				if (moved !== void 0) {
-					document.removeEventListener("scroll", moved, true);
-					window.removeEventListener("resize", moved);
-				}
-			};
-		}, [
-			props.open,
-			props.onToggle,
-			fixed
-		]);
+		const listInside = import_react.useCallback((target) => {
+			const element = target;
+			return element !== null && typeof element.closest === "function" && element.closest(".superworker-lens") !== null;
+		}, []);
+		useDismiss(props.open, listInside, props.onToggle, { onScroll: fixed });
 		let held = null;
 		return import_react.createElement("div", { className: "superworker-lens" }, import_react.createElement("button", {
 			type: "button",
@@ -17232,8 +17167,1035 @@ var SuperworkerUI = (function(exports) {
 			}) : null, import_react.createElement("span", { className: "superworker-lens-title" }, row.name)), row.trailing === void 0 ? null : import_react.createElement("b", { className: "superworker-num" }, row.trailing)));
 		})))) : null);
 	}
+	function TokenFootprintBar(props) {
+		const t = useT();
+		const footprint = estimateTokenFootprint(props.disabledPlugins, props.entries);
+		const fillStyle = { "--superworker-token-pct": `${footprint.pct}%` };
+		const face = props.face;
+		return import_react.createElement("div", {
+			className: props.bar ?? face,
+			"data-level": String(footprint.level),
+			role: "status",
+			"aria-label": t("settings.token.label")
+		}, import_react.createElement("span", { className: `${face}-label` }, t("settings.token.label")), import_react.createElement("div", {
+			className: `${face}-track`,
+			"aria-hidden": "true"
+		}, import_react.createElement("div", {
+			className: `${face}-fill`,
+			style: fillStyle
+		}), import_react.createElement("div", { className: `${face}-ticks` }, import_react.createElement("span", { className: `${face}-tick is-t1` }), import_react.createElement("span", { className: `${face}-tick is-t2` }), import_react.createElement("span", { className: `${face}-tick is-t3` }), import_react.createElement("span", { className: `${face}-tick is-t4` }))), import_react.createElement("span", { className: `${face}-level` }, t(TOKEN_LEVEL_KEYS[footprint.level])));
+	}
 	//#endregion
-	//#region src/client/brief.ts
+	//#region src/client/views/tab-row.tsx
+	function SettingsDoor(props) {
+		const t = useT();
+		return import_react.createElement(DoorButton, {
+			id: "superworker-settings-door",
+			word: t("common.settings"),
+			active: props.active,
+			onPress: props.onPress,
+			controls: "pane-config"
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
+			width: "16",
+			height: "16",
+			"aria-hidden": "true",
+			fill: "none",
+			strokeWidth: "1.3"
+		}, import_react.createElement("path", {
+			d: "M8 9.75012C8.9665 9.75012 9.75 8.96662 9.75 8.00012C9.75 7.03362 8.9665 6.25012 8 6.25012C7.0335 6.25012 6.25 7.03362 6.25 8.00012C6.25 8.96662 7.0335 9.75012 8 9.75012Z",
+			stroke: "currentColor"
+		}), import_react.createElement("path", {
+			d: "M13.0107 7.79377C12.9505 7.89401 12.9205 7.94413 12.9205 7.99951C12.9205 8.0549 12.9505 8.10502 13.0106 8.20528L13.9849 9.83006C14.045 9.93029 14.0751 9.9804 14.0751 10.0358C14.0751 10.0911 14.045 10.1413 13.9849 10.2415L13.0037 11.8777C12.9468 11.9726 12.9184 12.0201 12.8725 12.0461C12.8267 12.072 12.7713 12.072 12.6607 12.072H10.6704C10.5598 12.072 10.5045 12.072 10.4586 12.098C10.4128 12.1239 10.3843 12.1714 10.3274 12.2662L9.33825 13.9142C9.28133 14.009 9.25287 14.0564 9.20703 14.0823C9.16118 14.1083 9.10588 14.1083 8.99529 14.1083H7.00486C6.89426 14.1083 6.83896 14.1083 6.79312 14.0823C6.74727 14.0564 6.71881 14.009 6.6619 13.9142L5.67273 12.2662C5.61581 12.1714 5.58735 12.1239 5.54151 12.098C5.49566 12.072 5.44036 12.072 5.32977 12.072H3.33945C3.2288 12.072 3.17347 12.072 3.12761 12.0461C3.08176 12.0201 3.0533 11.9726 2.9964 11.8777L2.0152 10.2415C1.9551 10.1413 1.92505 10.0911 1.92505 10.0358C1.92505 9.9804 1.9551 9.93029 2.0152 9.83006L2.98951 8.20528C3.04963 8.10502 3.07969 8.0549 3.07969 7.99951C3.07968 7.94413 3.04961 7.89401 2.98946 7.79377L2.01529 6.17011C1.95514 6.06987 1.92507 6.01975 1.92507 5.96437C1.92506 5.90899 1.95512 5.85886 2.01524 5.7586L2.9964 4.1224C3.0533 4.0275 3.08176 3.98005 3.12761 3.95408C3.17347 3.92811 3.2288 3.92811 3.33945 3.92811H5.32977C5.44036 3.92811 5.49566 3.92811 5.54151 3.90216C5.58735 3.87621 5.61581 3.82879 5.67273 3.73397L6.6619 2.08599C6.71881 1.99116 6.74727 1.94375 6.79312 1.9178C6.83896 1.89185 6.89426 1.89185 7.00486 1.89185H8.99529C9.10588 1.89185 9.16118 1.89185 9.20703 1.9178C9.25287 1.94375 9.28133 1.99116 9.33825 2.08599L10.3274 3.73397C10.3843 3.82879 10.4128 3.87621 10.4586 3.90216C10.5045 3.92811 10.5598 3.92811 10.6704 3.92811H12.6607C12.7713 3.92811 12.8267 3.92811 12.8725 3.95408C12.9184 3.98005 12.9468 4.0275 13.0037 4.1224L13.9849 5.7586C14.045 5.85886 14.0751 5.90899 14.0751 5.96437C14.0751 6.01975 14.045 6.06987 13.9849 6.17011L13.0107 7.79377Z",
+			stroke: "currentColor",
+			strokeMiterlimit: "10"
+		})));
+	}
+	function PinGlyph() {
+		return import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: "12",
+			height: "12",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M4.5 1.7h3l-.45 2.9 1.45 1.25v.95h-5v-.95L4.95 4.6z",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.1",
+			strokeLinejoin: "round"
+		}), import_react.createElement("path", {
+			d: "M6 6.9v3.4",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.1",
+			strokeLinecap: "round"
+		}));
+	}
+	function TabRow(props) {
+		const t = useT();
+		const [open, setOpen] = import_react.useState(false);
+		const [dragId, setDragId] = import_react.useState(null);
+		const [dropAt, setDropAt] = import_react.useState(null);
+		const moreRef = import_react.useRef(null);
+		const triggerRef = import_react.useRef(null);
+		const handBack = import_react.useRef(false);
+		const waiting = unpinnedViews(props.order, props.disabled);
+		const waitingHere = waiting.includes(props.active) ? props.active : null;
+		import_react.useEffect(() => {
+			if (waiting.length === 0) setOpen(false);
+		}, [waiting.length]);
+		const closeMenu = import_react.useCallback(() => setOpen(false), []);
+		useDismiss(open, import_react.useCallback((target) => target instanceof Node && moreRef.current?.contains(target) === true, []), closeMenu, { onEscape: (event) => {
+			if (moreRef.current?.contains(event.target) === true) handBack.current = true;
+		} });
+		import_react.useEffect(() => {
+			if (open || !handBack.current) return;
+			handBack.current = false;
+			triggerRef.current?.focus();
+		}, [open]);
+		return import_react.createElement("div", { className: "superworker-tabs" }, import_react.createElement("div", {
+			className: "superworker-tablist",
+			role: "tablist",
+			"aria-label": t("tabs.row.aria")
+		}, props.order.map((id) => {
+			const side = dragId === null || dragId === id || dropAt?.id !== id ? null : dropAt.side;
+			return import_react.createElement("div", {
+				key: id,
+				role: "presentation",
+				className: `superworker-tabwrap${dragId === id ? " is-dragging" : ""}${side === null ? "" : ` is-drop-${side}`}`,
+				"data-view": id,
+				draggable: true,
+				onDragStart: (event) => {
+					setDragId(id);
+					const carrier = event.dataTransfer;
+					if (carrier === null) return;
+					carrier.setData("text/plain", id);
+					carrier.effectAllowed = "move";
+				},
+				onDragEnd: () => {
+					setDragId(null);
+					setDropAt(null);
+				},
+				onDragOver: (event) => {
+					if (dragId === null || dragId === id) return;
+					event.preventDefault();
+					const carrier = event.dataTransfer;
+					if (carrier !== null) carrier.dropEffect = "move";
+					const box = event.currentTarget.getBoundingClientRect();
+					setDropAt({
+						id,
+						side: event.clientX < box.left + box.width / 2 ? "before" : "after"
+					});
+				},
+				onDragLeave: () => {
+					setDropAt((held) => held?.id === id ? null : held);
+				},
+				onDrop: (event) => {
+					event.preventDefault();
+					const from = dragId;
+					const landed = dropAt?.id === id ? dropAt.side : "before";
+					setDragId(null);
+					setDropAt(null);
+					if (from !== null && from !== id) props.onMove(from, id, landed);
+				}
+			}, import_react.createElement("button", {
+				type: "button",
+				className: "superworker-tab",
+				id: `tab-${id}`,
+				role: "tab",
+				"aria-selected": id === props.active,
+				"aria-controls": `pane-${id}`,
+				onClick: () => props.onPick(id)
+			}, t(VIEW_WORDS[id])), AUX_VIEW_IDS.includes(id) ? import_react.createElement("button", {
+				type: "button",
+				className: "superworker-tab-unpin",
+				"aria-label": t("tabs.unpin.aria", { view: t(VIEW_WORDS[id]) }),
+				title: t("tabs.unpin"),
+				onClick: () => props.onUnpin(id)
+			}, import_react.createElement("svg", {
+				viewBox: "0 0 12 12",
+				width: "10",
+				height: "10",
+				"aria-hidden": "true"
+			}, import_react.createElement("path", {
+				d: "M2.7 2.7l6.6 6.6M9.3 2.7l-6.6 6.6",
+				fill: "none",
+				stroke: "currentColor",
+				strokeWidth: "1.2",
+				strokeLinecap: "round"
+			}))) : null);
+		})), waiting.length === 0 ? null : import_react.createElement("div", {
+			className: "superworker-more",
+			ref: moreRef
+		}, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-more-trigger",
+			ref: triggerRef,
+			"aria-expanded": open,
+			"aria-controls": open ? "superworker-more-menu" : void 0,
+			"data-current": waitingHere === null ? void 0 : "",
+			onClick: () => setOpen((held) => !held)
+		}, import_react.createElement("span", { className: "superworker-more-word" }, waitingHere === null ? t("tabs.more") : t(VIEW_WORDS[waitingHere])), import_react.createElement("span", {
+			className: "superworker-more-caret",
+			"aria-hidden": "true"
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
+			width: "9",
+			height: "9",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M2.6 6 13.4 6 8 13Z",
+			fill: "currentColor"
+		})))), open ? import_react.createElement("div", {
+			className: "superworker-more-menu",
+			id: "superworker-more-menu",
+			role: "group",
+			"aria-label": t("tabs.more.aria")
+		}, waiting.map((id) => import_react.createElement("div", {
+			key: id,
+			className: "superworker-more-item",
+			"data-view": id
+		}, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-more-pick",
+			"aria-controls": `pane-${id}`,
+			"aria-current": id === props.active ? "page" : void 0,
+			onClick: () => {
+				handBack.current = true;
+				setOpen(false);
+				props.onPick(id);
+			}
+		}, t(VIEW_WORDS[id])), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-more-pin",
+			"aria-label": t("tabs.pin.aria", { view: t(VIEW_WORDS[id]) }),
+			title: t("tabs.pin"),
+			onClick: () => props.onPin(id)
+		}, import_react.createElement(PinGlyph, null))))) : null));
+	}
+	//#endregion
+	//#region src/client/shared/failure.ts
+	var RefusedError = class extends Error {
+		failure;
+		constructor(failure) {
+			super(failure.detail === void 0 || failure.detail.length === 0 ? failure.code : failure.detail);
+			this.name = "RefusedError";
+			this.failure = failure;
+		}
+	};
+	function failureOf(error) {
+		if (error instanceof RefusedError) return error.failure;
+		return {
+			code: "transport-failed",
+			detail: error instanceof Error ? error.message : String(error)
+		};
+	}
+	//#endregion
+	//#region src/client/shared/outcome.ts
+	function noteOf(outcome) {
+		if (outcome.ok) return outcome.text.length > 0 ? {
+			kind: "said",
+			text: outcome.text
+		} : null;
+		return {
+			kind: "failure",
+			failure: {
+				code: outcome.code,
+				...outcome.detail !== void 0 ? { detail: outcome.detail } : {}
+			}
+		};
+	}
+	function failureNote(error) {
+		return {
+			kind: "failure",
+			failure: failureOf(error)
+		};
+	}
+	function writeToNote(run, hands) {
+		return run().then((outcome) => {
+			hands.note(noteOf(outcome));
+			hands.after?.(outcome.ok);
+			return outcome.ok;
+		}, (error) => {
+			hands.note(failureNote(error));
+			hands.after?.(false);
+			return false;
+		});
+	}
+	//#endregion
+	//#region src/client/seams/workspaces.ts
+	const EMPTY$1 = { items: [] };
+	const NO_WORKSPACES = {
+		getSnapshot: () => EMPTY$1,
+		subscribe: () => () => void 0
+	};
+	function workspaceOf(items, sessionId) {
+		if (sessionId === void 0 || sessionId.length === 0) return void 0;
+		return items.find((item) => item.sessionIds.includes(sessionId));
+	}
+	const FRAME_SIDE = .5;
+	function railBarWidth(rows, lit) {
+		return Math.min(10 + Math.max(0, rows) * 2 + (lit ? 8 : 0), 40);
+	}
+	function roomOf(height, head, foot) {
+		return Math.max(0, Math.floor((height - 2 - head - foot) / 24));
+	}
+	const READING_CAPACITY = roomOf(380, 96, 20);
+	function layoutOverview(input) {
+		const { stage, mainRows, childRows } = input;
+		const wantRail = input.legCount >= 2;
+		const side = Math.max(wantRail ? 56 : 0, 8);
+		const availW = Math.max(0, stage.width - side * 2 - 32);
+		const fieldHeight = Math.min(380, Math.max(0, stage.height - 16));
+		const preferredGapX = Math.max(96, Math.min(150, Math.round(availW * .1)));
+		const gapX = Math.max(0, Math.min(preferredGapX, availW - 240 - 220));
+		const rest = availW - gapX;
+		let mainW;
+		let childW;
+		let shownGapX;
+		if (rest >= 860) {
+			mainW = 440;
+			childW = 420;
+			shownGapX = gapX;
+		} else {
+			const k = rest / 860;
+			mainW = Math.round(440 * k);
+			childW = Math.round(420 * k);
+			shownGapX = gapX;
+		}
+		const childrenShown = childRows.length > 0 && availW >= 460;
+		if (childrenShown && (mainW < 240 || childW < 220)) {
+			mainW = Math.max(240, Math.min(mainW, rest - 220));
+			childW = Math.max(220, rest - mainW);
+		}
+		const railVisible = wantRail;
+		if (!childrenShown) {
+			mainW = Math.max(Math.min(240, availW), Math.min(440, availW));
+			childW = 0;
+			shownGapX = 0;
+		}
+		const fieldWidth = mainW + shownGapX + childW;
+		const centred = Math.floor((stage.width - fieldWidth - 32) / 2) + 32;
+		const fieldLeft = Math.max(side, Math.min(centred, stage.width - fieldWidth));
+		const fieldTop = Math.max(0, Math.floor((stage.height - fieldHeight) / 2));
+		const plateOut = Math.max(0, Math.min(32, fieldLeft - side));
+		const mainH = Math.min(fieldHeight, 96 + Math.max(0, mainRows) * 24 + 20 + 2);
+		const main = {
+			left: fieldLeft,
+			top: fieldTop + Math.round((fieldHeight - mainH) / 2),
+			width: mainW,
+			height: mainH,
+			rowsRoom: roomOf(mainH, 96, 20)
+		};
+		const children = [];
+		const n = childrenShown ? childRows.length : 0;
+		if (n > 0) {
+			const least = 70;
+			const even = Math.max(0, Math.floor((fieldHeight - 12 * (n - 1)) / n));
+			const share = fieldHeight >= least * n ? Math.max(least, even) : even;
+			const heights = childRows.map((rows) => Math.min(share, 32 + Math.max(0, rows) * 24 + 12 + 2));
+			const stack = heights.reduce((a, b) => a + b, 0);
+			const gapY = n > 1 ? Math.max(0, Math.min(12, Math.floor((fieldHeight - stack) / (n - 1)))) : 0;
+			const total = stack + gapY * (n - 1);
+			let y = fieldTop + Math.round((fieldHeight - total) / 2);
+			const childLeft = fieldLeft + mainW + shownGapX;
+			for (const h of heights) {
+				children.push({
+					left: childLeft,
+					top: y,
+					width: childW,
+					height: h,
+					rowsRoom: roomOf(h, 32, 12)
+				});
+				y += h + gapY;
+			}
+		}
+		return {
+			fieldLeft,
+			fieldTop,
+			fieldWidth,
+			fieldHeight,
+			main,
+			children,
+			plateOut,
+			railVisible
+		};
+	}
+	const MARK_CHECK_STROKE = 1.09;
+	function layoutMark(input) {
+		const { width, height, head, foot, size, stroke } = input;
+		const bandTop = Math.min(head, height);
+		const bandBottom = Math.max(bandTop, height - foot);
+		const bandWidth = Math.max(0, width - 24 - 20);
+		const left = 24 + Math.round((bandWidth - size) / 2);
+		const top = bandTop + Math.round((bandBottom - bandTop - size) / 2);
+		return {
+			left: Math.max(0, Math.min(left, width - size)),
+			top: Math.max(0, Math.min(top, height - size)),
+			size,
+			stroke
+		};
+	}
+	function layoutFault(input) {
+		const { width, height, head, foot } = input;
+		const bandTop = Math.min(head, height);
+		const bandBottom = Math.max(bandTop, height - foot);
+		const top = bandTop + Math.round((bandBottom - bandTop - 20) / 2);
+		return {
+			left: 24,
+			top: Math.max(0, Math.min(top, height - 20)),
+			width: Math.max(0, width - 24 - 20),
+			height: 20
+		};
+	}
+	function layoutRing(input) {
+		const cellLeft = input.width - 16 - 20;
+		const left = Math.max(0, cellLeft) + Math.round(5);
+		return {
+			left: Math.max(0, Math.min(left, input.width - 10)),
+			top: 7 + Math.round(5),
+			size: 10
+		};
+	}
+	const LINK_DOT_R = 2.5;
+	function layoutLink(input) {
+		const { main, child, rowIndex, rowCount, gap } = input;
+		if (child.width <= 0) return void 0;
+		const fromX = main.left + main.width;
+		if (child.left < fromX) return void 0;
+		if (gap < 0) return void 0;
+		if (rowIndex === void 0 || !Number.isInteger(rowIndex) || rowIndex < 0) return void 0;
+		if (!Number.isInteger(rowCount) || rowIndex >= rowCount) return void 0;
+		const visible = Math.min(rowCount, main.rowsRoom);
+		const slot = rowIndex - (rowCount - visible);
+		if (slot < 0 || slot >= visible) return void 0;
+		const feedBottom = main.top + main.height - FRAME_SIDE - 20;
+		const fromY = feedBottom - (rowCount - 1 - rowIndex) * 24 - 12;
+		if (fromY < main.top + 96 || fromY > feedBottom) return void 0;
+		const toX = child.left;
+		const toY = child.top + child.height / 2;
+		const midX = fromX + gap / 2;
+		const dy = toY - fromY;
+		if (dy === 0) return {
+			d: `M${fromX} ${fromY} H${toX}`,
+			fromX,
+			fromY,
+			toX,
+			toY
+		};
+		const bend = Math.max(0, Math.min(12, Math.abs(dy), gap / 2));
+		const dir = dy > 0 ? 1 : -1;
+		return {
+			d: bend === 0 ? `M${fromX} ${fromY} H${midX} V${toY} H${toX}` : `M${fromX} ${fromY} H${midX - bend} Q${midX} ${fromY} ${midX} ${fromY + dir * bend} V${toY} H${toX}`,
+			fromX,
+			fromY,
+			toX,
+			toY
+		};
+	}
+	const BORN_SCALE = .28;
+	function layoutBirth(input) {
+		if (input.main || input.link === void 0) return void 0;
+		return {
+			x: input.link.fromX,
+			y: input.link.fromY
+		};
+	}
+	function layoutSpill(input) {
+		const { children, hiddenChildren } = input;
+		const first = children[0];
+		if (hiddenChildren <= 0 || first === void 0) return void 0;
+		const top = first.top - 10 - 12;
+		if (top < 0) return void 0;
+		return {
+			left: first.left + first.width - 40,
+			top,
+			width: 40,
+			height: 12
+		};
+	}
+	//#endregion
+	//#region src/client/views/timed-marks.ts
+	function useTimedMarks(onExpire) {
+		const [held, setHeld] = import_react.useState(() => new Set());
+		const [, shedPass] = import_react.useState(0);
+		const waits = import_react.useRef(new Map());
+		const expire = import_react.useRef(onExpire);
+		expire.current = onExpire;
+		import_react.useEffect(() => () => {
+			for (const wait of waits.current.values()) clearTimeout(wait.timer);
+			waits.current.clear();
+		}, []);
+		const arm = (id, until) => {
+			const wait = waits.current.get(id);
+			if (wait !== void 0 && wait.until === until) return;
+			if (wait !== void 0) clearTimeout(wait.timer);
+			const timer = setTimeout(() => {
+				waits.current.delete(id);
+				setHeld((marked) => {
+					if (!marked.has(id)) return marked;
+					const next = new Set(marked);
+					next.delete(id);
+					return next;
+				});
+				shedPass((pass) => pass + 1);
+				expire.current?.(id);
+			}, Math.max(0, until - Date.now()));
+			waits.current.set(id, {
+				until,
+				timer
+			});
+		};
+		const hold = (ids, span) => {
+			const at = Date.now();
+			const marked = [];
+			for (const id of ids) marked.push(id);
+			for (const id of marked) arm(id, at + span);
+			setHeld((standing) => {
+				const next = new Set(standing);
+				for (const id of marked) if (!standing.has(id)) next.add(id);
+				return next.size === standing.size ? standing : next;
+			});
+		};
+		const holdUntil = (ids, untilOf) => {
+			for (const id of ids) arm(id, untilOf(id));
+		};
+		const shed = (ids) => {
+			const taken = new Set(ids);
+			for (const id of taken) {
+				const wait = waits.current.get(id);
+				if (wait === void 0) continue;
+				clearTimeout(wait.timer);
+				waits.current.delete(id);
+			}
+			setHeld((standing) => {
+				const kept = [...standing].filter((id) => !taken.has(id));
+				return kept.length === standing.size ? standing : new Set(kept);
+			});
+		};
+		const end = () => {
+			for (const wait of waits.current.values()) clearTimeout(wait.timer);
+			waits.current.clear();
+			setHeld((standing) => standing.size === 0 ? standing : new Set());
+		};
+		return {
+			held,
+			hold,
+			holdUntil,
+			shed,
+			end
+		};
+	}
+	//#endregion
+	//#region src/client/views/overview-motion.ts
+	function rowKeyOf(row) {
+		return row.at === void 0 ? "" : `${row.at}:${row.kind}:${row.callId ?? ""}`;
+	}
+	const OPENING_MAX_MS = 3e3;
+	const STAGE_MARK = "stage";
+	const HAND_MARK = "hand";
+	const SETTLE_MARK = "settle";
+	const PAST_MARK = "past";
+	function sameCastRow(one, other) {
+		return one.id === other.id && one.rows === other.rows;
+	}
+	//#endregion
+	//#region src/client/views/overview-stage.ts
+	const NO_STAGE = {
+		width: 0,
+		height: 0
+	};
+	function useOverviewStage() {
+		const bodyRef = import_react.useRef(null);
+		const [stage, setStage] = import_react.useState(NO_STAGE);
+		const heldStage = import_react.useRef(NO_STAGE);
+		const measure = import_react.useCallback(() => {
+			const el = bodyRef.current;
+			if (el === null) return;
+			const width = el.clientWidth;
+			const height = el.clientHeight;
+			if (heldStage.current.width === width && heldStage.current.height === height) return;
+			heldStage.current = {
+				width,
+				height
+			};
+			setStage(heldStage.current);
+		}, []);
+		import_react.useLayoutEffect(measure);
+		import_react.useEffect(() => {
+			const el = bodyRef.current;
+			if (el === null || typeof ResizeObserver === "undefined") return void 0;
+			const observer = new ResizeObserver(measure);
+			observer.observe(el);
+			return () => observer.disconnect();
+		}, [measure]);
+		const measured = stage.width > 0 && stage.height > 0;
+		const [stageArrived, setStageArrived] = import_react.useState(false);
+		const arrivalNow = measured && !stageArrived;
+		const marks = useTimedMarks();
+		const stageEntered = marks.held.has(STAGE_MARK);
+		import_react.useLayoutEffect(() => {
+			if (!measured) {
+				if (stageArrived) setStageArrived(false);
+				return;
+			}
+			if (!arrivalNow) return void 0;
+			setStageArrived(true);
+			marks.hold([STAGE_MARK], 260);
+		}, [
+			arrivalNow,
+			measured,
+			stageArrived
+		]);
+		return {
+			bodyRef,
+			stage,
+			measured,
+			marks,
+			stageEntered,
+			arrivalNow
+		};
+	}
+	//#endregion
+	//#region src/client/views/overview-cast.ts
+	const NO_BRIEF = new Map();
+	function useOverviewCast(options) {
+		const { reading, mode, stage, marks } = options;
+		const brief = import_react.useMemo(() => {
+			if (mode !== "brief") return NO_BRIEF;
+			const out = new Map();
+			for (const one of [reading.main, ...reading.children]) {
+				if (one === null) continue;
+				out.set(one.id, briefRowsOf({
+					rows: one.rows,
+					running: one.settled !== true
+				}));
+			}
+			return out;
+		}, [reading, mode]);
+		const drawn = import_react.useMemo(() => {
+			const out = new Map();
+			for (const one of [reading.main, ...reading.children]) {
+				if (one === null) continue;
+				out.set(one.id, mode === "brief" ? brief.get(one.id)?.length ?? one.rows.length : one.rows.length);
+			}
+			return out;
+		}, [
+			reading,
+			brief,
+			mode
+		]);
+		const linesOf = import_react.useCallback((window) => {
+			if (mode !== "brief") return null;
+			return brief.get(window.id) ?? briefRowsOf({
+				rows: window.rows,
+				running: window.settled !== true
+			});
+		}, [mode, brief]);
+		const mainRows = reading.main === null ? 0 : drawn.get(reading.main.id) ?? reading.main.rows.length;
+		const currentIds = import_react.useMemo(() => new Set([reading.main?.id, ...reading.children.map((one) => one.id)].filter((one) => one !== void 0)), [reading]);
+		const mainId = reading.main?.id;
+		const arrivedOnce = import_react.useRef(new Set());
+		const [heldIds, setHeldIds] = import_react.useState(() => currentIds);
+		const [heldMain, setHeldMain] = import_react.useState(() => mainId);
+		const [heldRows, setHeldRows] = import_react.useState(() => new Map());
+		const leaving = useTimedMarks((id) => {
+			arrivedOnce.current.delete(id);
+			setHeldRows((stood) => withoutKey(stood, id));
+			marks.hold([SETTLE_MARK], 200);
+		});
+		const [castOrder, setCastOrder] = import_react.useState([]);
+		const castBefore = castOrder;
+		const mainBefore = heldMain;
+		const boxesRef = import_react.useRef(new Map());
+		const windowsRef = import_react.useRef(new Map());
+		const swappedMain = heldMain !== mainId;
+		const gone = import_react.useMemo(() => swappedMain ? [] : [...heldIds].filter((id) => !currentIds.has(id)), [
+			swappedMain,
+			heldIds,
+			currentIds
+		]);
+		const leavingIds = import_react.useMemo(() => {
+			const out = [...leaving.held];
+			for (const id of gone) if (!out.includes(id)) out.push(id);
+			return out;
+		}, [leaving.held, gone]);
+		const arrivedNow = import_react.useMemo(() => swappedMain ? [] : [...currentIds].filter((id) => !heldIds.has(id) && !arrivedOnce.current.has(id)), [
+			swappedMain,
+			currentIds,
+			heldIds
+		]);
+		const cast = import_react.useMemo(() => {
+			const live = reading.children.map((one) => ({
+				id: one.id,
+				rows: drawn.get(one.id) ?? one.rows.length
+			}));
+			const held = leavingIds.filter((id) => !live.some((one) => one.id === id));
+			if (held.length === 0) return live;
+			const out = [];
+			for (const { id, rows } of castBefore) {
+				const now = live.find((one) => one.id === id);
+				if (now !== void 0) {
+					out.push(now);
+					continue;
+				}
+				if (!held.includes(id)) continue;
+				out.push({
+					id,
+					rows
+				});
+			}
+			for (const one of live) if (!out.some((kept) => kept.id === one.id)) out.push(one);
+			for (const id of held) {
+				if (out.some((kept) => kept.id === id)) continue;
+				const rows = heldRows.get(id);
+				if (rows !== void 0) out.push({
+					id,
+					rows
+				});
+			}
+			return out;
+		}, [
+			reading,
+			leavingIds,
+			castBefore,
+			heldRows,
+			drawn
+		]);
+		import_react.useLayoutEffect(() => {
+			const landed = new Map();
+			for (const id of heldIds) {
+				if (currentIds.has(id)) continue;
+				const window = windowsRef.current.get(id);
+				if (window !== void 0) landed.set(id, mode === "brief" ? briefRowsOf({
+					rows: window.rows,
+					running: window.settled !== true
+				}).length : window.rows.length);
+			}
+			if (landed.size === 0) return;
+			setHeldRows((stood) => {
+				let changed = false;
+				const next = new Map(stood);
+				for (const [id, rows] of landed) {
+					if (next.get(id) === rows) continue;
+					next.set(id, rows);
+					changed = true;
+				}
+				return changed ? next : stood;
+			});
+		}, [
+			currentIds,
+			heldIds,
+			mode
+		]);
+		import_react.useLayoutEffect(() => {
+			if (leavingIds.length !== 0) return;
+			const next = cast.map((one) => ({
+				id: one.id,
+				rows: one.rows
+			}));
+			setCastOrder((stood) => sameList(stood, next, sameCastRow) ? stood : next);
+		}, [leavingIds, cast]);
+		const childRows = import_react.useMemo(() => cast.map((one) => one.rows), [cast]);
+		const legCount = reading.legs.length;
+		const placement = import_react.useMemo(() => layoutOverview({
+			stage,
+			mainRows,
+			childRows,
+			legCount
+		}), [
+			stage,
+			mainRows,
+			childRows,
+			legCount
+		]);
+		return {
+			brief,
+			linesOf,
+			mainRows,
+			currentIds,
+			mainId,
+			arrivedOnce,
+			heldIds,
+			heldMain,
+			leaving,
+			boxesRef,
+			windowsRef,
+			swappedMain,
+			castBefore,
+			mainBefore,
+			gone,
+			leavingIds,
+			arrivedNow,
+			cast,
+			placement,
+			boxOf: import_react.useCallback((id) => {
+				const index = cast.findIndex((one) => one.id === id);
+				return index < 0 ? void 0 : placement.children[index];
+			}, [cast, placement]),
+			spill: import_react.useMemo(() => layoutSpill({
+				children: placement.children,
+				hiddenChildren: reading.hiddenChildren
+			}), [placement, reading.hiddenChildren]),
+			settling: marks.held.has(SETTLE_MARK),
+			setHeldIds,
+			setHeldMain
+		};
+	}
+	function useOverviewCastCommit(options) {
+		const { reading, placement, boxesRef, windowsRef, currentIds, mainId, heldIds, mainBefore, arrivedNow, arrivedOnce, leaving, joined, openings, openingMarks, lastRowKeyRef, setHeldIds, setHeldMain, resetFlights, forgetFlights } = options;
+		import_react.useLayoutEffect(() => {
+			if (reading.main !== null) {
+				boxesRef.current.set(reading.main.id, placement.main);
+				windowsRef.current.set(reading.main.id, reading.main);
+			}
+			reading.children.forEach((one, i) => {
+				const box = placement.children[i];
+				if (box === void 0) return;
+				boxesRef.current.set(one.id, box);
+				windowsRef.current.set(one.id, one);
+			});
+		}, [reading, placement]);
+		import_react.useEffect(() => {
+			setHeldIds((stood) => sameList([...stood], [...currentIds]) ? stood : currentIds);
+			const swappedNow = mainBefore !== mainId;
+			setHeldMain(mainId);
+			if (swappedNow) {
+				leaving.end();
+				joined.end();
+				arrivedOnce.current.clear();
+				resetFlights();
+				return;
+			}
+			if (arrivedNow.length > 0) {
+				for (const id of arrivedNow) arrivedOnce.current.add(id);
+				joined.hold(arrivedNow, 260);
+			}
+			leaving.shed(currentIds);
+			const gone = [...heldIds].filter((id) => !currentIds.has(id));
+			if (gone.length === 0) return;
+			for (const id of gone) {
+				openings.current.delete(id);
+				lastRowKeyRef.current.delete(id);
+			}
+			forgetFlights(gone);
+			joined.shed(gone);
+			openingMarks.shed(gone);
+			leaving.hold(gone, 380);
+		}, [currentIds, mainId]);
+	}
+	//#endregion
+	//#region src/client/views/overview-handover.ts
+	function useOverviewHandover(options) {
+		const { reading, marks, mainBefore, castBefore, swappedMain, windowsRef, boxesRef, arrivalNow, stageEntered } = options;
+		const pastWindow = mainBefore === void 0 ? void 0 : windowsRef.current.get(mainBefore);
+		const handedOn = swappedMain && reading.mainFrom === "line" && pastWindow?.settled === true;
+		const [past, setPast] = import_react.useState([]);
+		const pastMarks = useTimedMarks(() => {
+			setPast([]);
+		});
+		const handEntered = marks.held.has(HAND_MARK);
+		import_react.useLayoutEffect(() => {
+			if (!handedOn) return void 0;
+			const out = [];
+			const remember = (id, main) => {
+				const window = windowsRef.current.get(id);
+				const box = boxesRef.current.get(id);
+				if (window !== void 0 && box !== void 0) out.push({
+					id,
+					window,
+					box,
+					main
+				});
+			};
+			if (mainBefore !== void 0) remember(mainBefore, true);
+			for (const { id } of castBefore) if (id !== mainBefore) remember(id, false);
+			setPast(out);
+			pastMarks.hold([PAST_MARK], 380);
+			marks.hold([HAND_MARK], 260);
+		}, [handedOn]);
+		return {
+			past,
+			appearing: arrivalNow || stageEntered || handEntered || handedOn
+		};
+	}
+	//#endregion
+	//#region src/client/views/overview-flights.ts
+	function useOverviewFlights(options) {
+		const { reading, mode, brief, placement, boxOf, windowsRef, boxesRef, leavingIds, currentIds, arrivedNow } = options;
+		const [flying, setFlying] = import_react.useState(() => new Map());
+		const joined = useTimedMarks((id) => {
+			setFlying((stood) => withoutKey(stood, id));
+		});
+		const joining = arrivedNow.length > 0 || joined.held.size > 0;
+		const links = import_react.useMemo(() => {
+			const main = reading.main;
+			if (main === null) return [];
+			const out = [];
+			const lines = mode === "brief" ? brief.get(main.id) ?? [] : null;
+			const lineOf = (rowIndex) => lines === null ? rowIndex : lines.findIndex((one) => rowIndex >= one.from && rowIndex <= one.to);
+			const tie = (id, window, box) => {
+				if (window === void 0 || box === void 0) return;
+				const callId = window.dispatchCallId;
+				if (callId === void 0) return;
+				const rowIndex = main.rows.findIndex((row) => row.callId === callId);
+				if (rowIndex < 0) return;
+				const line = lineOf(rowIndex);
+				if (line < 0) return;
+				const link = layoutLink({
+					main: placement.main,
+					child: box,
+					rowIndex: line,
+					rowCount: lines === null ? main.rows.length : lines.length,
+					gap: box.left - (placement.main.left + placement.main.width)
+				});
+				if (link !== void 0) out.push({
+					id,
+					link
+				});
+			};
+			reading.children.forEach((child) => {
+				const box = boxOf(child.id);
+				if (box !== void 0) tie(child.id, child, box);
+			});
+			for (const id of leavingIds) {
+				if (currentIds.has(id)) continue;
+				tie(id, windowsRef.current.get(id), boxOf(id) ?? boxesRef.current.get(id));
+			}
+			return out;
+		}, [
+			reading,
+			placement,
+			boxOf,
+			leavingIds,
+			currentIds,
+			brief,
+			mode
+		]);
+		const births = import_react.useMemo(() => {
+			const out = new Map();
+			for (const { id, link } of links) {
+				const born = layoutBirth({
+					main: false,
+					link
+				});
+				if (born !== void 0) out.set(id, born);
+			}
+			return out;
+		}, [links]);
+		import_react.useLayoutEffect(() => {
+			for (const one of reading.children) {
+				if (flying.has(one.id)) continue;
+				if (!arrivedNow.includes(one.id) && !joined.held.has(one.id)) continue;
+				const box = boxOf(one.id);
+				if (box === void 0) continue;
+				const born = births.get(one.id);
+				if (born === void 0) continue;
+				setFlying((stood) => {
+					if (stood.has(one.id)) return stood;
+					const next = new Map(stood);
+					next.set(one.id, {
+						dx: Math.round(born.x - box.left),
+						dy: Math.round(born.y - box.top),
+						s: Math.min(BORN_SCALE, 44 / Math.max(1, box.width))
+					});
+					return next;
+				});
+			}
+		}, [
+			reading,
+			arrivedNow,
+			flying,
+			joined.held,
+			births,
+			boxOf
+		]);
+		return {
+			flying,
+			joined,
+			joining,
+			links,
+			births,
+			resetFlights: import_react.useCallback(() => {
+				setFlying((stood) => stood.size === 0 ? stood : new Map());
+			}, []),
+			forgetFlights: import_react.useCallback((ids) => {
+				const list = [...ids];
+				setFlying((stood) => {
+					const next = new Map(stood);
+					let changed = false;
+					for (const id of list) if (next.delete(id)) changed = true;
+					return changed ? next : stood;
+				});
+			}, [])
+		};
+	}
+	//#endregion
+	//#region src/client/views/overview-openings.ts
+	function useOverviewOpenings(options) {
+		const { reading, currentIds } = options;
+		const openings = import_react.useRef(new Map());
+		const [opening, setOpening] = import_react.useState(() => new Set());
+		const [openingBeat, setOpeningBeat] = import_react.useState(0);
+		const openingMarks = useTimedMarks(() => setOpeningBeat((beat) => beat + 1));
+		import_react.useLayoutEffect(() => {
+			const rowsIn = new Map();
+			if (reading.main !== null) rowsIn.set(reading.main.id, reading.main.rows.length);
+			for (const one of reading.children) rowsIn.set(one.id, one.rows.length);
+			const now = Date.now();
+			const open = [];
+			const deadlines = new Map();
+			for (const id of currentIds) {
+				let held = openings.current.get(id);
+				if (held === void 0) {
+					held = { at: now };
+					openings.current.set(id, held);
+				}
+				if (held.rowsAt === void 0 && (rowsIn.get(id) ?? 0) > 0) held.rowsAt = now;
+				if (held.rowsAt === void 0 ? now - held.at >= 3e3 : now - held.rowsAt >= 360) continue;
+				open.push(id);
+				deadlines.set(id, (held.rowsAt === void 0 ? held.at + OPENING_MAX_MS : held.rowsAt + 360) + 40);
+			}
+			openingMarks.holdUntil(open, (id) => deadlines.get(id) ?? now);
+			setOpening((stood) => sameList([...stood], open) ? stood : new Set(open));
+		}, [
+			reading,
+			currentIds,
+			openingBeat
+		]);
+		return {
+			opening,
+			openings,
+			openingMarks
+		};
+	}
+	//#endregion
+	//#region src/client/views/overview-fresh.ts
+	function useOverviewFresh(options) {
+		const { reading } = options;
+		const lastRowKeyRef = import_react.useRef(new Map());
+		const freshMarks = useTimedMarks();
+		import_react.useEffect(() => {
+			const arrived = new Set();
+			for (const one of [reading.main, ...reading.children]) {
+				if (one === null) continue;
+				const settled = one.rows.filter((row) => row.live !== true);
+				const newest = settled[settled.length - 1];
+				const key = newest === void 0 ? "" : rowKeyOf(newest);
+				const was = lastRowKeyRef.current.get(one.id);
+				if (was !== void 0 && key !== "" && key !== was) arrived.add(one.id);
+				if (key !== "") lastRowKeyRef.current.set(one.id, key);
+			}
+			if (arrived.size === 0) return;
+			freshMarks.hold(arrived, 240);
+		}, [reading]);
+		return {
+			freshMarks,
+			lastRowKeyRef
+		};
+	}
+	//#endregion
+	//#region src/client/shared/brief.ts
 	const DONE_WORDS = {
 		read: "brief.done.read",
 		readImage: "brief.done.readImage",
@@ -17288,44 +18250,7 @@ var SuperworkerUI = (function(exports) {
 		return categories.length > 3 ? t("brief.step.more", { title }) : title;
 	}
 	//#endregion
-	//#region src/client/overview-mode.tsx
-	const DRAW_WORDS = {
-		full: "overview.draw.full",
-		brief: "overview.draw.brief"
-	};
-	function OverviewModeControl(props) {
-		const t = useT();
-		return import_react.createElement("div", { className: "superworker-omode" }, import_react.createElement("div", {
-			className: "superworker-seg",
-			role: "group",
-			"aria-label": t("overview.draw.aria")
-		}, OVERVIEW_MODES.map((mode) => import_react.createElement("button", {
-			key: mode,
-			type: "button",
-			className: "superworker-segbtn",
-			id: `overview-draw-${mode}`,
-			"aria-pressed": props.mode === mode,
-			onClick: () => props.onMode(mode)
-		}, t(DRAW_WORDS[mode])))));
-	}
-	//#endregion
-	//#region src/client/overview.tsx
-	const LEAVE_SPAN_MS = 380;
-	const SETTLE_SPAN_MS = 200;
-	const ENTER_SPAN_MS = 260;
-	const FRESH_SPAN_MS = 240;
-	const GROW_SPAN_MS = 360;
-	const OPENING_MAX_MS = 3e3;
-	const OPENING_PAD_MS = 40;
-	const STAGE_MARK = "stage";
-	const HAND_MARK = "hand";
-	const SETTLE_MARK = "settle";
-	const PAST_MARK = "past";
-	const NO_STAGE = {
-		width: 0,
-		height: 0
-	};
-	const NO_BRIEF = new Map();
+	//#region src/client/views/overview-panes.tsx
 	const ROW_WORDS = {
 		input: "overview.row.input",
 		think: "overview.row.think",
@@ -17337,32 +18262,6 @@ var SuperworkerUI = (function(exports) {
 		fail: "overview.row.fail",
 		tool: "overview.row.tool"
 	};
-	const WEIGHT_WORDS = {
-		light: "overview.weight.light",
-		standard: "overview.weight.standard"
-	};
-	function modeWordOf(mode) {
-		if (mode === "checkpoint") return "gate.checkpoint";
-		if (mode === "manual") return "gate.manual";
-		return "overview.mode.auto";
-	}
-	function readingsOf(t, window) {
-		if (window.weight === null || window.mode === null) return null;
-		const said = window.insertedBy !== void 0 ? sourceWord(t, window.insertedBy) : t(modeWordOf(window.mode));
-		const line = `${t(WEIGHT_WORDS[window.weight])} · ${said}`;
-		return window.waiting === true && window.mode !== "manual" && window.mode !== "checkpoint" ? `${line} · ${t("state.shelved")}` : line;
-	}
-	function faultWordOf(ending) {
-		if (ending === void 0 || ending.kind === "completed") return "overview.fault.before";
-		if (ending.kind === "aborted") {
-			if (ending.cause === "user") return "overview.fault.user";
-			if (ending.cause === "disposed") return "overview.fault.disposed";
-			return "overview.fault.other";
-		}
-		if (ending.kind === "interrupted") return "overview.fault.interrupted";
-		if (ending.kind === "error") return "overview.fault.error";
-		return "overview.fault.other";
-	}
 	function KindMark(props) {
 		switch (props.kind) {
 			case "input": return import_react.createElement("svg", {
@@ -17550,7 +18449,7 @@ var SuperworkerUI = (function(exports) {
 		const rows = props.window.rows;
 		const seen = new Set();
 		const keyed = rows.map((row, index) => {
-			let key = row.live === true ? `live:${row.kind}` : row.at === void 0 ? `row:${index}` : `${row.at}:${row.kind}:${row.callId ?? ""}`;
+			let key = row.live === true ? `live:${row.kind}` : row.at === void 0 ? `row:${index}` : rowKeyOf(row);
 			while (seen.has(key)) key = `${key}+`;
 			seen.add(key);
 			return {
@@ -17691,422 +18590,14 @@ var SuperworkerUI = (function(exports) {
 			}
 		}));
 	}
-	function sameCastRow(one, other) {
-		return one.id === other.id && one.rows === other.rows;
-	}
-	function OverviewPane(props) {
-		const { reading } = props;
-		const bodyRef = import_react.useRef(null);
-		const [stage, setStage] = import_react.useState(NO_STAGE);
-		const heldStage = import_react.useRef(NO_STAGE);
-		const measure = import_react.useCallback(() => {
-			const el = bodyRef.current;
-			if (el === null) return;
-			const width = el.clientWidth;
-			const height = el.clientHeight;
-			if (heldStage.current.width === width && heldStage.current.height === height) return;
-			heldStage.current = {
-				width,
-				height
-			};
-			setStage(heldStage.current);
-		}, []);
-		import_react.useLayoutEffect(measure);
-		import_react.useEffect(() => {
-			const el = bodyRef.current;
-			if (el === null || typeof ResizeObserver === "undefined") return void 0;
-			const observer = new ResizeObserver(measure);
-			observer.observe(el);
-			return () => observer.disconnect();
-		}, [measure]);
-		const measured = stage.width > 0 && stage.height > 0;
-		const [stageArrived, setStageArrived] = import_react.useState(false);
-		const arrivalNow = measured && !stageArrived;
-		const marks = useTimedMarks();
-		const stageEntered = marks.held.has(STAGE_MARK);
-		import_react.useLayoutEffect(() => {
-			if (!measured) {
-				if (stageArrived) setStageArrived(false);
-				return;
-			}
-			if (!arrivalNow) return void 0;
-			setStageArrived(true);
-			marks.hold([STAGE_MARK], ENTER_SPAN_MS);
-		}, [
-			arrivalNow,
-			measured,
-			stageArrived
-		]);
-		const brief = import_react.useMemo(() => {
-			if (props.mode !== "brief") return NO_BRIEF;
-			const out = new Map();
-			for (const one of [reading.main, ...reading.children]) {
-				if (one === null) continue;
-				out.set(one.id, briefRowsOf({
-					rows: one.rows,
-					running: one.settled !== true
-				}));
-			}
-			return out;
-		}, [reading, props.mode]);
-		const drawn = import_react.useMemo(() => {
-			const out = new Map();
-			for (const one of [reading.main, ...reading.children]) {
-				if (one === null) continue;
-				out.set(one.id, props.mode === "brief" ? brief.get(one.id)?.length ?? one.rows.length : one.rows.length);
-			}
-			return out;
-		}, [
-			reading,
-			brief,
-			props.mode
-		]);
-		const linesOf = import_react.useCallback((window) => {
-			if (props.mode !== "brief") return null;
-			return brief.get(window.id) ?? briefRowsOf({
-				rows: window.rows,
-				running: window.settled !== true
-			});
-		}, [props.mode, brief]);
-		const mainRows = reading.main === null ? 0 : drawn.get(reading.main.id) ?? reading.main.rows.length;
-		const currentIds = import_react.useMemo(() => new Set([reading.main?.id, ...reading.children.map((one) => one.id)].filter((one) => one !== void 0)), [reading]);
-		const mainId = reading.main?.id;
-		const arrivedOnce = import_react.useRef(new Set());
-		const [heldIds, setHeldIds] = import_react.useState(() => currentIds);
-		const [heldMain, setHeldMain] = import_react.useState(() => mainId);
-		const [heldRows, setHeldRows] = import_react.useState(() => new Map());
-		const leaving = useTimedMarks((id) => {
-			arrivedOnce.current.delete(id);
-			setHeldRows((stood) => withoutKey(stood, id));
-			marks.hold([SETTLE_MARK], SETTLE_SPAN_MS);
-		});
-		const [flying, setFlying] = import_react.useState(() => new Map());
-		const joined = useTimedMarks((id) => {
-			setFlying((stood) => withoutKey(stood, id));
-		});
-		const [castOrder, setCastOrder] = import_react.useState([]);
-		const castBefore = castOrder;
-		const mainBefore = heldMain;
-		const boxesRef = import_react.useRef(new Map());
-		const windowsRef = import_react.useRef(new Map());
-		const swappedMain = heldMain !== mainId;
-		const pastWindow = mainBefore === void 0 ? void 0 : windowsRef.current.get(mainBefore);
-		const handedOn = swappedMain && reading.mainFrom === "line" && pastWindow?.settled === true;
-		const [past, setPast] = import_react.useState([]);
-		const pastMarks = useTimedMarks(() => {
-			setPast([]);
-		});
-		const handEntered = marks.held.has(HAND_MARK);
-		import_react.useLayoutEffect(() => {
-			if (!handedOn) return void 0;
-			const out = [];
-			const remember = (id, main) => {
-				const window = windowsRef.current.get(id);
-				const box = boxesRef.current.get(id);
-				if (window !== void 0 && box !== void 0) out.push({
-					id,
-					window,
-					box,
-					main
-				});
-			};
-			if (mainBefore !== void 0) remember(mainBefore, true);
-			for (const { id } of castBefore) if (id !== mainBefore) remember(id, false);
-			setPast(out);
-			pastMarks.hold([PAST_MARK], LEAVE_SPAN_MS);
-			marks.hold([HAND_MARK], ENTER_SPAN_MS);
-		}, [handedOn]);
-		const appearing = arrivalNow || stageEntered || handEntered || handedOn;
-		const gone = import_react.useMemo(() => swappedMain ? [] : [...heldIds].filter((id) => !currentIds.has(id)), [
-			swappedMain,
-			heldIds,
-			currentIds
-		]);
-		const leavingIds = import_react.useMemo(() => {
-			const out = [...leaving.held];
-			for (const id of gone) if (!out.includes(id)) out.push(id);
-			return out;
-		}, [leaving.held, gone]);
-		const arrivedNow = import_react.useMemo(() => swappedMain ? [] : [...currentIds].filter((id) => !heldIds.has(id) && !arrivedOnce.current.has(id)), [
-			swappedMain,
-			currentIds,
-			heldIds
-		]);
-		const cast = import_react.useMemo(() => {
-			const live = reading.children.map((one) => ({
-				id: one.id,
-				rows: drawn.get(one.id) ?? one.rows.length
-			}));
-			const held = leavingIds.filter((id) => !live.some((one) => one.id === id));
-			if (held.length === 0) return live;
-			const out = [];
-			for (const { id, rows } of castBefore) {
-				const now = live.find((one) => one.id === id);
-				if (now !== void 0) {
-					out.push(now);
-					continue;
-				}
-				if (!held.includes(id)) continue;
-				out.push({
-					id,
-					rows
-				});
-			}
-			for (const one of live) if (!out.some((kept) => kept.id === one.id)) out.push(one);
-			for (const id of held) {
-				if (out.some((kept) => kept.id === id)) continue;
-				const rows = heldRows.get(id);
-				if (rows !== void 0) out.push({
-					id,
-					rows
-				});
-			}
-			return out;
-		}, [
-			reading,
-			leavingIds,
-			castBefore,
-			heldRows,
-			drawn
-		]);
-		import_react.useLayoutEffect(() => {
-			const landed = new Map();
-			for (const id of heldIds) {
-				if (currentIds.has(id)) continue;
-				const window = windowsRef.current.get(id);
-				if (window !== void 0) landed.set(id, props.mode === "brief" ? briefRowsOf({
-					rows: window.rows,
-					running: window.settled !== true
-				}).length : window.rows.length);
-			}
-			if (landed.size === 0) return;
-			setHeldRows((stood) => {
-				let changed = false;
-				const next = new Map(stood);
-				for (const [id, rows] of landed) {
-					if (next.get(id) === rows) continue;
-					next.set(id, rows);
-					changed = true;
-				}
-				return changed ? next : stood;
-			});
-		}, [
-			currentIds,
-			heldIds,
-			props.mode
-		]);
-		import_react.useLayoutEffect(() => {
-			if (leavingIds.length !== 0) return;
-			const next = cast.map((one) => ({
-				id: one.id,
-				rows: one.rows
-			}));
-			setCastOrder((stood) => sameList(stood, next, sameCastRow) ? stood : next);
-		}, [leavingIds, cast]);
-		const childRows = import_react.useMemo(() => cast.map((one) => one.rows), [cast]);
-		const legCount = reading.legs.length;
-		const placement = import_react.useMemo(() => layoutOverview({
-			stage,
-			mainRows,
-			childRows,
-			legCount
-		}), [
-			stage,
-			mainRows,
-			childRows,
-			legCount
-		]);
-		const boxOf = import_react.useCallback((id) => {
-			const index = cast.findIndex((one) => one.id === id);
-			return index < 0 ? void 0 : placement.children[index];
-		}, [cast, placement]);
-		const spill = import_react.useMemo(() => layoutSpill({
-			children: placement.children,
-			hiddenChildren: reading.hiddenChildren
-		}), [placement, reading.hiddenChildren]);
-		const settling = marks.held.has(SETTLE_MARK);
-		const lastRowKeyRef = import_react.useRef(new Map());
-		const freshMarks = useTimedMarks();
-		import_react.useEffect(() => {
-			const arrived = new Set();
-			for (const one of [reading.main, ...reading.children]) {
-				if (one === null) continue;
-				const settled = one.rows.filter((row) => row.live !== true);
-				const newest = settled[settled.length - 1];
-				const key = newest === void 0 || newest.at === void 0 ? "" : `${newest.at}:${newest.kind}:${newest.callId ?? ""}`;
-				const was = lastRowKeyRef.current.get(one.id);
-				if (was !== void 0 && key !== "" && key !== was) arrived.add(one.id);
-				if (key !== "") lastRowKeyRef.current.set(one.id, key);
-			}
-			if (arrived.size === 0) return;
-			freshMarks.hold(arrived, FRESH_SPAN_MS);
-		}, [reading]);
-		const openings = import_react.useRef(new Map());
-		const [opening, setOpening] = import_react.useState(() => new Set());
-		const [openingBeat, setOpeningBeat] = import_react.useState(0);
-		const openingMarks = useTimedMarks(() => setOpeningBeat((beat) => beat + 1));
-		import_react.useLayoutEffect(() => {
-			const rowsIn = new Map();
-			if (reading.main !== null) rowsIn.set(reading.main.id, reading.main.rows.length);
-			for (const one of reading.children) rowsIn.set(one.id, one.rows.length);
-			const now = Date.now();
-			const open = [];
-			const deadlines = new Map();
-			for (const id of currentIds) {
-				let held = openings.current.get(id);
-				if (held === void 0) {
-					held = { at: now };
-					openings.current.set(id, held);
-				}
-				if (held.rowsAt === void 0 && (rowsIn.get(id) ?? 0) > 0) held.rowsAt = now;
-				if (held.rowsAt === void 0 ? now - held.at >= OPENING_MAX_MS : now - held.rowsAt >= GROW_SPAN_MS) continue;
-				open.push(id);
-				deadlines.set(id, (held.rowsAt === void 0 ? held.at + OPENING_MAX_MS : held.rowsAt + GROW_SPAN_MS) + OPENING_PAD_MS);
-			}
-			openingMarks.holdUntil(open, (id) => deadlines.get(id) ?? now);
-			setOpening((stood) => sameList([...stood], open) ? stood : new Set(open));
-		}, [
-			reading,
-			currentIds,
-			openingBeat
-		]);
-		import_react.useEffect(() => {
-			setHeldIds((stood) => sameList([...stood], [...currentIds]) ? stood : currentIds);
-			const swappedNow = heldMain !== mainId;
-			setHeldMain(mainId);
-			if (swappedNow) {
-				leaving.end();
-				joined.end();
-				arrivedOnce.current.clear();
-				setFlying((stood) => stood.size === 0 ? stood : new Map());
-				return;
-			}
-			if (arrivedNow.length > 0) {
-				for (const id of arrivedNow) arrivedOnce.current.add(id);
-				joined.hold(arrivedNow, ENTER_SPAN_MS);
-			}
-			leaving.shed(currentIds);
-			const gone = [...heldIds].filter((id) => !currentIds.has(id));
-			if (gone.length === 0) return;
-			for (const id of gone) {
-				openings.current.delete(id);
-				lastRowKeyRef.current.delete(id);
-			}
-			setFlying((stood) => {
-				const next = new Map(stood);
-				let changed = false;
-				for (const id of gone) if (next.delete(id)) changed = true;
-				return changed ? next : stood;
-			});
-			joined.shed(gone);
-			openingMarks.shed(gone);
-			leaving.hold(gone, LEAVE_SPAN_MS);
-		}, [currentIds, mainId]);
-		const joining = arrivedNow.length > 0 || joined.held.size > 0;
-		import_react.useLayoutEffect(() => {
-			if (reading.main !== null) {
-				boxesRef.current.set(reading.main.id, placement.main);
-				windowsRef.current.set(reading.main.id, reading.main);
-			}
-			reading.children.forEach((one, i) => {
-				const box = placement.children[i];
-				if (box === void 0) return;
-				boxesRef.current.set(one.id, box);
-				windowsRef.current.set(one.id, one);
-			});
-		}, [reading, placement]);
-		const links = import_react.useMemo(() => {
-			const main = reading.main;
-			if (main === null) return [];
-			const out = [];
-			const lines = props.mode === "brief" ? brief.get(main.id) ?? [] : null;
-			const lineOf = (rowIndex) => lines === null ? rowIndex : lines.findIndex((one) => rowIndex >= one.from && rowIndex <= one.to);
-			const tie = (id, window, box) => {
-				if (window === void 0 || box === void 0) return;
-				const callId = window.dispatchCallId;
-				if (callId === void 0) return;
-				const rowIndex = main.rows.findIndex((row) => row.callId === callId);
-				if (rowIndex < 0) return;
-				const line = lineOf(rowIndex);
-				if (line < 0) return;
-				const link = layoutLink({
-					main: placement.main,
-					child: box,
-					rowIndex: line,
-					rowCount: lines === null ? main.rows.length : lines.length,
-					gap: box.left - (placement.main.left + placement.main.width)
-				});
-				if (link !== void 0) out.push({
-					id,
-					link
-				});
-			};
-			reading.children.forEach((child) => {
-				const box = boxOf(child.id);
-				if (box !== void 0) tie(child.id, child, box);
-			});
-			for (const id of leavingIds) {
-				if (currentIds.has(id)) continue;
-				tie(id, windowsRef.current.get(id), boxOf(id) ?? boxesRef.current.get(id));
-			}
-			return out;
-		}, [
-			reading,
-			placement,
-			boxOf,
-			leavingIds,
-			currentIds,
-			brief,
-			props.mode
-		]);
-		const litId = reading.main?.id;
-		const births = import_react.useMemo(() => {
-			const out = new Map();
-			for (const { id, link } of links) {
-				const born = layoutBirth({
-					main: false,
-					link
-				});
-				if (born !== void 0) out.set(id, born);
-			}
-			return out;
-		}, [links]);
-		import_react.useLayoutEffect(() => {
-			for (const one of reading.children) {
-				if (flying.has(one.id)) continue;
-				if (!arrivedNow.includes(one.id) && !joined.held.has(one.id)) continue;
-				const box = boxOf(one.id);
-				if (box === void 0) continue;
-				const born = births.get(one.id);
-				if (born === void 0) continue;
-				setFlying((stood) => {
-					if (stood.has(one.id)) return stood;
-					const next = new Map(stood);
-					next.set(one.id, {
-						dx: Math.round(born.x - box.left),
-						dy: Math.round(born.y - box.top),
-						s: Math.min(BORN_SCALE, 44 / Math.max(1, box.width))
-					});
-					return next;
-				});
-			}
-		}, [
-			reading,
-			arrivedNow,
-			flying,
-			joined.held,
-			births,
-			boxOf
-		]);
+	function OverviewRail(props) {
+		if (!props.visible) return null;
 		return import_react.createElement("div", {
-			className: `superworker-overview${props.mode === "brief" ? " is-brief" : ""}`,
-			ref: bodyRef
-		}, placement.railVisible ? import_react.createElement("div", {
 			className: "superworker-orail",
 			style: { left: 16 }
-		}, reading.legs.map((one) => {
-			const on = one.id === litId;
-			const pick = props.pick ?? null;
+		}, props.legs.map((one) => {
+			const on = one.id === props.litId;
+			const pick = props.pick;
 			const press = pick === null || !one.readable ? void 0 : () => pick(one.id);
 			return import_react.createElement("button", {
 				key: one.id,
@@ -18124,16 +18615,14 @@ var SuperworkerUI = (function(exports) {
 				disabled: press === void 0,
 				onClick: press
 			}, import_react.createElement("b", { "aria-hidden": "true" }));
-		})) : null, import_react.createElement("div", {
-			className: `superworker-ofield${settling ? " is-settle" : ""}${joining ? " is-join" : ""}${appearing ? " is-first" : ""}`,
-			style: {
-				"--superworker-plate-out": `${placement.plateOut}px`,
-				"--superworker-orow-h": `24px`
-			}
-		}, links.length === 0 ? null : import_react.createElement("svg", {
+		}));
+	}
+	function OverviewLinks(props) {
+		if (props.links.length === 0) return null;
+		return import_react.createElement("svg", {
 			className: "superworker-olinks",
 			"aria-hidden": "true"
-		}, links.map(({ id, link }) => import_react.createElement("g", { key: id }, import_react.createElement("path", {
+		}, props.links.map(({ id, link }) => import_react.createElement("g", { key: id }, import_react.createElement("path", {
 			className: "superworker-olink is-live",
 			d: link.d
 		}), import_react.createElement("circle", {
@@ -18141,46 +18630,151 @@ var SuperworkerUI = (function(exports) {
 			cx: link.fromX,
 			cy: link.fromY,
 			r: LINK_DOT_R
-		})))), measured && reading.main !== null ? import_react.createElement(WindowPane, {
-			box: placement.main,
+		}))));
+	}
+	function SpillMark(props) {
+		if (props.spill === void 0) return null;
+		return import_react.createElement("div", {
+			className: "superworker-ospill",
+			"aria-hidden": "true",
+			style: {
+				left: props.spill.left,
+				top: props.spill.top,
+				width: props.spill.width,
+				height: props.spill.height
+			}
+		}, Array.from({ length: 3 }, (_, dot) => import_react.createElement("i", { key: dot })), import_react.createElement("span", { className: "superworker-num" }, `+${props.hiddenChildren}`));
+	}
+	//#endregion
+	//#region src/client/views/overview-mode.tsx
+	const DRAW_WORDS = {
+		full: "overview.draw.full",
+		brief: "overview.draw.brief"
+	};
+	function OverviewModeControl(props) {
+		const t = useT();
+		return import_react.createElement("div", { className: "superworker-omode" }, import_react.createElement("div", {
+			className: "superworker-seg",
+			role: "group",
+			"aria-label": t("overview.draw.aria")
+		}, OVERVIEW_MODES.map((mode) => import_react.createElement("button", {
+			key: mode,
+			type: "button",
+			className: "superworker-segbtn",
+			id: `overview-draw-${mode}`,
+			"aria-pressed": props.mode === mode,
+			onClick: () => props.onMode(mode)
+		}, t(DRAW_WORDS[mode])))));
+	}
+	//#endregion
+	//#region src/client/views/overview.tsx
+	function OverviewPane(props) {
+		const { reading } = props;
+		const stage = useOverviewStage();
+		const cast = useOverviewCast({
+			reading,
+			mode: props.mode,
+			stage: stage.stage,
+			marks: stage.marks
+		});
+		const handover = useOverviewHandover({
+			reading,
+			marks: stage.marks,
+			mainBefore: cast.mainBefore,
+			castBefore: cast.castBefore,
+			swappedMain: cast.swappedMain,
+			windowsRef: cast.windowsRef,
+			boxesRef: cast.boxesRef,
+			arrivalNow: stage.arrivalNow,
+			stageEntered: stage.stageEntered
+		});
+		const flights = useOverviewFlights({
+			reading,
+			mode: props.mode,
+			brief: cast.brief,
+			placement: cast.placement,
+			boxOf: cast.boxOf,
+			windowsRef: cast.windowsRef,
+			boxesRef: cast.boxesRef,
+			leavingIds: cast.leavingIds,
+			currentIds: cast.currentIds,
+			arrivedNow: cast.arrivedNow
+		});
+		const openings = useOverviewOpenings({
+			reading,
+			currentIds: cast.currentIds
+		});
+		const fresh = useOverviewFresh({ reading });
+		useOverviewCastCommit({
+			reading,
+			placement: cast.placement,
+			boxesRef: cast.boxesRef,
+			windowsRef: cast.windowsRef,
+			currentIds: cast.currentIds,
+			mainId: cast.mainId,
+			heldIds: cast.heldIds,
+			mainBefore: cast.mainBefore,
+			arrivedNow: cast.arrivedNow,
+			arrivedOnce: cast.arrivedOnce,
+			leaving: cast.leaving,
+			joined: flights.joined,
+			openings: openings.openings,
+			openingMarks: openings.openingMarks,
+			lastRowKeyRef: fresh.lastRowKeyRef,
+			setHeldIds: cast.setHeldIds,
+			setHeldMain: cast.setHeldMain,
+			resetFlights: flights.resetFlights,
+			forgetFlights: flights.forgetFlights
+		});
+		const litId = reading.main?.id;
+		return import_react.createElement("div", {
+			className: `superworker-overview${props.mode === "brief" ? " is-brief" : ""}`,
+			ref: stage.bodyRef
+		}, import_react.createElement(OverviewRail, {
+			visible: cast.placement.railVisible,
+			legs: reading.legs,
+			litId,
+			pick: props.pick ?? null
+		}), import_react.createElement("div", {
+			className: `superworker-ofield${cast.settling ? " is-settle" : ""}${flights.joining ? " is-join" : ""}${handover.appearing ? " is-first" : ""}`,
+			style: {
+				"--superworker-plate-out": `${cast.placement.plateOut}px`,
+				"--superworker-orow-h": `24px`
+			}
+		}, import_react.createElement(OverviewLinks, { links: flights.links }), stage.measured && reading.main !== null ? import_react.createElement(WindowPane, {
+			box: cast.placement.main,
 			window: reading.main,
 			main: true,
-			leave: leavingIds.includes(reading.main.id),
-			fresh: freshMarks.held.has(reading.main.id),
+			leave: cast.leavingIds.includes(reading.main.id),
+			fresh: fresh.freshMarks.held.has(reading.main.id),
 			born: void 0,
-			grow: opening.has(reading.main.id),
-			brief: linesOf(reading.main),
+			grow: openings.opening.has(reading.main.id),
+			brief: cast.linesOf(reading.main),
 			now: props.now,
 			go: props.go
 		}) : null, reading.children.map((one) => {
-			const box = boxOf(one.id);
-			if (box === void 0 || !measured) return null;
+			const box = cast.boxOf(one.id);
+			if (box === void 0 || !stage.measured) return null;
 			return import_react.createElement(WindowPane, {
 				key: one.id,
 				box,
 				window: one,
 				main: false,
-				leave: leavingIds.includes(one.id),
-				fresh: freshMarks.held.has(one.id),
-				born: flying.get(one.id),
-				grow: opening.has(one.id),
-				brief: linesOf(one),
+				leave: cast.leavingIds.includes(one.id),
+				fresh: fresh.freshMarks.held.has(one.id),
+				born: flights.flying.get(one.id),
+				grow: openings.opening.has(one.id),
+				brief: cast.linesOf(one),
 				now: props.now,
 				go: props.go
 			});
-		}), spill === void 0 ? null : import_react.createElement("div", {
-			className: "superworker-ospill",
-			"aria-hidden": "true",
-			style: {
-				left: spill.left,
-				top: spill.top,
-				width: spill.width,
-				height: spill.height
-			}
-		}, Array.from({ length: 3 }, (_, dot) => import_react.createElement("i", { key: dot })), import_react.createElement("span", { className: "superworker-num" }, `+${reading.hiddenChildren}`)), leavingIds.map((id) => {
-			if (currentIds.has(id)) return null;
-			const box = boxOf(id) ?? boxesRef.current.get(id);
-			const window = windowsRef.current.get(id);
+		}), import_react.createElement(SpillMark, {
+			spill: cast.spill,
+			hiddenChildren: reading.hiddenChildren
+		}), cast.leavingIds.map((id) => {
+			if (cast.currentIds.has(id)) return null;
+			const box = cast.boxOf(id) ?? cast.boxesRef.current.get(id);
+			const window = cast.windowsRef.current.get(id);
 			if (box === void 0 || window === void 0) return null;
 			return import_react.createElement(WindowPane, {
 				key: id,
@@ -18191,11 +18785,11 @@ var SuperworkerUI = (function(exports) {
 				fresh: false,
 				born: void 0,
 				grow: false,
-				brief: linesOf(window),
+				brief: cast.linesOf(window),
 				now: props.now,
 				go: props.go
 			});
-		}), past.map((pane) => import_react.createElement(WindowPane, {
+		}), handover.past.map((pane) => import_react.createElement(WindowPane, {
 			key: `past:${pane.id}`,
 			box: pane.box,
 			window: pane.window,
@@ -18205,7 +18799,7 @@ var SuperworkerUI = (function(exports) {
 			fresh: false,
 			born: void 0,
 			grow: false,
-			brief: linesOf(pane.window),
+			brief: cast.linesOf(pane.window),
 			now: props.now,
 			go: null
 		}))), import_react.createElement(OverviewModeControl, {
@@ -18214,25 +18808,17 @@ var SuperworkerUI = (function(exports) {
 		}));
 	}
 	//#endregion
-	//#region src/client/overview-empty.tsx
+	//#region src/client/views/overview-empty.tsx
 	function OverviewEmptyStage(props) {
 		return import_react.createElement("div", { className: "superworker-oempty" }, import_react.createElement("p", null, props.said));
 	}
 	//#endregion
-	//#region src/client/launch-corner.tsx
+	//#region src/client/views/launch-corner.tsx
 	function LaunchCorner(props) {
 		const [open, setOpen] = import_react.useState(false);
 		const root = import_react.useRef(null);
 		const close = import_react.useCallback(() => setOpen(false), []);
-		import_react.useEffect(() => {
-			if (!open) return;
-			const onPointer = (event) => {
-				if (event.target instanceof Node && root.current?.contains(event.target)) return;
-				setOpen(false);
-			};
-			document.addEventListener("pointerdown", onPointer);
-			return () => document.removeEventListener("pointerdown", onPointer);
-		}, [open]);
+		useDismiss(open, import_react.useCallback((target) => target instanceof Node && root.current?.contains(target) === true, []), close, { escape: false });
 		return import_react.createElement("div", {
 			ref: root,
 			className: `superworker-ofab${open ? " is-open" : ""}`
@@ -18257,7 +18843,7 @@ var SuperworkerUI = (function(exports) {
 		}))));
 	}
 	//#endregion
-	//#region src/client/overview-launch.tsx
+	//#region src/client/views/overview-launch.tsx
 	function OverviewLaunch(props) {
 		const t = useT();
 		return import_react.createElement(LaunchCorner, {
@@ -18297,7 +18883,7 @@ var SuperworkerUI = (function(exports) {
 			cy: "9.2",
 			r: "1.3",
 			fill: "currentColor"
-		})), import_react.createElement("span", { className: "superworker-ofab-word" }, "/sw-route")), import_react.createElement("button", {
+		})), import_react.createElement("span", { className: "superworker-ofab-word" }, ROUTE_SKILL)), import_react.createElement("button", {
 			type: "button",
 			className: "superworker-unfold superworker-ofab-door is-conduct",
 			"aria-label": t("overview.launch.conduct"),
@@ -18314,7 +18900,7 @@ var SuperworkerUI = (function(exports) {
 		}, import_react.createElement("path", {
 			d: "M4.2 2.9v6.2l5-3.1z",
 			fill: "currentColor"
-		})), import_react.createElement("span", { className: "superworker-ofab-word" }, "/sw-conduct"))));
+		})), import_react.createElement("span", { className: "superworker-ofab-word" }, CONDUCT_SKILL))));
 	}
 	const CAP = 1e3;
 	const SCALE_MIN = .1;
@@ -18325,50 +18911,6 @@ var SuperworkerUI = (function(exports) {
 	const ROW_ROUNDS = 60;
 	const OUTER_ROUNDS = 3;
 	const LENS_BASES = ["recent", "all"];
-	function lensNodesOf(project, base, scope) {
-		if (scope !== null) {
-			const owned = project.nodes.filter((node) => belongsTo(node, scope));
-			if (owned.length > 0) return owned;
-			const milestone = readMilestones(project).find((one) => one.cycleId === scope);
-			if (milestone === void 0) return [];
-			const stood = new Set(milestone.nodeIds);
-			return project.nodes.filter((node) => stood.has(node.id));
-		}
-		if (base === "all") return project.nodes;
-		const open = project.cycles.filter((cycle) => cycle.state !== "archived");
-		const adrift = project.nodes.filter((node) => ownersOf(node).length === 0 && node.state !== "completed");
-		if (open.length > 0 || adrift.length > 0) {
-			const lines = new Set(open.map((cycle) => cycle.id));
-			const moving = project.nodes.filter((node) => node.ownedBy.some((id) => lines.has(id)) || node.heldBy.some((id) => lines.has(id)) || ownersOf(node).length === 0 && node.state !== "completed");
-			if (moving.length > 0) return moving;
-		}
-		const kept = new Set();
-		let count = 0;
-		for (const milestone of byDelivery(readMilestones(project))) {
-			if (kept.size > 0 && count + milestone.count > 30) break;
-			for (const id of milestone.nodeIds) kept.add(id);
-			count += milestone.count;
-		}
-		return project.nodes.filter((node) => kept.has(node.id));
-	}
-	function lensRowsOf(project) {
-		const count = new Map();
-		for (const node of project.nodes) for (const owner of ownersOf(node)) count.set(owner, (count.get(owner) ?? 0) + 1);
-		const row = (cycle) => ({
-			cycle,
-			count: count.get(cycle.id) ?? 0
-		});
-		const open = project.cycles.filter((cycle) => cycle.state !== "archived").map(row);
-		const delivered = byDelivery(readMilestones(project)).flatMap((milestone) => {
-			const cycle = project.cycles.find((one) => one.id === milestone.cycleId);
-			if (cycle === void 0) return [];
-			return [{
-				cycle,
-				count: count.get(cycle.id) ?? milestone.count
-			}];
-		});
-		return [...open, ...delivered].filter((one) => one.count > 0);
-	}
 	function rankedOf(nodes) {
 		const recordOrder = new Map(nodes.map((node, index) => [node.id, index]));
 		return [...nodes].sort((left, right) => rankOf(left) - rankOf(right) || (right.stampAt?.getTime() ?? 0) - (left.stampAt?.getTime() ?? 0) || (recordOrder.get(left.id) ?? 0) - (recordOrder.get(right.id) ?? 0));
@@ -18744,16 +19286,6 @@ var SuperworkerUI = (function(exports) {
 		d += wireSegment(x, y, to.x - 190, to.y);
 		return d;
 	}
-	function behindOf(project, scope) {
-		if (scope !== null) return new Set();
-		const day = new Set(lensNodesOf(project, "recent", null).map((node) => node.id));
-		const behind = new Set();
-		for (const node of project.nodes) {
-			if (day.has(node.id) || node.gate !== null) continue;
-			behind.add(node.id);
-		}
-		return behind;
-	}
 	function emphasisOf(placement, focus, scope, spotlight = null) {
 		if (spotlight !== null) {
 			const lit = new Set();
@@ -18875,7 +19407,7 @@ var SuperworkerUI = (function(exports) {
 		return "full";
 	}
 	//#endregion
-	//#region src/client/nodes.ts
+	//#region src/client/shared/nodes.ts
 	const ID_WIDTH = 8;
 	function shortId(id) {
 		return id.length > ID_WIDTH ? id.slice(0, ID_WIDTH) : id;
@@ -18894,7 +19426,7 @@ var SuperworkerUI = (function(exports) {
 		return title ?? id;
 	}
 	//#endregion
-	//#region src/client/map.tsx
+	//#region src/client/views/map.tsx
 	const FALLBACK = {
 		w: 1280,
 		h: 720
@@ -19445,7 +19977,7 @@ var SuperworkerUI = (function(exports) {
 		const moment = node.stampAt;
 		const dead = props.dead !== null && props.dead.length > 0;
 		const owners = ownersOf(node);
-		const unassigned = node.state !== "completed" && owners.length === 0;
+		const unassigned = isAdrift(node);
 		const hand = !props.tag && owners.length > 0;
 		const behind = props.behind && !dead;
 		return import_react.createElement("button", {
@@ -19478,57 +20010,24 @@ var SuperworkerUI = (function(exports) {
 		}) : import_react.createElement("span", {
 			className: "superworker-state is-run",
 			title: runningTitle(t, node)
-		}) : null, hand ? import_react.createElement("span", {
-			className: "superworker-mtag",
-			onMouseEnter: () => props.onSpotCycle(owners[0] ?? null),
-			onMouseLeave: () => props.onSpotCycle(null),
-			onClick: (event) => {
-				event.stopPropagation();
-				props.onPickCycle(owners[0] ?? null);
-			}
-		}, owners.join("·")) : null, node.insertedBy === void 0 ? null : import_react.createElement("span", { className: "superworker-mtag" }, sourceWord(t, node.insertedBy)), props.fault === void 0 ? null : import_react.createElement("span", {
-			className: "superworker-mtag is-fault",
-			title: relayFaultTitle(t, props.fault, props.at)
-		}, relayFaultLabel(t, props.fault)), node.gate !== null ? import_react.createElement("span", { className: "superworker-gate" }, gateWord(t, node.gate)) : node.checkpointAhead ? import_react.createElement("span", { className: "superworker-gate is-quiet" }, t("gate.checkpoint")) : null, import_react.createElement("span", { className: "superworker-mtime superworker-num" }, moment === null ? "" : stampOf(t, node, props.at))));
+		}) : null, hand ? import_react.createElement(OwnerTag, {
+			owners,
+			onSpot: (cycle) => props.onSpotCycle(cycle),
+			onPick: (cycle) => props.onPickCycle(cycle)
+		}) : null, import_react.createElement(SourceChip, { node }), import_react.createElement(FaultChip, {
+			fault: props.fault,
+			at: props.at
+		}), node.gate !== null ? import_react.createElement(GateChip, { word: gateWord(t, node.gate) }) : node.checkpointAhead ? import_react.createElement(GateChip, {
+			word: t("gate.checkpoint"),
+			quiet: true
+		}) : null, import_react.createElement("span", { className: "superworker-mtime superworker-num" }, moment === null ? "" : stampOf(t, node, props.at))));
 	}
 	function edgeOf(node) {
 		const bucket = bucketOf(node);
 		return bucket === "run" ? "is-run" : bucket === "done" ? "is-done" : bucket === "todo" ? "is-todo" : "is-gate";
 	}
 	//#endregion
-	//#region src/client/detail-groups.ts
-	function detailGroupsOf(project) {
-		const byRank = (nodes) => [...nodes].sort((left, right) => rankOf(left) - rankOf(right));
-		const delivered = byDelivery(readMilestones(project));
-		const deliveredAt = new Map(delivered.map((milestone) => [milestone.cycleId, milestone.completedAt]));
-		const ordered = [...project.cycles.filter((cycle) => cycle.state !== "archived"), ...delivered.flatMap((milestone) => {
-			const cycle = project.cycleById[milestone.cycleId];
-			return cycle === void 0 ? [] : [cycle];
-		})];
-		const claimed = new Set();
-		for (const cycle of ordered) for (const node of project.nodes) if (belongsTo(node, cycle.id)) claimed.add(node.id);
-		const groups = [];
-		for (const cycle of ordered) {
-			const nodes = byRank(project.nodes.filter((node) => belongsTo(node, cycle.id)));
-			if (nodes.length === 0) continue;
-			groups.push({
-				cycle,
-				nodes,
-				folded: cycle.state === "archived",
-				deliveredAt: deliveredAt.get(cycle.id) ?? null
-			});
-		}
-		const orphans = byRank(project.nodes.filter((node) => !claimed.has(node.id)));
-		if (orphans.length > 0) groups.push({
-			cycle: null,
-			nodes: orphans,
-			folded: orphans.every((node) => node.state === "completed"),
-			deliveredAt: null
-		});
-		return groups;
-	}
-	//#endregion
-	//#region src/client/detail.tsx
+	//#region src/client/views/detail.tsx
 	const HELD_GROUPS = [
 		{
 			key: "shelved",
@@ -19606,7 +20105,6 @@ var SuperworkerUI = (function(exports) {
 		const cycle = dispatchCycleOf(node);
 		const owners = ownersOf(node);
 		const moment = node.stampAt;
-		const inserted = node.insertedBy === void 0 ? null : sourceWord(t, node.insertedBy);
 		const gate = node.gate !== null && node.gate.kind !== "shelved" ? {
 			word: gateWord(t, node.gate),
 			quiet: node.state === "todo"
@@ -19633,10 +20131,13 @@ var SuperworkerUI = (function(exports) {
 			hover: nodeHover(node),
 			title: rowTitle(t, node, at, target !== null),
 			press
-		}, moment === null ? null : import_react.createElement("span", { className: "superworker-rowtime superworker-num" }, stampOf(t, node, at)), inserted === null ? null : import_react.createElement("span", { className: "superworker-mtag" }, inserted), owners.length === 0 ? null : import_react.createElement("span", { className: "superworker-mtag" }, owners.join("·")), gate === null ? null : import_react.createElement("span", { className: `superworker-gate${gate.quiet ? " is-quiet" : ""}` }, gate.word), fault === void 0 ? null : import_react.createElement("span", {
-			className: "superworker-mtag is-fault",
-			title: relayFaultTitle(t, fault, at)
-		}, relayFaultLabel(t, fault)), import_react.createElement(DepsChip, { node }), node.ready && cycle !== null ? import_react.createElement("button", {
+		}, moment === null ? null : import_react.createElement("span", { className: "superworker-rowtime superworker-num" }, stampOf(t, node, at)), import_react.createElement(SourceChip, { node }), import_react.createElement(OwnerTag, { owners }), gate === null ? null : import_react.createElement(GateChip, {
+			word: gate.word,
+			quiet: gate.quiet
+		}), import_react.createElement(FaultChip, {
+			fault,
+			at
+		}), import_react.createElement(DepsChip, { node }), node.ready && cycle !== null ? import_react.createElement("button", {
 			type: "button",
 			className: "superworker-mini",
 			disabled: props.openingNode === node.id,
@@ -19647,7 +20148,7 @@ var SuperworkerUI = (function(exports) {
 		}, t("node.open")) : null);
 	}
 	//#endregion
-	//#region src/client/milestones.tsx
+	//#region src/client/views/milestones.tsx
 	const MAJOR_BATCH = 10;
 	function MilestonesBody(props) {
 		const t = useT();
@@ -19765,10 +20266,10 @@ var SuperworkerUI = (function(exports) {
 			hover: nodeHover(node),
 			title: rowTitle(t, node, props.at, target !== null),
 			press
-		}, node.completedAt === null ? null : import_react.createElement("span", { className: "superworker-rowtime superworker-num" }, timeOf(t, node.completedAt, props.at)), node.insertedBy === void 0 ? null : import_react.createElement("span", { className: "superworker-mtag" }, sourceWord(t, node.insertedBy)));
+		}, node.completedAt === null ? null : import_react.createElement("span", { className: "superworker-rowtime superworker-num" }, timeOf(t, node.completedAt, props.at)), import_react.createElement(SourceChip, { node }));
 	}
 	//#endregion
-	//#region src/client/board.tsx
+	//#region src/client/views/board.tsx
 	const MODE_WORDS = {
 		map: "board.mode.map",
 		milestones: "board.mode.milestones",
@@ -19859,9 +20360,9 @@ var SuperworkerUI = (function(exports) {
 	}
 	//#endregion
 	//#region virtual:superworker-settings-section
-	var virtual_superworker_settings_section_default = "/* dsh-superworker · the panel's section inside DSH's own settings — one row per switch, and the\n * machine-layer row that borrows the current session's workspace. The section is drawn in DSH's\n * settings panel, a tree of its own, so its rules lead with the section's own root\n * (`.superworker-settings-page`) rather than the main page's class; the build hands this sheet out\n * as a module of its own for that slot and does **not** join it into the product's sheet, so this\n * file is the page's one source.\n *\n * The row shape is DSH's own: the name with one description line under it, the control at the right\n * end — 16px 0 padding, 24px gap, a 14/20 name and a 12/18 caption — so the page reads as a\n * continuation of the settings pages around it. Colours are DSH's own aliases only: the section\n * lives inside the settings panel, where those aliases always exist. */\n\n.superworker-settings-page {\n  display: flex;\n  flex-direction: column;\n  padding: 8px 0;\n  max-width: 760px;\n  font-family: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 24px;\n  padding: 16px 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-text {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-settings-title-line {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-tag {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-label {\n  font-size: 14px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-sub-label {\n  font-size: 13px;\n  line-height: 19px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-desc {\n  margin-top: 4px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The switch: a track the size of DSH's own, with the thumb riding inside it. The checked track is\n * the theme's link ink, the one colour this panel uses for \"in play\". */\n.superworker-settings-page .superworker-settings-switch {\n  flex: none;\n  display: inline-flex;\n  width: 36px;\n  height: 20px;\n  padding: 2px;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l3);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] {\n  background: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-swthumb {\n  width: 16px;\n  height: 16px;\n  border-radius: 50%;\n  corner-shape: round;\n  background: var(--dsw-alias-label-primary);\n  transition: transform 120ms ease;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] .superworker-settings-swthumb {\n  transform: translateX(16px);\n}\n\n/* A line of the section's own words under the row: the refusal, the unavailable namespace, the\n * sentence standing where no session is bridged. It is a reading, not a control. */\n.superworker-settings-page .superworker-settings-msg {\n  margin: 0;\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* The machine-layer picker: the panel's own select, drawn here because this page stands outside the\n * page root that states it — same fill, same hairline, same caret, so the control reads as the one\n * the panel's own rows wear. */\n.superworker-settings-page .superworker-settings-pick {\n  position: relative;\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n}\n\n.superworker-settings-page .superworker-settings-pick::after {\n  content: '\\25BE';\n  position: absolute;\n  right: 9px;\n  top: 50%;\n  transform: translateY(-50%);\n  font-size: 9px;\n  line-height: 1;\n  color: var(--dsw-alias-label-caption);\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-pick select {\n  appearance: none;\n  -webkit-appearance: none;\n  margin: 0;\n  padding: 5px 26px 5px 10px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-secondary);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  font: var(--dsw-font-xxs-12);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-pick select:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-pick select option {\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* The machine layer's number box: the panel's own count box, drawn here because this page stands\n * outside the page root that states it — the same face, fill, hairline and corner the panel's rows\n * wear, digits through the code face with tabular figures so values align down the drawer. The\n * class is this page's own word (the shared box's class states the panel page's sheet, and one\n * name carries one meaning), and the row context gives it the settings rows' width — the shared\n * count box cuts a placeholder word short, the way the panel's own settings page widens its boxes\n * beside their rows. */\n.superworker-settings-page .superworker-settings-numin {\n  flex: none;\n  width: 96px;\n  height: 34px;\n  padding: 0 12px;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-bg-layer-3);\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-md);\n}\n\n/* The line never wrote this number: the box says so, and carries no digits — so it does not wear\n * the code face either, the same unset tier the panel's own box drops to. */\n.superworker-settings-page .superworker-settings-numin.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* The stepped count box: the panel's own group with hands, drawn here because this page stands\n * outside the page root that states it — the same face, hairline joints and corner, the pick's own\n * height (28px) so the stepped box and the picker beside it are one size. The word inside takes its\n * lane and nothing else: the group owns the face, so the lane only needs to hold the four-character\n * inherit word the unset state wears. The plain box above stays for the two rows that draw no hands\n * (the seconds threshold, the split line count). */\n.superworker-settings-page .superworker-numstep {\n  flex: none;\n  display: inline-flex;\n  align-items: stretch;\n  height: 28px;\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  overflow: hidden;\n}\n\n.superworker-settings-page .superworker-numstep:hover {\n  background: var(--dsw-alias-bg-layer-3);\n}\n\n.superworker-settings-page .superworker-numstep > button {\n  flex: none;\n  width: 26px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n  border: 0;\n  background: none;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-numstep > button:first-child {\n  border-right: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:last-child {\n  border-left: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-numstep > button:active {\n  background: var(--dsw-alias-interactive-bg-active);\n}\n\n.superworker-settings-page .superworker-numstep > button:disabled {\n  cursor: not-allowed;\n}\n\n/* The word inside takes its lane and nothing else: the group owns the face, so the word states the\n * count's own type itself — this page stands outside the sheet that dresses the shared box, so the\n * lane restates the plain box's face here: the code face with tabular figures, and the unset tier.\n * The native spinner stays hidden under it, the same word the panel's own sheet says: the hands are\n * the group's, and a second pair at the word's edge would be two answers to one press. */\n.superworker-settings-page .superworker-numword {\n  width: 52px;\n  height: auto;\n  padding: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: none;\n  border: 0;\n  border-radius: 0;\n  appearance: none;\n  -webkit-appearance: none;\n}\n\n.superworker-settings-page .superworker-numword::-webkit-inner-spin-button,\n.superworker-settings-page .superworker-numword::-webkit-outer-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.superworker-settings-page .superworker-numword.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-switch:disabled {\n  cursor: not-allowed;\n}\n\n.superworker-settings-page .superworker-settings-adv-group {\n  padding: 16px 0 6px 0;\n  font-size: 11.5px;\n  line-height: 16px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-tertiary);\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-plugin-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n/* The mark on an inspection whose shape is still moving: the section's one \"in play\" blue, framed\n * so it is met before the name it qualifies. The word is that blue read toward the reading ink —\n * the theme's link step alone is a 4.2:1 word on the light palette, and this one is 11px — and the\n * frame is the same ink as the word, so the box and its word are one colour rather than two. The\n * frame is 1px because a hue-carrying edge is never a hairline, and the ground is that blue at a\n * twelfth, enough to fill the frame and not enough to shout. */\n.superworker-settings-page .superworker-settings-plugin-tag {\n  font-size: 11px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  padding: 0 6px;\n  border-radius: var(--dsw-radius-xs);\n  white-space: nowrap;\n}\n\n.superworker-settings-page .superworker-settings-plugin-tag.is-updated {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);\n  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 68%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-sticky {\n  position: sticky;\n  top: 0;\n  z-index: 10;\n  padding: 8px 0;\n}\n\n.superworker-settings-page .superworker-settings-token-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 10px 14px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-token-label {\n  flex: none;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-token-track {\n  position: relative;\n  flex: 1 1 auto;\n  height: 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l2);\n  overflow: hidden;\n  pointer-events: none;\n  user-select: none;\n}\n\n.superworker-settings-page .superworker-settings-token-fill {\n  position: absolute;\n  inset: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: linear-gradient(\n    90deg,\n    var(--dsw-alias-state-success-primary) 0%,\n    var(--dsw-alias-state-warn-primary) 55%,\n    var(--dsw-alias-state-error-primary) 100%\n  );\n  clip-path: inset(0 calc(100% - var(--superworker-token-pct, 45%)) 0 0 round 999px);\n  transition: clip-path 380ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n\n.superworker-settings-page .superworker-settings-token-ticks {\n  position: absolute;\n  inset: 0;\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-token-tick {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  width: 1px;\n  background: var(--dsw-alias-bg-layer-1);\n  opacity: 0.45;\n}\n\n.superworker-settings-page .superworker-settings-token-tick.is-t1 { left: 22%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t2 { left: 38%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t3 { left: 58%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t4 { left: 78%; }\n\n.superworker-settings-page .superworker-settings-token-level {\n  flex: none;\n  min-width: 34px;\n  text-align: right;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='1'] .superworker-settings-token-level,\n.superworker-settings-page .superworker-settings-token-bar[data-level='2'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 80%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='3'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 52%, var(--dsw-alias-state-success-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='4'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='5'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-adv-footer {\n  margin-top: 6px;\n  padding-top: 10px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n}\n\n.superworker-settings-page .superworker-settings-adv-note {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-reset {\n  appearance: none;\n  background: transparent;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  color: var(--dsw-alias-label-secondary);\n  padding: 4px 10px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-reset:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-reset:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mode-block {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mode-block .superworker-settings-row {\n  border-bottom: 0;\n}\n\n.superworker-settings-page .superworker-settings-mode-head {\n  padding-bottom: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-wrap {\n  padding-bottom: 16px;\n}\n\n.superworker-settings-page .superworker-settings-preset-cards {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-card {\n  appearance: none;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 12px 14px;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  transition: border-color 140ms ease, background 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-general {\n  --sp-c: var(--dsw-alias-state-success-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-code,\n.superworker-settings-page .superworker-settings-preset-card.is-custom {\n  --sp-c: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-preset-card:hover:not(:disabled),\n.superworker-settings-page .superworker-settings-preset-card:focus-visible:not(:disabled) {\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 8%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-picked {\n  border-width: 1px;\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 10%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-preset-badge {\n  flex: none;\n  display: grid;\n  place-items: center;\n  width: 24px;\n  height: 24px;\n  color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 12%, transparent);\n  border: 0.5px solid color-mix(in srgb, var(--sp-c) 30%, transparent);\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-preset-name {\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-desc {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-confirm-bar {\n  margin: 10px 0 0 0;\n  padding: 10px 12px;\n  border-radius: var(--dsw-radius-md);\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 35%, transparent);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-confirm-text {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n  flex: 1 1 240px;\n}\n\n.superworker-settings-page .superworker-settings-confirm-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-btn-primary {\n  appearance: none;\n  background: var(--dsw-alias-link);\n  color: var(--dsw-alias-label-primary);\n  border: 0;\n  border-radius: var(--dsw-radius-xs);\n  padding: 4px 12px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-modules {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-mod {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mod.is-gated .superworker-settings-mod-head {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-mod-head {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 14px 6px;\n  margin: 0 -6px;\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable {\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn {\n  appearance: none;\n  flex: none;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn:disabled {\n  opacity: 0.3;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevron {\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-open .superworker-settings-mod-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-mod-chev-spacer {\n  width: 12px;\n  height: 12px;\n}\n\n.superworker-settings-page .superworker-settings-mod-right {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-mod-body {\n  margin: 0 0 14px 28px;\n  padding: 0;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  overflow: hidden;\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-cap {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 14px;\n  padding: 10px 12px;\n  background: var(--dsw-alias-bg-layer-2);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.superworker-settings-page .superworker-settings-cap-title {\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-cap-item {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-key {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-cap-tab {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 8px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 500;\n}\n\n.superworker-settings-page .superworker-settings-cap-skill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  font-family: var(--ds-font-family-code);\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-note {\n  padding: 8px 12px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-cap-note:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 10px 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-sub-row:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row.is-disabled {\n  opacity: 0.48;\n}\n\n/* Pending is not gated: the control keeps focus and its last confirmed reading, but goes quieter\n * and shows the browser's progress cursor while its write settles. */\n.superworker-settings-page .superworker-settings-sub-row.is-pending {\n  opacity: 0.62;\n}\n\n.superworker-settings-page [aria-disabled='true'] {\n  cursor: progress;\n}\n\n.superworker-settings-page .superworker-settings-switch.is-pending,\n.superworker-settings-page .superworker-settings-reset.is-pending,\n.superworker-settings-page .superworker-settings-btn-primary.is-pending,\n.superworker-settings-page .superworker-settings-preset-card.is-pending {\n  opacity: 0.62;\n}\n\n/* 数字框的壳：fieldset 自带的框线和内边距摘掉，宽度只由里面那只定宽的计数框决定。`flex: none` 是这条\n * 规则的要点——壳里子项的宽度是写死的，壳一旦被当成可压缩的弹性项分走收缩量，收缩只落在壳的边框盒\n * 上，计数框就顶出壳外、越过整行的右缘（说明文字长的那行最先露出来）。让壳不参与收缩，收缩量全部归\n * 说明文字那一列，与右侧是下拉框的那些行右缘对齐。 */\n.superworker-settings-page .superworker-settings-gate {\n  flex: none;\n  border: 0;\n  padding: 0;\n  margin: 0;\n}\n\n/* 状态下拉与步进计数在本页是同一个控件：下拉 wear 本页自己的 select 面，死态壳摘掉\n * fieldset 自带的框线，并按闸门行的口径减淡。 */\n.superworker-settings-page .superworker-countmode {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-countmode-num {\n  display: inline-flex;\n  align-items: center;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-countmode-num[disabled] {\n  opacity: 0.48;\n}\n";
+	var virtual_superworker_settings_section_default = "/* dsh-superworker · the panel's section inside DSH's own settings — the sheet that serves\n * `settings.tsx` (`SettingsSection`): one row per switch, and the\n * machine-layer row that borrows the current session's workspace. The section is drawn in DSH's\n * settings panel, a tree of its own, so its rules lead with the section's own root\n * (`.superworker-settings-page`) rather than the main page's class; the build hands this sheet out\n * as a module of its own for that slot and does **not** join it into the product's sheet, so this\n * file is the page's one source.\n *\n * The row shape is DSH's own: the name with one description line under it, the control at the right\n * end — 16px 0 padding, 24px gap, a 14/20 name and a 12/18 caption — so the page reads as a\n * continuation of the settings pages around it. Colours are DSH's own aliases only: the section\n * lives inside the settings panel, where those aliases always exist. */\n\n.superworker-settings-page {\n  display: flex;\n  flex-direction: column;\n  padding: 8px 0;\n  max-width: 760px;\n  font-family: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 24px;\n  padding: 16px 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-text {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-settings-title-line {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-tag {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-label {\n  font-size: 14px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-sub-label {\n  font-size: 13px;\n  line-height: 19px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-desc {\n  margin-top: 4px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The on / off control: a switch in DSH's own shape — the same track and thumb the settings\n * section's rows wear. The checked track is the theme's link ink, the one colour this panel uses\n * for \"in play\". */\n.superworker-settings-page .superworker-settings-switch {\n  flex: none;\n  display: inline-flex;\n  width: 36px;\n  height: 20px;\n  padding: 2px;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l3);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] {\n  background: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-swthumb {\n  width: 16px;\n  height: 16px;\n  border-radius: 50%;\n  corner-shape: round;\n  background: var(--dsw-alias-label-primary);\n  transition: transform 120ms ease;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] .superworker-settings-swthumb {\n  transform: translateX(16px);\n}\n\n.superworker-settings-page .superworker-settings-switch:disabled {\n  cursor: not-allowed;\n}\n\n/* A line of the section's own words under the row: the refusal, the unavailable namespace, the\n * sentence standing where no session is bridged. It is a reading, not a control. */\n.superworker-settings-page .superworker-settings-msg {\n  margin: 0;\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* The picker. Every view that offers a choice out of a list says it the same way, so the field is\n * one object: the engine's own arrow is painted over by a caret of ours (the native arrow ignores\n * the theme), and the field keeps its reading ink quiet — it is a control, not a reading. */\n.superworker-settings-page .superworker-settings-pick {\n  position: relative;\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n}\n\n.superworker-settings-page .superworker-settings-pick::after {\n  content: '\\25BE';\n  position: absolute;\n  right: 9px;\n  top: 50%;\n  transform: translateY(-50%);\n  font-size: 9px;\n  line-height: 1;\n  color: var(--dsw-alias-label-caption);\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-pick select {\n  appearance: none;\n  -webkit-appearance: none;\n  margin: 0;\n  padding: 5px 26px 5px 10px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-secondary);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  font: var(--dsw-font-xxs-12);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-pick select:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-pick select option {\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* A number box, at the standard control's height and radius. Digits go through the code face with\n * tabular figures, and the view that draws it sets its own width. */\n.superworker-settings-page .superworker-settings-numin {\n  flex: none;\n  width: 96px;\n  height: 34px;\n  padding: 0 12px;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-bg-layer-3);\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-md);\n}\n\n/* The line has never written this number: the box says so. It carries no digits, so it does not\n * wear the code face. */\n.superworker-settings-page .superworker-settings-numin.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* A whole-number box worn as a minus and a plus flanking it: the group is the box, so the face\n * (fill, hairline, corner) sits on the group and the word inside stands naked. 28px is the pick's\n * height and radius-xs its corner, so the stepped box and the picker beside it are one size. The\n * hands take no tab stop — the keyboard's road stays the box's own ↑/↓. */\n.superworker-settings-page .superworker-numstep {\n  flex: none;\n  display: inline-flex;\n  align-items: stretch;\n  height: 28px;\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  overflow: hidden;\n}\n\n.superworker-settings-page .superworker-numstep:hover {\n  background: var(--dsw-alias-bg-layer-3);\n}\n\n/* A hand: quiet ink at rest, the reading ink under the pointer, and the hairline between hand and\n * word so the three segments read as one object with joints. */\n.superworker-settings-page .superworker-numstep > button {\n  flex: none;\n  width: 26px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n  border: 0;\n  background: none;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-numstep > button:first-child {\n  border-right: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:last-child {\n  border-left: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-numstep > button:active {\n  background: var(--dsw-alias-interactive-bg-active);\n}\n\n.superworker-settings-page .superworker-numstep > button:disabled {\n  cursor: not-allowed;\n}\n\n/* The word takes its lane and nothing else: the group owns every pixel of the box's face, so the\n * word states the count's own type itself. The native spinner stays hidden under it — the hands\n * are this group's, and a second pair growing at the word's edge on hover would be two answers to\n * one press. */\n.superworker-settings-page .superworker-numword {\n  width: 52px;\n  height: auto;\n  padding: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: none;\n  border: 0;\n  border-radius: 0;\n  appearance: none;\n  -webkit-appearance: none;\n}\n\n.superworker-settings-page .superworker-numword::-webkit-inner-spin-button,\n.superworker-settings-page .superworker-numword::-webkit-outer-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.superworker-settings-page .superworker-numword.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-adv-group {\n  padding: 16px 0 6px 0;\n  font-size: 11.5px;\n  line-height: 16px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-tertiary);\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-plugin-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n/* The mark on an inspection whose shape is still moving: the section's one \"in play\" blue, framed\n * so it is met before the name it qualifies. The word is that blue read toward the reading ink —\n * the theme's link step alone is a 4.2:1 word on the light palette, and this one is 11px — and the\n * frame is the same ink as the word, so the box and its word are one colour rather than two. The\n * frame is 1px because a hue-carrying edge is never a hairline, and the ground is that blue at a\n * twelfth, enough to fill the frame and not enough to shout. */\n.superworker-settings-page .superworker-settings-plugin-tag {\n  font-size: 11px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  padding: 0 6px;\n  border-radius: var(--dsw-radius-xs);\n  white-space: nowrap;\n}\n\n.superworker-settings-page .superworker-settings-plugin-tag.is-updated {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);\n  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 68%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-sticky {\n  position: sticky;\n  top: 0;\n  z-index: 10;\n  padding: 8px 0;\n}\n\n.superworker-settings-page .superworker-settings-token-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 10px 14px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-token-label {\n  flex: none;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-token-track {\n  position: relative;\n  flex: 1 1 auto;\n  height: 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l2);\n  overflow: hidden;\n  pointer-events: none;\n  user-select: none;\n}\n\n.superworker-settings-page .superworker-settings-token-fill {\n  position: absolute;\n  inset: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: linear-gradient(\n    90deg,\n    var(--dsw-alias-state-success-primary) 0%,\n    var(--dsw-alias-state-warn-primary) 55%,\n    var(--dsw-alias-state-error-primary) 100%\n  );\n  clip-path: inset(0 calc(100% - var(--superworker-token-pct, 45%)) 0 0 round 999px);\n  transition: clip-path 380ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n\n.superworker-settings-page .superworker-settings-token-ticks {\n  position: absolute;\n  inset: 0;\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-token-tick {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  width: 1px;\n  background: var(--dsw-alias-bg-layer-1);\n  opacity: 0.45;\n}\n\n.superworker-settings-page .superworker-settings-token-tick.is-t1 { left: 22%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t2 { left: 38%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t3 { left: 58%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t4 { left: 78%; }\n\n.superworker-settings-page .superworker-settings-token-level {\n  flex: none;\n  min-width: 34px;\n  text-align: right;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='1'] .superworker-settings-token-level,\n.superworker-settings-page .superworker-settings-token-bar[data-level='2'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 80%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='3'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 52%, var(--dsw-alias-state-success-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='4'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='5'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-adv-footer {\n  margin-top: 6px;\n  padding-top: 10px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n}\n\n.superworker-settings-page .superworker-settings-adv-note {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-reset {\n  appearance: none;\n  background: transparent;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  color: var(--dsw-alias-label-secondary);\n  padding: 4px 10px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-reset:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-reset:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mode-block {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mode-block .superworker-settings-row {\n  border-bottom: 0;\n}\n\n.superworker-settings-page .superworker-settings-mode-head {\n  padding-bottom: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-wrap {\n  padding-bottom: 16px;\n}\n\n.superworker-settings-page .superworker-settings-preset-cards {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-card {\n  appearance: none;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 12px 14px;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  transition: border-color 140ms ease, background 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-general {\n  --sp-c: var(--dsw-alias-state-success-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-code,\n.superworker-settings-page .superworker-settings-preset-card.is-custom {\n  --sp-c: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-preset-card:hover:not(:disabled),\n.superworker-settings-page .superworker-settings-preset-card:focus-visible:not(:disabled) {\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 8%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-picked {\n  border-width: 1px;\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 10%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-preset-badge {\n  flex: none;\n  display: grid;\n  place-items: center;\n  width: 24px;\n  height: 24px;\n  color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 12%, transparent);\n  border: 0.5px solid color-mix(in srgb, var(--sp-c) 30%, transparent);\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-preset-name {\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-desc {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-confirm-bar {\n  margin: 10px 0 0 0;\n  padding: 10px 12px;\n  border-radius: var(--dsw-radius-md);\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 35%, transparent);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-confirm-text {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n  flex: 1 1 240px;\n}\n\n.superworker-settings-page .superworker-settings-confirm-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-btn-primary {\n  appearance: none;\n  background: var(--dsw-alias-link);\n  color: var(--dsw-alias-label-primary);\n  border: 0;\n  border-radius: var(--dsw-radius-xs);\n  padding: 4px 12px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-modules {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-mod {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mod.is-gated .superworker-settings-mod-head {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-mod-head {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 14px 6px;\n  margin: 0 -6px;\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable {\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn {\n  appearance: none;\n  flex: none;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn:disabled {\n  opacity: 0.3;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevron {\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-open .superworker-settings-mod-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-mod-chev-spacer {\n  width: 12px;\n  height: 12px;\n}\n\n.superworker-settings-page .superworker-settings-mod-right {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-mod-body {\n  margin: 0 0 14px 28px;\n  padding: 0;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  overflow: hidden;\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-cap {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 14px;\n  padding: 10px 12px;\n  background: var(--dsw-alias-bg-layer-2);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.superworker-settings-page .superworker-settings-cap-title {\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-cap-item {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-key {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-cap-tab {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 8px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 500;\n}\n\n.superworker-settings-page .superworker-settings-cap-skill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  font-family: var(--ds-font-family-code);\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-note {\n  padding: 8px 12px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-cap-note:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 10px 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-sub-row:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row.is-disabled {\n  opacity: 0.48;\n}\n\n/* Pending is not gated: the control keeps focus and its last confirmed reading, but goes quieter\n * and shows the browser's progress cursor while its write settles. */\n.superworker-settings-page .superworker-settings-sub-row.is-pending {\n  opacity: 0.62;\n}\n\n.superworker-settings-page [aria-disabled='true'] {\n  cursor: progress;\n}\n\n.superworker-settings-page .superworker-settings-switch.is-pending,\n.superworker-settings-page .superworker-settings-reset.is-pending,\n.superworker-settings-page .superworker-settings-btn-primary.is-pending,\n.superworker-settings-page .superworker-settings-preset-card.is-pending {\n  opacity: 0.62;\n}\n\n/* 数字框的壳：fieldset 自带的框线和内边距摘掉，宽度只由里面那只定宽的计数框决定。`flex: none` 是这条\n * 规则的要点——壳里子项的宽度是写死的，壳一旦被当成可压缩的弹性项分走收缩量，收缩只落在壳的边框盒\n * 上，计数框就顶出壳外、越过整行的右缘（说明文字长的那行最先露出来）。让壳不参与收缩，收缩量全部归\n * 说明文字那一列，与右侧是下拉框的那些行右缘对齐。 */\n.superworker-settings-page .superworker-settings-gate {\n  flex: none;\n  border: 0;\n  padding: 0;\n  margin: 0;\n}\n\n/* A count row whose states are choices draws the pick and the stepped box as one control: the pick\n * names the states, the box states the count and stands dead under every other state — the\n * browser's own disabled semantics carry it, so the wrapper is a fieldset with its chrome reset,\n * dimmed like a gated row. */\n.superworker-settings-page .superworker-countmode {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-countmode-num {\n  display: inline-flex;\n  align-items: center;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-countmode-num[disabled] {\n  opacity: 0.48;\n}\n";
 	//#endregion
-	//#region src/client/sessions-view.ts
+	//#region src/client/shared/sessions-view.ts
 	function sessionsSnapshotOf(useSessions) {
 		if (typeof useSessions !== "function") return void 0;
 		return useSessions((state) => state);
@@ -19898,8 +20399,26 @@ var SuperworkerUI = (function(exports) {
 		}
 		return known;
 	}
+	function knownByIdOf(snapshot) {
+		const known = new Set();
+		if (typeof snapshot !== "object" || snapshot === null) return known;
+		const held = snapshot;
+		if (typeof held.byId === "object" && held.byId !== null) {
+			for (const id of Object.keys(held.byId)) if (id.length > 0) known.add(id);
+		}
+		return known;
+	}
 	//#endregion
-	//#region src/client/style-tags.ts
+	//#region src/client/seams/session-bridge.ts
+	const bridge = createStore(void 0);
+	function bridgedSessions() {
+		return bridge.getSnapshot();
+	}
+	function subscribeBridgedSessions(listener) {
+		return bridge.subscribe(listener);
+	}
+	//#endregion
+	//#region src/client/shared/style-tags.ts
 	const SETTINGS_STYLE_ID = "dsh-superworker-settings-style";
 	function ensureStyleTag(id, css) {
 		try {
@@ -19911,7 +20430,7 @@ var SuperworkerUI = (function(exports) {
 		} catch (error) {}
 	}
 	//#endregion
-	//#region src/client/preset-picker.tsx
+	//#region src/client/views/preset-picker.tsx
 	const GLOBAL_PRESET_KEYS = [
 		"code",
 		"node_review_rounds",
@@ -20159,52 +20678,56 @@ var SuperworkerUI = (function(exports) {
 		})), confirmBar);
 	}
 	//#endregion
-	//#region src/client/token-footprint.ts
-	const TOKEN_LEVEL_KEYS = {
-		1: "settings.token.level.1",
-		2: "settings.token.level.2",
-		3: "settings.token.level.3",
-		4: "settings.token.level.4",
-		5: "settings.token.level.5"
-	};
-	function roundWeight(raw) {
-		if (raw === void 0 || raw === "0") return 0;
-		if (raw === "unlimited") return 3;
-		const parsed = Number(raw);
-		if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-		if (parsed === 1) return 1;
-		if (parsed === 2) return 2;
-		return 3;
+	//#region src/client/shared/write-locks.ts
+	function useWriteReadback(locks) {
+		const epoch = import_react.useRef(0);
+		const waiting = import_react.useRef(new Map());
+		const matching = import_react.useRef(new Map());
+		const arm = import_react.useCallback((token, prefix) => {
+			epoch.current += 1;
+			if (locks.active(token)) waiting.current.set(token, {
+				prefix,
+				epoch: epoch.current
+			});
+		}, [locks.active]);
+		const armMatch = import_react.useCallback((token, matches) => {
+			if (locks.active(token)) matching.current.set(token, matches);
+		}, [locks.active]);
+		const startedAt = import_react.useCallback(() => epoch.current, []);
+		const settle = import_react.useCallback((prefix, started) => {
+			for (const [token, wait] of [...waiting.current]) {
+				if (wait.prefix !== prefix || wait.epoch > started) continue;
+				waiting.current.delete(token);
+				locks.release(token);
+			}
+		}, [locks.release]);
+		const settleMatches = import_react.useCallback(() => {
+			for (const [token, matches] of [...matching.current]) {
+				if (!locks.active(token) || !matches()) continue;
+				matching.current.delete(token);
+				locks.release(token);
+			}
+		}, [locks.active, locks.release]);
+		const forget = import_react.useCallback((token) => {
+			waiting.current.delete(token);
+			matching.current.delete(token);
+		}, []);
+		return import_react.useMemo(() => ({
+			arm,
+			armMatch,
+			startedAt,
+			settle,
+			settleMatches,
+			forget
+		}), [
+			arm,
+			armMatch,
+			startedAt,
+			settle,
+			settleMatches,
+			forget
+		]);
 	}
-	function estimateTokenFootprint(disabledPlugins, entries) {
-		const disabled = new Set(disabledPlugins);
-		let score = 0;
-		score += roundWeight(configText(entries["node_review_rounds"]));
-		if (!disabled.has("instruction")) score += .5;
-		if (!disabled.has("review")) {
-			if (configText(entries["review_auto"]) === "on") score += configText(entries["max_review_rounds"]) === "1" ? 2 : 3;
-			else score += .5;
-		}
-		if (entries["code"] === void 0 || configText(entries["code"]) === "on") {
-			if (configText(entries["doc_sync"]) === "on") score += .5;
-			if (configText(entries["test_tier"]) === "full") score += .5;
-			if (!disabled.has("issue")) score += configText(entries["issue_pool"]) === "on" ? 2 : .5;
-			if (!disabled.has("file-split")) score += configText(entries["file_split"]) === "on" ? 1.5 : .5;
-			if (!disabled.has("test-audit")) score += configText(entries["test_audit"]) === "on" ? 2 : .5;
-		}
-		const pct = Math.min(100, Math.round(8 + score / 12.5 * 92));
-		let level = 5;
-		if (pct <= 22) level = 1;
-		else if (pct <= 38) level = 2;
-		else if (pct <= 58) level = 3;
-		else if (pct <= 78) level = 4;
-		return {
-			pct,
-			level
-		};
-	}
-	//#endregion
-	//#region src/client/write-locks.ts
 	function useWriteLocks() {
 		const records = import_react.useRef(new Map());
 		const nextToken = import_react.useRef(0);
@@ -20261,7 +20784,7 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	//#endregion
-	//#region src/client/settings.tsx
+	//#region src/client/views/settings.tsx
 	const SETTINGS_NAMESPACE = "superworker";
 	const STYLE_ID = SETTINGS_STYLE_ID;
 	const SETTINGS_CSS = virtual_superworker_settings_section_default;
@@ -20292,13 +20815,15 @@ var SuperworkerUI = (function(exports) {
 		const snapshot = import_react.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
 		const prefs = snapshot.prefs;
 		const prefLocks = useWriteLocks();
-		const prefAwaiting = import_react.useRef(new Map());
-		const [prefAwaitVersion, setPrefAwaitVersion] = import_react.useState(0);
+		const prefReadback = useWriteReadback(prefLocks);
 		const [prefTimeout, setPrefTimeout] = import_react.useState(false);
+		const [prefArmed, setPrefArmed] = import_react.useState(0);
+		const snapshotRef = import_react.useRef(snapshot);
+		snapshotRef.current = snapshot;
 		const write = (field, value) => {
 			let token = null;
 			token = prefLocks.start([`pref:${field}`], () => {
-				if (token !== null) prefAwaiting.current.delete(token);
+				if (token !== null) prefReadback.forget(token);
 				setPrefTimeout(true);
 			});
 			if (token === null) return false;
@@ -20309,31 +20834,19 @@ var SuperworkerUI = (function(exports) {
 					return;
 				}
 				if (!prefLocks.active(token)) return;
-				prefAwaiting.current.set(token, {
-					field,
-					value
-				});
-				setPrefAwaitVersion((round) => round + 1);
+				prefReadback.armMatch(token, () => prefMatches(snapshotRef.current.prefs, field, value));
+				setPrefArmed((round) => round + 1);
 			}, () => {
 				prefLocks.release(token);
 			});
 			return true;
 		};
 		import_react.useEffect(() => {
-			for (const [token, target] of [...prefAwaiting.current]) {
-				if (!prefLocks.active(token)) {
-					prefAwaiting.current.delete(token);
-					continue;
-				}
-				if (!prefMatches(prefs, target.field, target.value)) continue;
-				prefAwaiting.current.delete(token);
-				prefLocks.release(token);
-			}
+			prefReadback.settleMatches();
 		}, [
 			prefs,
-			prefAwaitVersion,
-			prefLocks.active,
-			prefLocks.release
+			prefArmed,
+			prefReadback
 		]);
 		const machine = useMachineLayer(props.port);
 		const machineReady = machine.connected && machine.load?.phase === "ok" && machine.load.reading.ok;
@@ -20344,10 +20857,12 @@ var SuperworkerUI = (function(exports) {
 		const checkUpdatesPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.checkUpdates}`);
 		const updateChannelPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.updateChannel}`);
 		const resetPending = machine.pending.size > 0 || disabledPluginsPending || inboundDoorPending || requireExplicitModelPending || checkUpdatesPending || updateChannelPending;
-		return import_react.createElement("div", { className: "superworker-settings-page" }, import_react.createElement(PresetModeBar, { machine }), machineReady ? import_react.createElement(TokenFootprintBar, {
+		return import_react.createElement("div", { className: "superworker-settings-page" }, import_react.createElement(PresetModeBar, { machine }), machineReady ? import_react.createElement("div", { className: "superworker-settings-token-sticky" }, import_react.createElement(TokenFootprintBar, {
+			face: "superworker-settings-token",
+			bar: "superworker-settings-token-bar",
 			disabledPlugins: prefs.disabledPlugins,
 			entries: machineEntries
-		}) : null, import_react.createElement(ModulesTree, {
+		})) : null, import_react.createElement(ModulesTree, {
 			disabledPlugins: prefs.disabledPlugins,
 			inboundDoor: prefs.inboundDoor,
 			requireExplicitModel: prefs.requireExplicitModel,
@@ -20369,18 +20884,17 @@ var SuperworkerUI = (function(exports) {
 		}, failureWord(t, { code: "settings-refused" })) : null);
 	}
 	function useMachineLayer(port) {
-		const sessionId = currentSessionOf(void 0) ?? "";
+		const sessionId = currentSessionOf(import_react.useSyncExternalStore(subscribeBridgedSessions, bridgedSessions, bridgedSessions)) ?? "";
 		const connected = port !== void 0 && port.source !== "none";
 		const locks = useWriteLocks();
-		const readEpoch = import_react.useRef(0);
-		const waitingRead = import_react.useRef(new Map());
+		const readback = useWriteReadback(locks);
 		const [load, setLoad] = import_react.useState(null);
 		const [failure, setFailure] = import_react.useState(null);
 		const [tick, setTick] = import_react.useState(0);
 		import_react.useEffect(() => {
 			if (!connected) return void 0;
 			let live = true;
-			const startedAt = readEpoch.current;
+			const startedAt = readback.startedAt();
 			port.readGlobalConfig(sessionId, "").then((reading) => {
 				if (!live) return;
 				setLoad({
@@ -20388,11 +20902,7 @@ var SuperworkerUI = (function(exports) {
 					reading
 				});
 				if (!reading.ok) return;
-				for (const [token, epoch] of [...waitingRead.current]) {
-					if (epoch > startedAt) continue;
-					waitingRead.current.delete(token);
-					locks.release(token);
-				}
+				readback.settle("", startedAt);
 			}, (error) => {
 				if (live) setLoad({
 					phase: "failed",
@@ -20407,19 +20917,18 @@ var SuperworkerUI = (function(exports) {
 			connected,
 			sessionId,
 			tick,
-			locks.release
+			readback
 		]);
 		const run = import_react.useCallback((keys, call) => {
 			let token = null;
 			token = locks.start(keys, () => {
-				if (token !== null) waitingRead.current.delete(token);
+				if (token !== null) readback.forget(token);
 				setFailure({ code: "config-write-failed" });
 			});
 			if (token === null) return;
 			call().then((outcome) => {
 				if (outcome.ok) {
-					readEpoch.current += 1;
-					if (locks.active(token)) waitingRead.current.set(token, readEpoch.current);
+					readback.arm(token, "");
 					setFailure(null);
 				} else {
 					locks.release(token);
@@ -20437,7 +20946,8 @@ var SuperworkerUI = (function(exports) {
 		}, [
 			locks.active,
 			locks.release,
-			locks.start
+			locks.start,
+			readback
 		]);
 		return {
 			sessionId,
@@ -20472,23 +20982,6 @@ var SuperworkerUI = (function(exports) {
 			}
 		};
 	}
-	function TokenFootprintBar(props) {
-		const t = useT();
-		const footprint = estimateTokenFootprint(props.disabledPlugins, props.entries);
-		const fillStyle = { "--superworker-token-pct": `${footprint.pct}%` };
-		return import_react.createElement("div", { className: "superworker-settings-token-sticky" }, import_react.createElement("div", {
-			className: "superworker-settings-token-bar",
-			"data-level": String(footprint.level),
-			role: "status",
-			"aria-label": t("settings.token.label")
-		}, import_react.createElement("span", { className: "superworker-settings-token-label" }, t("settings.token.label")), import_react.createElement("div", {
-			className: "superworker-settings-token-track",
-			"aria-hidden": "true"
-		}, import_react.createElement("div", {
-			className: "superworker-settings-token-fill",
-			style: fillStyle
-		}), import_react.createElement("div", { className: "superworker-settings-token-ticks" }, import_react.createElement("span", { className: "superworker-settings-token-tick is-t1" }), import_react.createElement("span", { className: "superworker-settings-token-tick is-t2" }), import_react.createElement("span", { className: "superworker-settings-token-tick is-t3" }), import_react.createElement("span", { className: "superworker-settings-token-tick is-t4" }))), import_react.createElement("span", { className: "superworker-settings-token-level" }, t(TOKEN_LEVEL_KEYS[footprint.level]))));
-	}
 	function PresetModeBar(props) {
 		const t = useT();
 		const landed = props.machine.load?.phase === "ok" ? props.machine.load.reading : null;
@@ -20500,20 +20993,6 @@ var SuperworkerUI = (function(exports) {
 			pending: props.machine.pending.has("action:preset"),
 			onApply: (preset) => props.machine.applyPreset(preset)
 		}));
-	}
-	function ChevronIcon() {
-		return import_react.createElement("svg", {
-			className: "superworker-settings-mod-chevron",
-			viewBox: "0 0 16 16",
-			width: "12",
-			height: "12",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.6",
-			strokeLinecap: "round",
-			strokeLinejoin: "round",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", { d: "M6 4l4 4-4 4" }));
 	}
 	function SwitchButton(props) {
 		const pending = props.pending === true;
@@ -20585,14 +21064,13 @@ var SuperworkerUI = (function(exports) {
 			pending,
 			onCommit: (typed) => {
 				if (pending) return true;
-				if (typed.length === 0) return false;
-				if (!/^\d+$/u.test(typed)) return false;
-				const whole = Number(typed);
-				if (!Number.isSafeInteger(whole) || whole < props.min) return false;
-				const value = String(whole);
-				if (value === held) return true;
-				props.machine.write(props.knob, value);
-				return true;
+				return wholeCountCommit({
+					typed,
+					held,
+					floor: props.min,
+					empty: () => false,
+					write: (value) => props.machine.write(props.knob, value)
+				});
 			}
 		});
 		return import_react.createElement("div", { className: `superworker-settings-sub-row${props.disabled ? " is-disabled" : ""}${pending ? " is-pending" : ""}` }, import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, t(props.label)), import_react.createElement("span", {
@@ -20620,38 +21098,26 @@ var SuperworkerUI = (function(exports) {
 	}
 	function CollapsibleModule(props) {
 		const t = useT();
-		const [expanded, setExpanded] = import_react.useState(false);
 		const hasCap = props.capability !== void 0 && (props.capability.tab !== void 0 || props.capability.skills !== void 0 && props.capability.skills.length > 0);
 		const hasBody = hasCap || props.notice !== void 0 || props.children !== void 0;
-		const isOpen = expanded && props.canExpand && hasBody;
-		const toggle = (event) => {
-			if (!props.canExpand) return;
-			const target = event.target;
-			if (target !== null && target.closest("button, input, select, a, label") !== null) return;
-			setExpanded((prev) => !prev);
-		};
-		return import_react.createElement("div", {
-			className: `superworker-settings-mod${isOpen ? " is-open" : ""}${props.gated ? " is-gated" : ""}`,
-			"data-module": props.id
-		}, import_react.createElement("div", {
-			className: `superworker-settings-mod-head${props.canExpand ? " is-clickable" : ""}`,
-			onClick: toggle
-		}, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-settings-mod-chevbtn",
-			"aria-expanded": props.canExpand ? isOpen : void 0,
-			"aria-label": props.title,
-			disabled: !props.canExpand,
-			onClick: () => {
-				if (props.canExpand) setExpanded((prev) => !prev);
-			}
-		}, props.canExpand ? import_react.createElement(ChevronIcon, null) : import_react.createElement("span", { className: "superworker-settings-mod-chev-spacer" })), import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("div", { className: "superworker-settings-plugin-meta" }, import_react.createElement("span", { className: "superworker-settings-label" }, props.title), props.tag === "experimental" ? import_react.createElement("span", { className: "superworker-settings-plugin-tag" }, t("settings.plugin.experimental")) : props.tag === "updated" ? import_react.createElement("span", { className: "superworker-settings-plugin-tag is-updated" }, t("settings.plugin.updated")) : null, props.gated ? import_react.createElement("span", { className: "superworker-settings-tag" }, t("settings.plugin.needs-kit")) : null), import_react.createElement("span", { className: "superworker-settings-desc" }, props.desc)), props.rightControl !== void 0 ? import_react.createElement("div", { className: "superworker-settings-mod-right" }, props.rightControl) : null), isOpen ? import_react.createElement("div", {
-			className: "superworker-settings-mod-body",
-			id: `superworker-settings-mod-${props.id}`
+		return import_react.createElement(CollapseCard, {
+			cardClass: "superworker-settings-mod",
+			headClass: "superworker-settings-mod-head",
+			chevronClass: "superworker-settings-mod-chevbtn",
+			bodyClass: "superworker-settings-mod-body",
+			chevronFace: (canExpand) => canExpand ? import_react.createElement(ChevronMark, { className: "superworker-settings-mod-chevron" }) : import_react.createElement("span", { className: "superworker-settings-mod-chev-spacer" }),
+			canExpand: props.canExpand,
+			hasBody,
+			cardState: props.gated === true ? " is-gated" : "",
+			bodyId: `superworker-settings-mod-${props.id}`,
+			cardData: { "data-module": props.id },
+			chevronLabel: props.title,
+			title: import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("div", { className: "superworker-settings-plugin-meta" }, import_react.createElement("span", { className: "superworker-settings-label" }, props.title), props.tag === "experimental" ? import_react.createElement("span", { className: "superworker-settings-plugin-tag" }, t("settings.plugin.experimental")) : props.tag === "updated" ? import_react.createElement("span", { className: "superworker-settings-plugin-tag is-updated" }, t("settings.plugin.updated")) : null, props.gated ? import_react.createElement("span", { className: "superworker-settings-tag" }, t("settings.plugin.needs-kit")) : null), import_react.createElement("span", { className: "superworker-settings-desc" }, props.desc)),
+			right: props.rightControl === void 0 ? void 0 : import_react.createElement("div", { className: "superworker-settings-mod-right" }, props.rightControl)
 		}, hasCap && props.capability !== void 0 ? import_react.createElement("div", { className: "superworker-settings-cap" }, import_react.createElement("span", { className: "superworker-settings-cap-title" }, t("settings.cap.label")), props.capability.tab !== void 0 ? import_react.createElement("span", { className: "superworker-settings-cap-item" }, import_react.createElement("span", { className: "superworker-settings-cap-key" }, t("settings.cap.tab"), ":"), import_react.createElement("span", { className: "superworker-settings-cap-tab" }, t(props.capability.tab))) : null, props.capability.skills !== void 0 && props.capability.skills.length > 0 ? import_react.createElement("span", { className: "superworker-settings-cap-item" }, import_react.createElement("span", { className: "superworker-settings-cap-key" }, t("settings.cap.skills"), ":"), props.capability.skills.map((skill) => import_react.createElement("code", {
 			key: skill,
 			className: "superworker-settings-cap-skill"
-		}, skill))) : null) : null, props.notice !== void 0 ? import_react.createElement("div", { className: "superworker-settings-cap-note" }, t(props.notice)) : null, props.children) : null);
+		}, skill))) : null) : null, props.notice !== void 0 ? import_react.createElement("div", { className: "superworker-settings-cap-note" }, t(props.notice)) : null, props.children);
 	}
 	function ModulesTree(props) {
 		const t = useT();
@@ -20673,17 +21139,65 @@ var SuperworkerUI = (function(exports) {
 		const pluginsAtFactory = factory.length === disabledSet.size && factory.every((id) => disabledSet.has(id));
 		const anyGlobalEntry = Object.values(entries).some((entry) => entry.layer === "global");
 		const atFactory = pluginsAtFactory && props.inboundDoor === PANEL_PREF_DEFAULTS.inboundDoor && props.requireExplicitModel === PANEL_PREF_DEFAULTS.requireExplicitModel && !anyGlobalEntry;
-		const issueInstalled = !disabledSet.has("issue");
-		const issueGated = gateOf("issue");
-		const issuePoolOn = configText(entries["issue_pool"]) === "on";
-		const reviewInstalled = !disabledSet.has("review");
-		const fileSplitInstalled = !disabledSet.has("file-split");
-		const fileSplitGated = gateOf("file-split");
-		const fileSplitOn = configText(entries["file_split"]) === "on";
-		const testAuditInstalled = !disabledSet.has("test-audit");
-		const testAuditGated = gateOf("test-audit");
-		const testAuditOn = configText(entries["test_audit"]) === "on";
-		const roundsZero = configText(entries["node_review_rounds"]) === "0";
+		const limitRowOf = (key, disabled) => knobRowOf({ key }, disabled);
+		const knobRowOf = (spec, disabled) => {
+			const known = KNOWN_CONFIG_ROWS[spec.key];
+			if (known === void 0) return null;
+			const shared = {
+				knob: spec.key,
+				label: spec.label ?? known.name ?? known.caption,
+				desc: spec.desc ?? known.caption,
+				entry: entries[spec.key],
+				machine: props.machine,
+				disabled
+			};
+			if (known.kind === "toggle") return import_react.createElement(SubSwitchRow, shared);
+			if (known.kind === "pick") return import_react.createElement(SubPickRow, {
+				...shared,
+				allowAutoUnset: spec.allowAutoUnset === true
+			});
+			if (known.kind !== "num") return null;
+			return import_react.createElement(SubNumberRow, {
+				...shared,
+				min: known.min ?? 1,
+				allowUnlimited: known.modeCount === true,
+				fixedWord: known.fixedWord
+			});
+		};
+		const pluginCardOf = (plugin) => {
+			const installed = !disabledSet.has(plugin.id);
+			const gated = gateOf(plugin.id);
+			const switchKey = plugin.switches.find((key) => entries[key] !== void 0);
+			const on = switchKey !== void 0 && configText(entries[switchKey]) === "on";
+			const rowDisabled = gated || !installed;
+			const limitDisabled = rowDisabled || plugin.limitWhenOn !== false && !on;
+			return import_react.createElement(CollapsibleModule, {
+				id: plugin.id,
+				title: t(plugin.face.title),
+				desc: t(plugin.face.desc),
+				capability: plugin.face.capability,
+				notice: gated ? "settings.cap.gated" : !installed ? "settings.cap.disabled" : void 0,
+				tag: plugin.face.tag,
+				gated,
+				canExpand: true,
+				rightControl: import_react.createElement(SwitchButton, {
+					checked: installed,
+					label: t(plugin.face.title),
+					disabled: gated,
+					pending: props.disabledPluginsPending,
+					onClick: () => togglePlugin(plugin.id)
+				})
+			}, import_react.createElement(SubSwitchRow, {
+				knob: switchKey ?? "",
+				label: plugin.face.act.name,
+				desc: plugin.face.act.desc,
+				entry: switchKey === void 0 ? void 0 : entries[switchKey],
+				machine: props.machine,
+				disabled: rowDisabled
+			}), limitRowOf(plugin.limit, limitDisabled), (plugin.extras ?? []).map((key) => import_react.createElement(import_react.Fragment, { key }, limitRowOf(key, limitDisabled))));
+		};
+		const kitPlugins = CONFIG_PLUGINS.filter((plugin) => plugin.parent !== void 0);
+		const standalonePlugins = CONFIG_PLUGINS.filter((plugin) => plugin.parent === void 0);
 		import_react.useEffect(() => {
 			if (!resetStarted || props.resetPending) return;
 			setResetStarted(false);
@@ -20730,59 +21244,10 @@ var SuperworkerUI = (function(exports) {
 			id: "core",
 			title: t("settings.core.name"),
 			desc: t("settings.core.desc"),
-			capability: { skills: ["/sw-route", "/sw-conduct"] },
+			capability: { skills: [ROUTE_SKILL, CONDUCT_SKILL] },
 			canExpand: true,
 			rightControl: import_react.createElement("span", { className: "superworker-settings-tag" }, t("settings.core.badge"))
-		}, import_react.createElement(SubPickRow, {
-			knob: "answer",
-			label: "settings.answer.label",
-			desc: "settings.answer.desc",
-			entry: entries["answer"],
-			machine: props.machine
-		}), import_react.createElement(SubNumberRow, {
-			knob: "node_review_rounds",
-			label: "config.row.node_review_rounds.name",
-			desc: "settings.defaults.review-rounds.desc",
-			entry: entries["node_review_rounds"],
-			machine: props.machine,
-			min: 0,
-			allowUnlimited: true,
-			fixedWord: "config.count.fixed"
-		}), import_react.createElement(SubPickRow, {
-			knob: "on_review_limit",
-			label: "config.row.on_review_limit.name",
-			desc: "settings.defaults.review-limit.desc",
-			entry: entries["on_review_limit"],
-			machine: props.machine,
-			disabled: roundsZero
-		}), import_react.createElement(SubNumberRow, {
-			knob: "max_agents",
-			label: "config.row.max_agents.name",
-			desc: "config.row.max_agents.caption",
-			entry: entries["max_agents"],
-			machine: props.machine,
-			min: 1
-		}), import_react.createElement(SubNumberRow, {
-			knob: "parallel",
-			label: "config.row.parallel.name",
-			desc: "config.row.parallel.caption",
-			entry: entries["parallel"],
-			machine: props.machine,
-			min: 1
-		}), import_react.createElement(SubPickRow, {
-			knob: "when_shelved",
-			label: "config.row.when_shelved.name",
-			desc: "config.row.when_shelved.caption",
-			entry: entries["when_shelved"],
-			machine: props.machine
-		}), import_react.createElement(SubPickRow, {
-			knob: "worktree_mode",
-			label: "config.row.worktree_mode.name",
-			desc: "config.row.worktree_mode.caption",
-			entry: entries["worktree_mode"],
-			machine: props.machine,
-			allowAutoUnset: true
-		})), import_react.createElement(CollapsibleModule, {
+		}, CORE_KNOB_ROWS.map((spec) => import_react.createElement(import_react.Fragment, { key: spec.key }, knobRowOf(spec, spec.waitsForNonZero !== void 0 && configText(entries[spec.waitsForNonZero]) === "0")))), import_react.createElement(CollapsibleModule, {
 			id: "instruction",
 			title: t("settings.plugin.instruction.name"),
 			desc: t("settings.plugin.instruction.desc"),
@@ -20811,37 +21276,7 @@ var SuperworkerUI = (function(exports) {
 				pending: props.disabledPluginsPending,
 				onClick: () => togglePlugin("spark")
 			})
-		}), import_react.createElement(CollapsibleModule, {
-			id: "review",
-			title: t("settings.plugin.review.name"),
-			desc: t("settings.plugin.review.desc"),
-			capability: { skills: ["/sw-review"] },
-			notice: !reviewInstalled ? "settings.cap.disabled" : void 0,
-			canExpand: true,
-			rightControl: import_react.createElement(SwitchButton, {
-				checked: reviewInstalled,
-				label: t("settings.plugin.review.name"),
-				pending: props.disabledPluginsPending,
-				onClick: () => togglePlugin("review")
-			})
-		}, import_react.createElement(SubSwitchRow, {
-			knob: "review_auto",
-			label: "settings.plugin.review.act.name",
-			desc: "settings.plugin.review.act.desc",
-			entry: entries["review_auto"],
-			machine: props.machine,
-			disabled: !reviewInstalled
-		}), import_react.createElement(SubNumberRow, {
-			knob: "max_review_rounds",
-			label: "config.row.max_review_rounds.name",
-			desc: "config.row.max_review_rounds.caption",
-			entry: entries["max_review_rounds"],
-			machine: props.machine,
-			min: 1,
-			allowUnlimited: true,
-			fixedWord: "config.count.custom",
-			disabled: !reviewInstalled
-		})), import_react.createElement("div", { className: "superworker-settings-adv-group" }, t("settings.advanced.group.code")), kitEntry !== void 0 ? import_react.createElement(CollapsibleModule, {
+		}), standalonePlugins.map((plugin) => import_react.createElement(import_react.Fragment, { key: plugin.id }, pluginCardOf(plugin))), import_react.createElement("div", { className: "superworker-settings-adv-group" }, t("settings.advanced.group.code")), kitEntry !== void 0 ? import_react.createElement(CollapsibleModule, {
 			id: "code",
 			title: t("settings.plugin.code.name"),
 			desc: t("settings.plugin.code.desc"),
@@ -20853,133 +21288,7 @@ var SuperworkerUI = (function(exports) {
 				pending: props.machine.pending.has("g:code"),
 				onClick: () => props.machine.write("code", kitOn ? "off" : "on")
 			})
-		}, import_react.createElement(SubPickRow, {
-			knob: "test_tier",
-			label: "config.row.test_tier.name",
-			desc: "config.row.test_tier.caption",
-			entry: entries["test_tier"],
-			machine: props.machine,
-			disabled: !kitOn
-		}), import_react.createElement(SubSwitchRow, {
-			knob: "doc_sync",
-			label: "config.row.doc_sync.name",
-			desc: "config.row.doc_sync.caption",
-			entry: entries["doc_sync"],
-			machine: props.machine,
-			disabled: !kitOn
-		})) : null, import_react.createElement(CollapsibleModule, {
-			id: "issue",
-			title: t("settings.plugin.issue.name"),
-			desc: t("settings.plugin.issue.desc"),
-			capability: {
-				tab: "view.issue",
-				skills: [
-					"/sw-issue-scan",
-					"/sw-issue-discuss",
-					"/sw-issue-repair"
-				]
-			},
-			notice: issueGated ? "settings.cap.gated" : !issueInstalled ? "settings.cap.disabled" : void 0,
-			gated: issueGated,
-			canExpand: true,
-			rightControl: import_react.createElement(SwitchButton, {
-				checked: issueInstalled,
-				label: t("settings.plugin.issue.name"),
-				disabled: issueGated,
-				pending: props.disabledPluginsPending,
-				onClick: () => togglePlugin("issue")
-			})
-		}, import_react.createElement(SubSwitchRow, {
-			knob: "issue_pool",
-			label: "settings.plugin.issue.act.name",
-			desc: "settings.plugin.issue.act.desc",
-			entry: entries["issue_pool"],
-			machine: props.machine,
-			disabled: issueGated || !issueInstalled
-		}), import_react.createElement(SubNumberRow, {
-			knob: "issue_pool_weight_limit",
-			label: "config.row.issue_pool_weight_limit.name",
-			desc: "config.row.issue_pool_weight_limit.caption",
-			entry: entries["issue_pool_weight_limit"],
-			machine: props.machine,
-			min: 1,
-			disabled: issueGated || !issueInstalled || !issuePoolOn
-		})), import_react.createElement(CollapsibleModule, {
-			id: "test-audit",
-			title: t("settings.plugin.test-audit.name"),
-			desc: t("settings.plugin.test-audit.desc"),
-			capability: { skills: ["/sw-test-audit"] },
-			notice: testAuditGated ? "settings.cap.gated" : !testAuditInstalled ? "settings.cap.disabled" : void 0,
-			tag: "updated",
-			gated: testAuditGated,
-			canExpand: true,
-			rightControl: import_react.createElement(SwitchButton, {
-				checked: testAuditInstalled,
-				label: t("settings.plugin.test-audit.name"),
-				disabled: testAuditGated,
-				pending: props.disabledPluginsPending,
-				onClick: () => togglePlugin("test-audit")
-			})
-		}, import_react.createElement(SubSwitchRow, {
-			knob: "test_audit",
-			label: "settings.plugin.test-audit.act.name",
-			desc: "settings.plugin.test-audit.act.desc",
-			entry: entries["test_audit"],
-			machine: props.machine,
-			disabled: testAuditGated || !testAuditInstalled
-		}), import_react.createElement(SubNumberRow, {
-			knob: "test_seconds_limit",
-			label: "config.row.test_seconds_limit.name",
-			desc: "config.row.test_seconds_limit.caption",
-			entry: entries["test_seconds_limit"],
-			machine: props.machine,
-			min: 1,
-			disabled: testAuditGated || !testAuditInstalled || !testAuditOn
-		}), import_react.createElement(SubPickRow, {
-			knob: "test_audit_delete",
-			label: "config.row.test_audit_delete.name",
-			desc: "config.row.test_audit_delete.caption",
-			entry: entries["test_audit_delete"],
-			machine: props.machine,
-			disabled: testAuditGated || !testAuditInstalled || !testAuditOn
-		}), import_react.createElement(SubSwitchRow, {
-			knob: "test_audit_split",
-			label: "config.row.test_audit_split.name",
-			desc: "config.row.test_audit_split.caption",
-			entry: entries["test_audit_split"],
-			machine: props.machine,
-			disabled: testAuditGated || !testAuditInstalled || !testAuditOn
-		})), import_react.createElement(CollapsibleModule, {
-			id: "file-split",
-			title: t("settings.plugin.file-split.name"),
-			desc: t("settings.plugin.file-split.desc"),
-			capability: { skills: ["/sw-split"] },
-			notice: fileSplitGated ? "settings.cap.gated" : !fileSplitInstalled ? "settings.cap.disabled" : void 0,
-			gated: fileSplitGated,
-			canExpand: true,
-			rightControl: import_react.createElement(SwitchButton, {
-				checked: fileSplitInstalled,
-				label: t("settings.plugin.file-split.name"),
-				disabled: fileSplitGated,
-				pending: props.disabledPluginsPending,
-				onClick: () => togglePlugin("file-split")
-			})
-		}, import_react.createElement(SubSwitchRow, {
-			knob: "file_split",
-			label: "settings.plugin.file-split.act.name",
-			desc: "settings.plugin.file-split.act.desc",
-			entry: entries["file_split"],
-			machine: props.machine,
-			disabled: fileSplitGated || !fileSplitInstalled
-		}), import_react.createElement(SubNumberRow, {
-			knob: "split_line_threshold",
-			label: "config.row.split_line_threshold.name",
-			desc: "config.row.split_line_threshold.caption",
-			entry: entries["split_line_threshold"],
-			machine: props.machine,
-			min: 1,
-			disabled: fileSplitGated || !fileSplitInstalled || !fileSplitOn
-		})), props.machine.failure === null ? null : import_react.createElement("p", {
+		}, KIT_KNOB_ROWS.map((spec) => import_react.createElement(import_react.Fragment, { key: spec.key }, knobRowOf(spec, !kitOn)))) : null, kitPlugins.map((plugin) => import_react.createElement(import_react.Fragment, { key: plugin.id }, pluginCardOf(plugin))), props.machine.failure === null ? null : import_react.createElement("p", {
 			className: "superworker-settings-msg",
 			role: "status"
 		}, failureWord(t, props.machine.failure)), import_react.createElement("div", { className: "superworker-settings-adv-footer" }, import_react.createElement("span", { className: "superworker-settings-adv-note" }, t("settings.advanced.footer")), import_react.createElement("button", {
@@ -21020,12 +21329,8 @@ var SuperworkerUI = (function(exports) {
 		}, t("settings.reset.confirm.apply")))) : null);
 	}
 	//#endregion
-	//#region src/client/config.tsx
+	//#region src/client/views/config.tsx
 	const PROJECT_SCOPES = ["project", "line"];
-	const ALL_SCOPE_WORDS = {
-		global: "config.scope.global",
-		...SCOPE_WORDS
-	};
 	const CFG_WIDTH_STEP = 24;
 	const CFG_WIDTH_BIG = 48;
 	function configLockPrefix(scope, line) {
@@ -21034,191 +21339,41 @@ var SuperworkerUI = (function(exports) {
 	function configLockKey(scope, line, key) {
 		return `${configLockPrefix(scope, line)}${key}`;
 	}
-	const LINE_STATE_WORDS = {
-		running: "config.line.state.running",
-		waiting: "config.line.state.waiting",
-		paused: "config.line.state.paused",
-		archived: "config.line.state.archived",
-		idle: "config.line.state.idle"
-	};
 	function ConfigPane(props) {
 		const { port, sessionId, workspaceRoot, noNodes, active, cycles, disabledPlugins = [], width, onWidth, onWidthCommit, includeGlobal = false } = props;
 		const panelHost = props.host ?? "dsh";
 		const t = useT();
-		const [load, setLoad] = import_react.useState({ phase: "loading" });
 		const [scope, setScope] = import_react.useState(includeGlobal && noNodes ? "global" : "project");
-		const [tick, setTick] = import_react.useState(0);
 		const [picked, setPicked] = import_react.useState(null);
 		const line = picked !== null && cycles.some((one) => one.id === picked) ? picked : (cycles.find((one) => one.state === "running") ?? cycles.find((one) => one.state === "waiting") ?? cycles[cycles.length - 1])?.id ?? null;
 		const enabledScopes = includeGlobal ? noNodes ? ["global"] : cycles.length > 0 ? ["global", ...PROJECT_SCOPES] : ["global", "project"] : cycles.length > 0 ? PROJECT_SCOPES : ["project"];
 		const displayedScopes = includeGlobal ? ["global", ...PROJECT_SCOPES] : enabledScopes;
 		const scopeNow = enabledScopes.includes(scope) ? scope : enabledScopes[0];
 		const projectScope = scopeNow === "line" ? "line" : "project";
-		const locks = useWriteLocks();
-		const readEpoch = import_react.useRef(0);
-		const waitingRead = import_react.useRef(new Map());
-		const currentPrefix = configLockPrefix(projectScope, line);
-		const pendingKeys = import_react.useMemo(() => {
-			const out = new Set();
-			for (const key of locks.pending) if (key.startsWith(currentPrefix)) out.add(key.slice(currentPrefix.length));
-			return out;
-		}, [locks.pending, currentPrefix]);
-		const said = import_react.useRef(null);
-		const speak = import_react.useRef(props.onNote);
-		import_react.useEffect(() => {
-			speak.current = props.onNote;
-		}, [props.onNote]);
-		const note = import_react.useCallback((next) => {
-			speak.current(next);
-		}, []);
-		const [lineLoad, setLineLoad] = import_react.useState(null);
-		const releaseReadBack = import_react.useCallback((prefix, startedAt) => {
-			for (const [token, entry] of waitingRead.current) {
-				if (entry.prefix !== prefix || entry.epoch > startedAt) continue;
-				waitingRead.current.delete(token);
-				locks.release(token);
-			}
-		}, [locks.release]);
-		const readInto = import_react.useCallback((read, land, prefix, startedAt) => {
-			let live = true;
-			read().then((reading) => {
-				if (!live) return;
-				land({
-					phase: "ok",
-					reading
-				});
-				if (reading.ok) {
-					releaseReadBack(prefix, startedAt);
-					const held = said.current;
-					if (held !== null && held.who === "read") {
-						said.current = null;
-						note((line) => line === held.note ? null : line);
-					}
-				} else {
-					said.current = {
-						who: "read",
-						note: {
-							kind: "failure",
-							failure: reading.refusal ?? { code: "config-unreadable" }
-						}
-					};
-					note(said.current.note);
-				}
-			}, (error) => {
-				if (!live) return;
-				land({
-					phase: "failed",
-					failure: failureOf(error)
-				});
-			});
-			return () => {
-				live = false;
-			};
-		}, [note, releaseReadBack]);
-		import_react.useEffect(() => {
-			if (noNodes || !active || sessionId.length === 0 || scopeNow === "global") return void 0;
-			return readInto(() => port.readConfig(sessionId, workspaceRoot), setLoad, configLockPrefix("project", null), readEpoch.current);
-		}, [
+		const { load, lineLoad, revision, pendingKeys, send, writeProject, writeLine } = useConfigLoadsWithWrite({
+			port,
+			sessionId,
+			workspaceRoot,
 			noNodes,
 			active,
-			sessionId,
-			workspaceRoot,
-			scopeNow,
-			port,
-			tick,
-			readInto
-		]);
-		import_react.useEffect(() => {
-			if (noNodes || !active || sessionId.length === 0 || scopeNow !== "line" || line === null) return void 0;
-			return readInto(() => port.readLineConfig(sessionId, workspaceRoot, line), (next) => setLineLoad({
-				line,
-				load: next
-			}), configLockPrefix("line", line), readEpoch.current);
-		}, [
-			noNodes,
-			active,
-			sessionId,
-			workspaceRoot,
-			port,
-			scopeNow,
+			scope: scopeNow,
 			line,
-			tick,
-			readInto
-		]);
-		const afterWrite = import_react.useCallback((left) => {
-			if (left === null) {
-				const held = said.current;
-				said.current = null;
-				if (held !== null) note((line) => line === held.note ? null : line);
-				return;
-			}
-			said.current = left.kind === "failure" ? {
-				who: "write",
-				note: left
-			} : null;
-			note(left);
-		}, [note]);
-		const send = import_react.useCallback((write, lockKeys, target) => {
-			let token = null;
-			token = locks.start(lockKeys, () => {
-				if (token !== null) waitingRead.current.delete(token);
-				afterWrite({
-					kind: "failure",
-					failure: { code: "config-write-failed" }
-				});
-			});
-			if (token === null) return;
-			writeToNote(write, {
-				note: afterWrite,
-				after: (landed) => {
-					if (landed) {
-						const epoch = readEpoch.current + 1;
-						readEpoch.current = epoch;
-						if (locks.active(token)) waitingRead.current.set(token, {
-							prefix: configLockPrefix(target.scope, target.line),
-							epoch
-						});
-					} else locks.release(token);
-					setTick((round) => round + 1);
-				}
-			});
-		}, [
-			afterWrite,
-			locks.active,
-			locks.release,
-			locks.start
-		]);
-		const writeProject = import_react.useCallback((key, next, host) => {
-			send(() => next === null ? port.unsetConfig(sessionId, workspaceRoot, key, host ?? "") : port.setConfig(sessionId, workspaceRoot, key, next), [configLockKey("project", null, key)], {
-				scope: "project",
-				line: null
-			});
-		}, [
-			port,
-			sessionId,
-			workspaceRoot,
-			send
-		]);
-		const writeLine = import_react.useCallback((key, value, host) => {
-			if (line === null) return;
-			send(() => value === null ? port.unsetLineConfig(sessionId, workspaceRoot, line, key, host ?? "") : port.setLineConfig(sessionId, workspaceRoot, line, key, value), [configLockKey("line", line, key)], {
-				scope: "line",
-				line
-			});
-		}, [
-			port,
-			sessionId,
-			workspaceRoot,
-			line,
-			send
-		]);
+			onNote: props.onNote
+		});
 		const reading = load.phase === "ok" && load.reading.ok ? load.reading : null;
 		const lineReading = lineLoad !== null && lineLoad.line === line && lineLoad.load.phase === "ok" && lineLoad.load.reading.ok ? lineLoad.load.reading : null;
 		const page = scopeNow === "line" ? lineReading === null ? null : configPageOf("line", lineReading.entries) : reading === null ? null : configPageOf("project", reading.entries);
 		const entries = scopeNow === "line" ? lineReading?.entries ?? {} : reading?.entries ?? {};
-		const globalEntries = scopeNow === "project" ? reading?.globalEntries : void 0;
-		const routes = scopeNow === "line" ? lineReading?.routes ?? [] : reading?.routes ?? [];
-		const write = scopeNow === "line" ? writeLine : writeProject;
+		const wiring = {
+			entries,
+			globalEntries: scopeNow === "project" ? reading?.globalEntries : void 0,
+			routes: scopeNow === "line" ? lineReading?.routes ?? [] : reading?.routes ?? [],
+			host: panelHost,
+			revision,
+			scope: projectScope,
+			pendingKeys,
+			write: scopeNow === "line" ? writeLine : writeProject
+		};
 		const held = cycles.find((one) => one.id === line) ?? null;
 		const standing = scopeNow === "project" && reading !== null && reading.ok ? reading.preset ?? null : null;
 		const notice = standing === null ? null : presetStandingWords(t, standing);
@@ -21296,24 +21451,10 @@ var SuperworkerUI = (function(exports) {
 			block: "common",
 			title: t(scopeNow === "line" ? "config.section.line.common" : "config.section.common"),
 			rows: page.common,
-			entries,
-			globalEntries,
-			routes,
-			host: panelHost,
-			revision: tick,
-			scope: projectScope,
-			pendingKeys,
-			write
+			wiring
 		}) : null, import_react.createElement(ModulesSection, {
 			page,
-			entries,
-			globalEntries,
-			routes,
-			host: panelHost,
-			revision: tick,
-			scope: projectScope,
-			pendingKeys,
-			write
+			wiring
 		})))), import_react.createElement(ConfigGrip, {
 			side: "right",
 			width,
@@ -21321,22 +21462,171 @@ var SuperworkerUI = (function(exports) {
 			onWidthCommit
 		})));
 	}
+	function useConfigLoadsWithWrite(options) {
+		const { port, sessionId, workspaceRoot, noNodes, active, scope, line } = options;
+		const locks = useWriteLocks();
+		const readback = useWriteReadback(locks);
+		const [load, setLoad] = import_react.useState({ phase: "loading" });
+		const [lineLoad, setLineLoad] = import_react.useState(null);
+		const [revision, setRevision] = import_react.useState(0);
+		const currentPrefix = configLockPrefix(scope === "line" ? "line" : "project", line);
+		const pendingKeys = import_react.useMemo(() => {
+			const out = new Set();
+			for (const key of locks.pending) if (key.startsWith(currentPrefix)) out.add(key.slice(currentPrefix.length));
+			return out;
+		}, [locks.pending, currentPrefix]);
+		const said = import_react.useRef(null);
+		const speak = import_react.useRef(options.onNote);
+		import_react.useEffect(() => {
+			speak.current = options.onNote;
+		}, [options.onNote]);
+		const note = import_react.useCallback((next) => {
+			speak.current(next);
+		}, []);
+		const readInto = import_react.useCallback((read, land, prefix, startedAt) => {
+			let live = true;
+			read().then((reading) => {
+				if (!live) return;
+				land({
+					phase: "ok",
+					reading
+				});
+				if (reading.ok) {
+					readback.settle(prefix, startedAt);
+					const held = said.current;
+					if (held !== null && held.who === "read") {
+						said.current = null;
+						note((onLine) => onLine === held.note ? null : onLine);
+					}
+				} else {
+					said.current = {
+						who: "read",
+						note: {
+							kind: "failure",
+							failure: reading.refusal ?? { code: "config-unreadable" }
+						}
+					};
+					note(said.current.note);
+				}
+			}, (error) => {
+				if (!live) return;
+				land({
+					phase: "failed",
+					failure: failureOf(error)
+				});
+			});
+			return () => {
+				live = false;
+			};
+		}, [note, readback]);
+		import_react.useEffect(() => {
+			if (noNodes || !active || sessionId.length === 0 || scope === "global") return void 0;
+			return readInto(() => port.readConfig(sessionId, workspaceRoot), setLoad, configLockPrefix("project", null), readback.startedAt());
+		}, [
+			noNodes,
+			active,
+			sessionId,
+			workspaceRoot,
+			scope,
+			port,
+			revision,
+			readInto,
+			readback
+		]);
+		import_react.useEffect(() => {
+			if (noNodes || !active || sessionId.length === 0 || scope !== "line" || line === null) return void 0;
+			return readInto(() => port.readLineConfig(sessionId, workspaceRoot, line), (next) => setLineLoad({
+				line,
+				load: next
+			}), configLockPrefix("line", line), readback.startedAt());
+		}, [
+			noNodes,
+			active,
+			sessionId,
+			workspaceRoot,
+			port,
+			scope,
+			line,
+			revision,
+			readInto,
+			readback
+		]);
+		const afterWrite = import_react.useCallback((left) => {
+			if (left === null) {
+				const held = said.current;
+				said.current = null;
+				if (held !== null) note((onLine) => onLine === held.note ? null : onLine);
+				return;
+			}
+			said.current = left.kind === "failure" ? {
+				who: "write",
+				note: left
+			} : null;
+			note(left);
+		}, [note]);
+		const send = import_react.useCallback((write, lockKeys, target) => {
+			let token = null;
+			token = locks.start(lockKeys, () => {
+				if (token !== null) readback.forget(token);
+				afterWrite({
+					kind: "failure",
+					failure: { code: "config-write-failed" }
+				});
+			});
+			if (token === null) return;
+			writeToNote(write, {
+				note: afterWrite,
+				after: (landed) => {
+					if (landed) readback.arm(token, configLockPrefix(target.scope, target.line));
+					else locks.release(token);
+					setRevision((round) => round + 1);
+				}
+			});
+		}, [
+			afterWrite,
+			locks.active,
+			locks.release,
+			locks.start,
+			readback
+		]);
+		return {
+			load,
+			lineLoad,
+			revision,
+			pendingKeys,
+			send,
+			writeProject: import_react.useCallback((key, next, host) => {
+				send(() => next === null ? port.unsetConfig(sessionId, workspaceRoot, key, host ?? "") : port.setConfig(sessionId, workspaceRoot, key, next), [configLockKey("project", null, key)], {
+					scope: "project",
+					line: null
+				});
+			}, [
+				port,
+				sessionId,
+				workspaceRoot,
+				send
+			]),
+			writeLine: import_react.useCallback((key, value, host) => {
+				if (line === null) return;
+				send(() => value === null ? port.unsetLineConfig(sessionId, workspaceRoot, line, key, host ?? "") : port.setLineConfig(sessionId, workspaceRoot, line, key, value), [configLockKey("line", line, key)], {
+					scope: "line",
+					line
+				});
+			}, [
+				port,
+				sessionId,
+				workspaceRoot,
+				line,
+				send
+			])
+		};
+	}
 	function ConfigTokenRow(props) {
-		const t = useT();
-		const footprint = estimateTokenFootprint(props.disabledPlugins, props.entries);
-		const fillStyle = { "--superworker-token-pct": `${footprint.pct}%` };
-		return import_react.createElement("div", {
-			className: "superworker-cfgband-token",
-			"data-level": String(footprint.level),
-			role: "status",
-			"aria-label": t("settings.token.label")
-		}, import_react.createElement("span", { className: "superworker-cfgband-token-label" }, t("settings.token.label")), import_react.createElement("div", {
-			className: "superworker-cfgband-token-track",
-			"aria-hidden": "true"
-		}, import_react.createElement("div", {
-			className: "superworker-cfgband-token-fill",
-			style: fillStyle
-		}), import_react.createElement("div", { className: "superworker-cfgband-token-ticks" }, import_react.createElement("span", { className: "superworker-cfgband-token-tick is-t1" }), import_react.createElement("span", { className: "superworker-cfgband-token-tick is-t2" }), import_react.createElement("span", { className: "superworker-cfgband-token-tick is-t3" }), import_react.createElement("span", { className: "superworker-cfgband-token-tick is-t4" }))), import_react.createElement("span", { className: "superworker-cfgband-token-level" }, t(TOKEN_LEVEL_KEYS[footprint.level])));
+		return import_react.createElement(TokenFootprintBar, {
+			face: "superworker-cfgband-token",
+			disabledPlugins: props.disabledPlugins,
+			entries: props.entries
+		});
 	}
 	function ConfigGrip(props) {
 		const t = useT();
@@ -21356,6 +21646,23 @@ var SuperworkerUI = (function(exports) {
 			resetTo: 920
 		});
 	}
+	function Rows(props) {
+		return import_react.createElement(import_react.Fragment, null, props.rows.map((row) => import_react.createElement(Row, {
+			key: row.key,
+			row,
+			entry: props.wiring.entries[row.key],
+			entries: props.wiring.entries,
+			globalEntry: props.wiring.globalEntries?.[row.key],
+			routes: props.wiring.routes,
+			host: props.wiring.host,
+			revision: props.wiring.revision,
+			idPrefix: "cfg-note",
+			scope: props.wiring.scope,
+			dimmed: props.dimmedOf?.(row),
+			pending: props.wiring.pendingKeys.has(row.key),
+			write: props.wiring.write
+		})));
+	}
 	function Section(props) {
 		return import_react.createElement("section", {
 			className: "superworker-cfgsec",
@@ -21363,120 +21670,71 @@ var SuperworkerUI = (function(exports) {
 		}, import_react.createElement("header", { className: "superworker-cfgsechead" }, import_react.createElement("h2", { className: "superworker-cfgsecname" }, props.title), import_react.createElement("span", {
 			className: "superworker-cfgserule",
 			"aria-hidden": "true"
-		})), import_react.createElement("div", { className: "superworker-cfgrows" }, props.rows.map((row) => import_react.createElement(Row, {
-			key: row.key,
-			row,
-			entry: props.entries[row.key],
-			entries: props.entries,
-			globalEntry: props.globalEntries?.[row.key],
-			routes: props.routes,
-			host: props.host,
-			revision: props.revision,
-			idPrefix: "cfg-note",
-			scope: props.scope,
-			pending: props.pendingKeys.has(row.key),
-			write: props.write
-		}))));
+		})), import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
+			rows: props.rows,
+			wiring: props.wiring
+		})));
 	}
 	function countOverriddenKeys(keys, entries, scope, globalEntries) {
 		let count = 0;
 		for (const key of keys) if (overriddenOn(entries[key], scope, globalEntries?.[key])) count += 1;
 		return count;
 	}
-	function ModuleChevron() {
-		return import_react.createElement("svg", {
-			className: "superworker-cfgmod-chevron",
-			viewBox: "0 0 16 16",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", { d: "M6 4l4 4-4 4" }));
-	}
 	function ModuleCard(props) {
 		const t = useT();
-		const [expanded, setExpanded] = import_react.useState(false);
-		const bodyId = import_react.useId();
-		const isOpen = expanded && props.canExpand;
-		const onHeadClick = (event) => {
-			if (!props.canExpand) return;
-			const target = event.target;
-			if (target !== null && target.closest("button, input, select, a, label") !== null) return;
-			setExpanded((open) => !open);
-		};
-		return import_react.createElement("div", {
-			className: `superworker-cfgmod${isOpen ? " is-open" : ""}${!props.canExpand ? " is-collapsed-locked" : ""}`,
-			"data-block": props.block
-		}, import_react.createElement("div", {
-			className: `superworker-cfgmod-head${props.canExpand ? " is-clickable" : ""}`,
-			onClick: onHeadClick
-		}, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-cfgmod-chevbtn",
-			"aria-expanded": props.canExpand ? isOpen : void 0,
-			"aria-controls": props.canExpand ? bodyId : void 0,
-			"aria-label": props.title,
-			disabled: !props.canExpand,
-			onClick: () => {
-				if (props.canExpand) setExpanded((open) => !open);
-			}
-		}, import_react.createElement(ModuleChevron, null)), import_react.createElement("div", { className: "superworker-cfgmod-title" }, import_react.createElement("span", { className: "superworker-cfgadvname" }, props.title), import_react.createElement("span", { className: "superworker-cfgadvcaption" }, props.desc)), import_react.createElement("div", { className: "superworker-cfgmod-end" }, props.overrideCount !== void 0 && props.overrideCount > 0 ? import_react.createElement("span", { className: "superworker-cfgmod-override-pill" }, t("config.section.line.overridden", { count: String(props.overrideCount) })) : null, props.rightControl)), isOpen && props.children !== void 0 ? import_react.createElement("div", {
-			className: "superworker-cfgmod-body",
-			id: bodyId
-		}, props.children) : null);
+		return import_react.createElement(CollapseCard, {
+			cardClass: "superworker-cfgmod",
+			headClass: "superworker-cfgmod-head",
+			chevronClass: "superworker-cfgmod-chevbtn",
+			bodyClass: "superworker-cfgmod-body",
+			chevronFace: () => import_react.createElement(ChevronMark, { className: "superworker-cfgmod-chevron" }),
+			chevronLabel: props.title,
+			canExpand: props.canExpand,
+			hasBody: props.children !== void 0,
+			lockedClass: " is-collapsed-locked",
+			cardData: { "data-block": props.block },
+			title: import_react.createElement("div", { className: "superworker-cfgmod-title" }, import_react.createElement("span", { className: "superworker-cfgadvname" }, props.title), import_react.createElement("span", { className: "superworker-cfgadvcaption" }, props.desc)),
+			right: import_react.createElement("div", { className: "superworker-cfgmod-end" }, props.overrideCount !== void 0 && props.overrideCount > 0 ? import_react.createElement("span", { className: "superworker-cfgmod-override-pill" }, t("config.section.line.overridden", { count: String(props.overrideCount) })) : null, props.rightControl)
+		}, props.children);
 	}
 	function PluginPairRows(props) {
 		const { switchRow, limitRow } = props.pair;
-		const switchEntry = props.entries[switchRow.key];
+		const switchEntry = props.wiring.entries[switchRow.key];
 		const showInlineLimit = limitRow !== null && switchEntry?.value === "on";
-		return import_react.createElement("div", { className: "superworker-cfgmod-pair" }, import_react.createElement(Row, {
-			row: switchRow,
-			entry: switchEntry,
-			entries: props.entries,
-			globalEntry: props.globalEntries?.[switchRow.key],
-			routes: props.routes,
-			host: props.host,
-			revision: props.revision,
-			idPrefix: "cfg-note",
-			scope: props.scope,
-			pending: props.pendingKeys.has(switchRow.key),
-			write: props.write
-		}), showInlineLimit ? import_react.createElement("div", { className: "superworker-cfgmod-inline-sub" }, import_react.createElement(Row, {
-			row: limitRow,
-			entry: props.entries[limitRow.key],
-			entries: props.entries,
-			globalEntry: props.globalEntries?.[limitRow.key],
-			routes: props.routes,
-			host: props.host,
-			revision: props.revision,
-			idPrefix: "cfg-note",
-			scope: props.scope,
-			pending: props.pendingKeys.has(limitRow.key),
-			write: props.write
+		return import_react.createElement("div", { className: "superworker-cfgmod-pair" }, import_react.createElement(Rows, {
+			rows: [switchRow],
+			wiring: props.wiring
+		}), showInlineLimit ? import_react.createElement("div", { className: "superworker-cfgmod-inline-sub" }, import_react.createElement(Rows, {
+			rows: [limitRow],
+			wiring: props.wiring
 		})) : null);
 	}
 	function ModulesSection(props) {
 		const t = useT();
 		const { modules } = props.page;
+		const { entries, scope, globalEntries, pendingKeys, write } = props.wiring;
 		const hasKit = modules.kitSwitch !== null || modules.kitKnobs.length > 0 || modules.kitPlugins.length > 0;
 		const hasReview = modules.reviewRows.length > 0 || modules.acceptance !== null;
 		const hasGeneral = modules.generalRows.length > 0;
 		if (!hasKit && !hasReview && !hasGeneral) return null;
 		const kitSwitch = modules.kitSwitch;
-		const kitEntry = kitSwitch === null ? void 0 : props.entries[kitSwitch.key];
+		const kitEntry = kitSwitch === null ? void 0 : entries[kitSwitch.key];
 		const kitOn = kitEntry === void 0 || kitEntry.value === "on";
-		const kitOverridden = kitSwitch !== null && overriddenOn(kitEntry, props.scope, props.globalEntries?.[kitSwitch.key]);
+		const kitOverridden = kitSwitch !== null && overriddenOn(kitEntry, scope, globalEntries?.[kitSwitch.key]);
 		const kitBodyCount = modules.kitKnobs.length + modules.kitPlugins.length;
 		const kitKeys = [
 			...kitSwitch ? [kitSwitch.key] : [],
 			...modules.kitKnobs.map((row) => row.key),
 			...modules.kitPlugins.flatMap((pair) => pair.limitRow ? [pair.switchRow.key, pair.limitRow.key] : [pair.switchRow.key])
 		];
-		const kitOverrideCount = props.scope === "line" ? countOverriddenKeys(kitKeys, props.entries, props.scope, props.globalEntries) : 0;
+		const kitOverrideCount = scope === "line" ? countOverriddenKeys(kitKeys, entries, scope, globalEntries) : 0;
 		const reviewKeys = [...modules.reviewRows.map((row) => row.key), ...modules.acceptance ? modules.acceptance.limitRow ? [modules.acceptance.switchRow.key, modules.acceptance.limitRow.key] : [modules.acceptance.switchRow.key] : []];
-		const reviewOverrideCount = props.scope === "line" ? countOverriddenKeys(reviewKeys, props.entries, props.scope, props.globalEntries) : 0;
-		const roundsZero = props.entries["node_review_rounds"]?.value === "0";
+		const reviewOverrideCount = scope === "line" ? countOverriddenKeys(reviewKeys, entries, scope, globalEntries) : 0;
+		const roundsZero = entries["node_review_rounds"]?.value === "0";
 		return import_react.createElement("section", {
 			className: "superworker-cfgsec",
 			"data-block": "modules"
-		}, import_react.createElement("header", { className: "superworker-cfgsechead" }, import_react.createElement("h2", { className: "superworker-cfgsecname" }, t(props.scope === "line" ? "config.section.line.modules" : "config.section.modules")), import_react.createElement("span", {
+		}, import_react.createElement("header", { className: "superworker-cfgsechead" }, import_react.createElement("h2", { className: "superworker-cfgsecname" }, t(scope === "line" ? "config.section.line.modules" : "config.section.modules")), import_react.createElement("span", {
 			className: "superworker-cfgserule",
 			"aria-hidden": "true"
 		})), import_react.createElement("div", { className: "superworker-cfgmods" }, hasKit ? import_react.createElement(ModuleCard, {
@@ -21488,89 +21746,45 @@ var SuperworkerUI = (function(exports) {
 			rightControl: kitSwitch === null ? void 0 : import_react.createElement("div", { className: "superworker-cfgmod-kitctrl" }, kitOverridden ? import_react.createElement("button", {
 				type: "button",
 				className: "superworker-cfgreset",
-				"aria-disabled": props.pendingKeys.has(kitSwitch.key) ? true : void 0,
-				"aria-busy": props.pendingKeys.has(kitSwitch.key) ? true : void 0,
-				onClick: () => props.write(kitSwitch.key, null)
-			}, t(props.scope === "project" ? "config.action.reset" : "config.action.inherit")) : null, import_react.createElement(Toggle, {
+				"aria-disabled": pendingKeys.has(kitSwitch.key) ? true : void 0,
+				"aria-busy": pendingKeys.has(kitSwitch.key) ? true : void 0,
+				onClick: () => write(kitSwitch.key, null)
+			}, t(scope === "project" ? "config.action.reset" : "config.action.inherit")) : null, import_react.createElement(Toggle, {
 				row: kitSwitch,
 				entry: kitEntry,
 				noteId: `cfg-note-${kitSwitch.key}`,
-				pending: props.pendingKeys.has(kitSwitch.key),
-				write: props.write
+				pending: pendingKeys.has(kitSwitch.key),
+				write
 			}))
-		}, modules.kitKnobs.length > 0 ? import_react.createElement("div", { className: "superworker-cfgrows" }, modules.kitKnobs.map((row) => import_react.createElement(Row, {
-			key: row.key,
-			row,
-			entry: props.entries[row.key],
-			entries: props.entries,
-			globalEntry: props.globalEntries?.[row.key],
-			routes: props.routes,
-			host: props.host,
-			revision: props.revision,
-			idPrefix: "cfg-note",
-			scope: props.scope,
-			pending: props.pendingKeys.has(row.key),
-			write: props.write
-		}))) : null, modules.kitPlugins.map((pair) => import_react.createElement(PluginPairRows, {
+		}, modules.kitKnobs.length > 0 ? import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
+			rows: modules.kitKnobs,
+			wiring: props.wiring
+		})) : null, modules.kitPlugins.map((pair) => import_react.createElement(PluginPairRows, {
 			key: pair.switchRow.key,
 			pair,
-			entries: props.entries,
-			globalEntries: props.globalEntries,
-			routes: props.routes,
-			host: props.host,
-			revision: props.revision,
-			scope: props.scope,
-			pendingKeys: props.pendingKeys,
-			write: props.write
+			wiring: props.wiring
 		}))) : null, hasReview ? import_react.createElement(ModuleCard, {
 			block: "review",
 			title: t("config.section.node-review"),
 			desc: t("config.section.node-review.desc"),
 			canExpand: true,
 			overrideCount: reviewOverrideCount
-		}, modules.reviewRows.length > 0 ? import_react.createElement("div", { className: "superworker-cfgrows" }, modules.reviewRows.map((row) => import_react.createElement(Row, {
-			key: row.key,
-			row,
-			entry: props.entries[row.key],
-			entries: props.entries,
-			globalEntry: props.globalEntries?.[row.key],
-			routes: props.routes,
-			host: props.host,
-			revision: props.revision,
-			idPrefix: "cfg-note",
-			scope: props.scope,
-			dimmed: row.key === "on_review_limit" && roundsZero,
-			pending: props.pendingKeys.has(row.key),
-			write: props.write
-		}))) : null, modules.acceptance === null ? null : import_react.createElement(PluginPairRows, {
+		}, modules.reviewRows.length > 0 ? import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
+			rows: modules.reviewRows,
+			wiring: props.wiring,
+			dimmedOf: (row) => row.key === "on_review_limit" && roundsZero
+		})) : null, modules.acceptance === null ? null : import_react.createElement(PluginPairRows, {
 			pair: modules.acceptance,
-			entries: props.entries,
-			globalEntries: props.globalEntries,
-			routes: props.routes,
-			host: props.host,
-			revision: props.revision,
-			scope: props.scope,
-			pendingKeys: props.pendingKeys,
-			write: props.write
+			wiring: props.wiring
 		})) : null, hasGeneral ? import_react.createElement(ModuleCard, {
 			block: "general",
 			title: t("config.section.general"),
 			desc: t("config.section.general.desc"),
 			canExpand: true
-		}, import_react.createElement("div", { className: "superworker-cfgrows" }, modules.generalRows.map((row) => import_react.createElement(Row, {
-			key: row.key,
-			row,
-			entry: props.entries[row.key],
-			entries: props.entries,
-			globalEntry: props.globalEntries?.[row.key],
-			routes: props.routes,
-			host: props.host,
-			revision: props.revision,
-			idPrefix: "cfg-note",
-			scope: props.scope,
-			pending: props.pendingKeys.has(row.key),
-			write: props.write
-		})))) : null));
+		}, import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
+			rows: modules.generalRows,
+			wiring: props.wiring
+		}))) : null));
 	}
 	function Row(props) {
 		const t = useT();
@@ -21771,18 +21985,17 @@ var SuperworkerUI = (function(exports) {
 			pending: props.pending,
 			onCommit: (typed) => {
 				if (props.pending) return true;
-				if (typed.length === 0) {
-					if (!props.overridden) return false;
-					props.write(props.row.key, null);
-					return true;
-				}
-				if (!/^\d+$/u.test(typed)) return false;
-				const whole = Number(typed);
-				if (!Number.isSafeInteger(whole) || whole < floor) return false;
-				const value = String(whole);
-				if (value === held) return true;
-				props.write(props.row.key, value);
-				return true;
+				return wholeCountCommit({
+					typed,
+					held,
+					floor,
+					empty: () => {
+						if (!props.overridden) return false;
+						props.write(props.row.key, null);
+						return true;
+					},
+					write: (value) => props.write(props.row.key, value)
+				});
 			}
 		});
 	}
@@ -21865,7 +22078,7 @@ var SuperworkerUI = (function(exports) {
 		}), held === null ? null : import_react.createElement("span", { className: `superworker-linehead-state${stateClass}` }, t(LINE_STATE_WORDS[held.state])));
 	}
 	//#endregion
-	//#region src/client/delete-confirm.tsx
+	//#region src/client/views/delete-confirm.tsx
 	function DeleteConfirm(props) {
 		const t = useT();
 		return import_react.createElement(ModalShell, {
@@ -21883,59 +22096,7 @@ var SuperworkerUI = (function(exports) {
 		}, t("common.delete"))));
 	}
 	//#endregion
-	//#region src/client/guide.tsx
-	const LEGACY_SEEN_KEY = "dsh-superworker.guide.seen";
-	function readLegacyGuideSeen() {
-		try {
-			const storage = globalThis.localStorage;
-			if (storage === void 0 || storage === null) return false;
-			return storage.getItem(LEGACY_SEEN_KEY) === "1";
-		} catch {
-			return false;
-		}
-	}
-	function clearLegacyGuideSeen() {
-		try {
-			const storage = globalThis.localStorage;
-			if (storage === void 0 || storage === null) return;
-			storage.removeItem(LEGACY_SEEN_KEY);
-		} catch {}
-	}
-	function GuideDoor(props) {
-		const word = useT()("guide.door");
-		return import_react.createElement("button", {
-			type: "button",
-			className: "superworker-gear",
-			id: "superworker-guide-door",
-			"aria-label": word,
-			title: word,
-			"aria-pressed": props.active,
-			onClick: props.onPress
-		}, import_react.createElement("svg", {
-			viewBox: "0 0 16 16",
-			width: "16",
-			height: "16",
-			"aria-hidden": "true",
-			fill: "none",
-			strokeWidth: "1.3"
-		}, import_react.createElement("circle", {
-			cx: "8",
-			cy: "8",
-			r: "6.1",
-			stroke: "currentColor"
-		}), import_react.createElement("path", {
-			d: "M6.25 6.35a1.8 1.8 0 0 1 3.45.65c0 1.05-1.15 1.4-1.55 1.95-.18.24-.15.52-.15.8",
-			stroke: "currentColor",
-			strokeLinecap: "round"
-		}), import_react.createElement("circle", {
-			cx: "8",
-			cy: "11.7",
-			r: "0.65",
-			fill: "currentColor"
-		})));
-	}
-	//#endregion
-	//#region src/client/notice.tsx
+	//#region src/client/views/notice.tsx
 	const HOST_SPECS = {
 		dsh: {
 			name: "notice.host.dsh",
@@ -21997,15 +22158,12 @@ var SuperworkerUI = (function(exports) {
 		}));
 	}
 	function NoticeDoor(props) {
-		const word = useT()("notice.door");
-		return import_react.createElement("button", {
-			type: "button",
-			className: "superworker-gear",
+		const t = useT();
+		return import_react.createElement(DoorButton, {
 			id: "superworker-notice-door",
-			"aria-label": word,
-			title: word,
-			"aria-pressed": props.active,
-			onClick: props.onPress
+			word: t("notice.door"),
+			active: props.active,
+			onPress: props.onPress
 		}, import_react.createElement("svg", {
 			viewBox: "0 0 16 16",
 			width: "16",
@@ -22058,13 +22216,7 @@ var SuperworkerUI = (function(exports) {
 		import_react.useEffect(() => {
 			closeRef.current?.focus();
 		}, []);
-		import_react.useEffect(() => {
-			const onKey = (event) => {
-				if (event.key === "Escape") onClose();
-			};
-			document.addEventListener("keydown", onKey);
-			return () => document.removeEventListener("keydown", onKey);
-		}, [onClose]);
+		useDismiss(true, null, onClose);
 		return import_react.createElement("div", {
 			className: "superworker-tour-mask",
 			onClick: (event) => {
@@ -22082,9 +22234,6 @@ var SuperworkerUI = (function(exports) {
 			onClick: onClose
 		}, t("notice.ok")))));
 	}
-	//#endregion
-	//#region src/client/plugin-update.ts
-	const DISMISSED_STORAGE_KEY = "dsh-superworker.update.dismissed";
 	Object.freeze({
 		installed: null,
 		versions: []
@@ -22131,713 +22280,8 @@ var SuperworkerUI = (function(exports) {
 		if (entries.length === 0) return "";
 		return entries.map(([name, range]) => `${name} ${range}`).join(", ");
 	}
-	function readDismissedUpdateVersion() {
-		try {
-			const storage = globalThis.localStorage;
-			if (storage === void 0 || storage === null) return null;
-			const value = storage.getItem(DISMISSED_STORAGE_KEY);
-			return value !== null && value.length > 0 ? value : null;
-		} catch {
-			return null;
-		}
-	}
-	function writeDismissedUpdateVersion(version) {
-		try {
-			const storage = globalThis.localStorage;
-			if (storage === void 0 || storage === null) return;
-			storage.setItem(DISMISSED_STORAGE_KEY, version);
-		} catch {}
-	}
 	//#endregion
-	//#region src/client/update-door.tsx
-	function UpdateDoor(props) {
-		const t = useT();
-		const rootRef = import_react.useRef(null);
-		const { notice, open, onClose } = props;
-		import_react.useEffect(() => {
-			if (!open) return;
-			const onPointerDown = (event) => {
-				const target = event.target;
-				if (target !== null && rootRef.current?.contains(target) === true) return;
-				onClose();
-			};
-			const onKeyDown = (event) => {
-				if (event.key === "Escape") onClose();
-			};
-			document.addEventListener("pointerdown", onPointerDown);
-			document.addEventListener("keydown", onKeyDown);
-			return () => {
-				document.removeEventListener("pointerdown", onPointerDown);
-				document.removeEventListener("keydown", onKeyDown);
-			};
-		}, [open, onClose]);
-		if (notice.kind === "none") return null;
-		const isWarn = notice.kind === "incompatible";
-		const reqSummary = isWarn ? formatRequirementSummary(notice.requirements) : "";
-		const incompatDesc = isWarn && reqSummary.length > 0 && typeof notice.runtimeVersion === "string" ? t("update.incompatible.desc", {
-			req: reqSummary,
-			runtime: notice.runtimeVersion
-		}) : t("update.incompatible.descSimple");
-		return import_react.createElement("div", {
-			ref: rootRef,
-			className: "superworker-update-anchor"
-		}, import_react.createElement("button", {
-			type: "button",
-			id: "superworker-update-door",
-			className: `superworker-update-pill${isWarn ? " is-warn" : ""}`,
-			"aria-label": t("update.pill.aria", { version: notice.target }),
-			"aria-expanded": open,
-			"aria-haspopup": "dialog",
-			onClick: props.onToggle
-		}, import_react.createElement("span", {
-			className: "superworker-update-dot",
-			"aria-hidden": "true"
-		}), import_react.createElement("span", { className: "superworker-update-ver" }, notice.target)), open ? import_react.createElement("div", {
-			className: "superworker-update-popover",
-			role: "dialog",
-			"aria-label": isWarn ? t("update.incompatible.title") : t("update.available.title")
-		}, import_react.createElement("div", { className: "superworker-update-pop-head" }, import_react.createElement("span", { className: "superworker-update-pop-title" }, isWarn ? t("update.incompatible.title") : t("update.available.title")), import_react.createElement("span", { className: "superworker-update-pop-ver" }, `${notice.installed} → ${notice.target}`)), import_react.createElement("p", { className: "superworker-update-pop-desc" }, isWarn ? incompatDesc : t("update.available.desc")), !isWarn && notice.prerelease ? import_react.createElement("p", { className: "superworker-update-pop-hint" }, t("update.available.prerelease")) : null, import_react.createElement("div", { className: "superworker-update-pop-actions" }, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-update-btn",
-			onClick: () => {
-				props.onDismiss(notice.target);
-				onClose();
-			}
-		}, t("update.dismiss")), import_react.createElement("button", {
-			type: "button",
-			className: `superworker-update-btn${isWarn ? "" : " is-primary"}`,
-			onClick: () => {
-				onClose();
-				props.onOpenPlugins();
-			}
-		}, `${isWarn ? t("update.openDetails") : t("update.openPlugins")} →`))) : null);
-	}
-	//#endregion
-	//#region src/client/tour-scenes.tsx
-	function sceneClass(screen, state) {
-		if (state === "off") return `superworker-tour-scene ${screen}`;
-		return `superworker-tour-scene ${screen} ${state === "on" ? "is-on" : "is-past"}`;
-	}
-	function TourSceneWelcome(props) {
-		const t = useT();
-		return import_react.createElement("section", {
-			className: sceneClass("superworker-tour-s1", props.state),
-			"aria-hidden": "true"
-		}, import_react.createElement("div", { className: "superworker-tour-s1-glow" }), import_react.createElement("svg", {
-			className: "superworker-tour-s1-star",
-			viewBox: "0 0 12 12",
-			width: "10",
-			height: "10"
-		}, import_react.createElement("path", {
-			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
-			fill: "currentColor"
-		})), import_react.createElement("svg", {
-			className: "superworker-tour-s1-star",
-			viewBox: "0 0 12 12",
-			width: "8",
-			height: "8"
-		}, import_react.createElement("path", {
-			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
-			fill: "currentColor"
-		})), import_react.createElement("svg", {
-			className: "superworker-tour-s1-star",
-			viewBox: "0 0 12 12",
-			width: "11",
-			height: "11"
-		}, import_react.createElement("path", {
-			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
-			fill: "currentColor"
-		})), import_react.createElement("svg", {
-			className: "superworker-tour-s1-star",
-			viewBox: "0 0 12 12",
-			width: "8",
-			height: "8"
-		}, import_react.createElement("path", {
-			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
-			fill: "currentColor"
-		})), import_react.createElement("svg", {
-			className: "superworker-tour-s1-star",
-			viewBox: "0 0 12 12",
-			width: "7",
-			height: "7"
-		}, import_react.createElement("path", {
-			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
-			fill: "currentColor"
-		})), import_react.createElement("svg", {
-			className: "superworker-tour-s1-star",
-			viewBox: "0 0 12 12",
-			width: "9",
-			height: "9"
-		}, import_react.createElement("path", {
-			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
-			fill: "currentColor"
-		})), import_react.createElement("svg", {
-			className: "superworker-tour-s1-star",
-			viewBox: "0 0 12 12",
-			width: "9",
-			height: "9"
-		}, import_react.createElement("path", {
-			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
-			fill: "currentColor"
-		})), import_react.createElement("div", { className: "superworker-tour-s1-flow" }, import_react.createElement("span", { className: "superworker-tour-s1-wire superworker-tour-a" }, import_react.createElement("i", { className: "superworker-tour-s1-spark" })), import_react.createElement("span", { className: "superworker-tour-s1-wire superworker-tour-b" }, import_react.createElement("i", { className: "superworker-tour-s1-spark" })), import_react.createElement("div", { className: "superworker-tour-s1-node" }, import_react.createElement("div", { className: "superworker-tour-s1-orb" }, import_react.createElement("svg", {
-			viewBox: "0 0 20 20",
-			width: "22",
-			height: "22",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.5",
-			strokeLinejoin: "round"
-		}, import_react.createElement("path", { d: "M4 5.5A2.5 2.5 0 0 1 6.5 3h7A2.5 2.5 0 0 1 16 5.5v5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3H6.5A2.5 2.5 0 0 1 4 10.5z" }), import_react.createElement("path", {
-			d: "M7.5 7.2h5M7.5 9.6h3",
-			strokeLinecap: "round"
-		}))), import_react.createElement("div", { className: "superworker-tour-s1-label" }, t("tour.stage.welcome.node1.label")), import_react.createElement("div", { className: "superworker-tour-s1-sub" }, t("tour.stage.welcome.node1.sub"))), import_react.createElement("div", { className: "superworker-tour-s1-node" }, import_react.createElement("div", { className: "superworker-tour-s1-orb" }, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "22",
-			height: "22"
-		}, import_react.createElement("path", {
-			d: "M6 3.6 3.4 8.7M6 3.6l2.6 5.1",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: ".9"
-		}), import_react.createElement("circle", {
-			cx: "6",
-			cy: "2.7",
-			r: "1.3",
-			fill: "currentColor"
-		}), import_react.createElement("circle", {
-			cx: "2.9",
-			cy: "9.2",
-			r: "1.3",
-			fill: "currentColor"
-		}), import_react.createElement("circle", {
-			cx: "9.1",
-			cy: "9.2",
-			r: "1.3",
-			fill: "currentColor"
-		}))), import_react.createElement("div", { className: "superworker-tour-s1-label" }, t("tour.stage.welcome.node2.label")), import_react.createElement("div", { className: "superworker-tour-s1-sub" }, t("tour.stage.welcome.node2.sub"))), import_react.createElement("div", { className: "superworker-tour-s1-node" }, import_react.createElement("div", { className: "superworker-tour-s1-orb" }, import_react.createElement("svg", {
-			viewBox: "0 0 20 20",
-			width: "22",
-			height: "22",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.5",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		}, import_react.createElement("path", { d: "M5 10.5l3.2 3.2L15 6.5" }))), import_react.createElement("div", { className: "superworker-tour-s1-label" }, t("tour.stage.welcome.node3.label")), import_react.createElement("div", { className: "superworker-tour-s1-sub" }, t("tour.stage.welcome.node3.sub")))));
-	}
-	function TourScenePreset(props) {
-		const active = props.state === "on";
-		return import_react.createElement("section", {
-			className: sceneClass("superworker-tour-sp", props.state),
-			"aria-hidden": !active || void 0
-		}, import_react.createElement("div", {
-			className: "superworker-tour-sp-glow",
-			"aria-hidden": "true"
-		}), import_react.createElement(PresetPicker, {
-			variant: "tour",
-			presetMode: props.presetMode,
-			hasCost: props.hasCost,
-			disabled: !props.canPreset,
-			active,
-			onApply: props.onPick
-		}));
-	}
-	function TourScenePlus(props) {
-		const t = useT();
-		return import_react.createElement("section", {
-			className: sceneClass("superworker-tour-s2", props.state),
-			"aria-hidden": "true"
-		}, import_react.createElement("div", { className: "superworker-tour-mini-head" }, import_react.createElement("span", { className: "superworker-tour-mini-brand" }, t("brand.mark")), import_react.createElement("div", { className: "superworker-tour-mini-tabs" }, import_react.createElement("span", null, t("view.overview")), import_react.createElement("span", null, t("view.nodes")), import_react.createElement("span", null, t("view.issue")), import_react.createElement("span", null, t("tabs.more"), " ▾")), import_react.createElement("div", { className: "superworker-tour-mini-icons" }, import_react.createElement("i", null), import_react.createElement("i", null))), import_react.createElement("div", {
-			className: "superworker-tour-win superworker-tour-s2-ghost",
-			style: {
-				left: 24,
-				top: 52,
-				width: 230,
-				height: 132
-			}
-		}, import_react.createElement("i", { style: { width: "50%" } }), import_react.createElement("i", { style: { width: "78%" } }), import_react.createElement("i", { style: { width: "64%" } }), import_react.createElement("i", { style: { width: "40%" } })), import_react.createElement("div", {
-			className: "superworker-tour-win superworker-tour-s2-ghost",
-			style: {
-				left: 278,
-				top: 52,
-				width: 200,
-				height: 74
-			}
-		}, import_react.createElement("i", { style: { width: "60%" } }), import_react.createElement("i", { style: { width: "36%" } })), import_react.createElement("span", { className: "superworker-tour-s2-hint" }, t("tour.stage.plus.hint")), import_react.createElement("div", { className: "superworker-tour-s2-toast" }, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "11",
-			height: "11",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M2.5 6.3l2.3 2.3L9.5 3.8",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.4",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		})), import_react.createElement("span", null, t("tour.stage.plus.toast")), import_react.createElement("code", null, "/sw-route")), import_react.createElement("div", { className: "superworker-tour-s2-fab" }, import_react.createElement("span", { className: "superworker-tour-s2-door is-route" }, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "12",
-			height: "12",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M6 3.6 3.4 8.7M6 3.6l2.6 5.1",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.1"
-		}), import_react.createElement("circle", {
-			cx: "6",
-			cy: "2.7",
-			r: "1.3",
-			fill: "currentColor"
-		}), import_react.createElement("circle", {
-			cx: "2.9",
-			cy: "9.2",
-			r: "1.3",
-			fill: "currentColor"
-		}), import_react.createElement("circle", {
-			cx: "9.1",
-			cy: "9.2",
-			r: "1.3",
-			fill: "currentColor"
-		})), "/sw-route"), import_react.createElement("span", { className: "superworker-tour-s2-door is-conduct" }, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "12",
-			height: "12",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M4.2 2.9v6.2l5-3.1z",
-			fill: "currentColor"
-		})), "/sw-conduct"), import_react.createElement("span", { className: "superworker-tour-s2-pin" }, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "13",
-			height: "13",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M6 3.1v5.8M3.1 6h5.8",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.4",
-			strokeLinecap: "round"
-		})))), import_react.createElement("svg", {
-			className: "superworker-tour-cursor",
-			viewBox: "0 0 16 18"
-		}, import_react.createElement("path", { d: "M1.5 1.2v13.6l3.6-3.3 2.4 5.3 2.3-1-2.4-5.2h4.9z" })));
-	}
-	function TourSceneCurrent(props) {
-		const t = useT();
-		return import_react.createElement("section", {
-			className: sceneClass("superworker-tour-s3", props.state),
-			"aria-hidden": "true"
-		}, import_react.createElement("div", { className: "superworker-tour-mini-head" }, import_react.createElement("span", { className: "superworker-tour-mini-brand" }, t("brand.mark")), import_react.createElement("div", { className: "superworker-tour-mini-tabs" }, import_react.createElement("span", { className: "is-focus" }, t("view.overview")), import_react.createElement("span", null, t("view.nodes")), import_react.createElement("span", null, t("view.issue")), import_react.createElement("span", null, t("tabs.more"), " ▾")), import_react.createElement("div", { className: "superworker-tour-mini-icons" }, import_react.createElement("i", null), import_react.createElement("i", null))), import_react.createElement("svg", {
-			className: "superworker-tour-s3-links",
-			viewBox: "0 0 664 268",
-			preserveAspectRatio: "none"
-		}, import_react.createElement("path", {
-			className: "superworker-tour-link is-live",
-			d: "M294 200 C334 200 334 95 374 95"
-		}), import_react.createElement("path", {
-			className: "superworker-tour-link is-live",
-			d: "M294 200 C334 200 334 197 374 197"
-		})), import_react.createElement("div", { className: "superworker-tour-win superworker-tour-s3-main" }, import_react.createElement("div", { className: "superworker-tour-s3-whead" }, import_react.createElement("span", { className: "superworker-tour-ring" }), t("tour.stage.current.agent"), import_react.createElement("code", null, "/sw-conduct")), import_react.createElement("div", { className: "superworker-tour-s3-row" }, import_react.createElement("span", { className: "superworker-tour-s3-tag" }, t("tour.stage.current.think")), t("tour.stage.current.thinkText")), import_react.createElement("div", { className: "superworker-tour-s3-row" }, import_react.createElement("span", { className: "superworker-tour-s3-tag" }, t("tour.stage.current.read")), import_react.createElement("code", null, "src/theme.ts")), import_react.createElement("div", { className: "superworker-tour-s3-row" }, import_react.createElement("span", { className: "superworker-tour-s3-tag" }, t("tour.stage.current.write")), import_react.createElement("code", null, "styles/dark.css")), import_react.createElement("div", { className: "superworker-tour-s3-row" }, import_react.createElement("span", { className: "superworker-tour-s3-tag is-out" }, t("tour.stage.current.dispatch")), t("tour.stage.current.dispatchText"))), import_react.createElement("div", { className: "superworker-tour-win superworker-tour-s3-child superworker-tour-c1" }, import_react.createElement("div", { className: "superworker-tour-s3-whead" }, import_react.createElement("span", { className: "superworker-tour-ring" }), import_react.createElement("span", { className: "superworker-tour-s3-role" }, t("tour.stage.current.subagent")), t("tour.stage.current.palette"), import_react.createElement("code", null, t("tour.stage.current.running"))), import_react.createElement("div", { className: "superworker-tour-s3-bar" })), import_react.createElement("div", { className: "superworker-tour-win superworker-tour-s3-child superworker-tour-c2 is-gate" }, import_react.createElement("div", { className: "superworker-tour-s3-whead" }, import_react.createElement("span", { className: "superworker-tour-s3-gatedot" }), import_react.createElement("span", { className: "superworker-tour-s3-role" }, t("tour.stage.current.subagent")), t("tour.stage.current.review"), import_react.createElement("code", null, t("gate.checkpoint"))), import_react.createElement("span", { className: "superworker-tour-s3-badge" }, t("tour.stage.current.waiting"))));
-	}
-	function TourSceneOverview(props) {
-		const t = useT();
-		return import_react.createElement("section", {
-			className: sceneClass("superworker-tour-s4", props.state),
-			"aria-hidden": "true"
-		}, import_react.createElement("div", { className: "superworker-tour-mini-head" }, import_react.createElement("span", { className: "superworker-tour-mini-brand" }, t("brand.mark")), import_react.createElement("div", { className: "superworker-tour-mini-tabs" }, import_react.createElement("span", null, t("view.overview")), import_react.createElement("span", { className: "is-focus" }, t("view.nodes")), import_react.createElement("span", null, t("view.issue")), import_react.createElement("span", null, t("tabs.more"), " ▾")), import_react.createElement("div", { className: "superworker-tour-mini-icons" }, import_react.createElement("i", null), import_react.createElement("i", null))), import_react.createElement("div", { className: "superworker-tour-s4-band" }, import_react.createElement("div", { className: "superworker-tour-seg" }, import_react.createElement("i", { className: "superworker-tour-seg-thumb" }), import_react.createElement("span", null, t("tour.stage.overview.map")), import_react.createElement("span", null, t("tour.stage.overview.achievements")), import_react.createElement("span", null, t("tour.stage.overview.details"))), import_react.createElement("div", { className: "superworker-tour-s4-count" }, import_react.createElement("span", { className: "superworker-tour-run" }, t("tour.stage.overview.running"), " ", import_react.createElement("b", null, "1")), import_react.createElement("span", { className: "superworker-tour-gate" }, t("tour.stage.overview.pending"), " ", import_react.createElement("b", null, "1")), import_react.createElement("span", null, t("tour.stage.overview.done"), " ", import_react.createElement("b", null, "3")))), import_react.createElement("div", { className: "superworker-tour-s4-map" }, import_react.createElement("svg", {
-			className: "superworker-tour-s4-links",
-			viewBox: "0 0 664 184",
-			preserveAspectRatio: "none"
-		}, import_react.createElement("path", {
-			className: "superworker-tour-link is-done",
-			d: "M108 85 L136 85"
-		}), import_react.createElement("path", {
-			className: "superworker-tour-link is-done",
-			d: "M224 85 C243 85 243 47 262 47"
-		}), import_react.createElement("path", {
-			className: "superworker-tour-link is-done",
-			d: "M224 85 C243 85 243 123 262 123"
-		}), import_react.createElement("path", {
-			className: "superworker-tour-link is-live",
-			d: "M360 47 C379 47 379 85 398 85"
-		}), import_react.createElement("path", {
-			className: "superworker-tour-link is-done",
-			d: "M360 123 C379 123 379 85 398 85"
-		}), import_react.createElement("path", {
-			className: "superworker-tour-link is-idle",
-			d: "M496 85 L534 85"
-		})), import_react.createElement("div", {
-			className: "superworker-tour-node",
-			style: {
-				left: 20,
-				top: 72,
-				width: 88
-			}
-		}, import_react.createElement("svg", {
-			className: "superworker-tour-tick",
-			viewBox: "0 0 12 12",
-			width: "11",
-			height: "11"
-		}, import_react.createElement("path", {
-			d: "M2.5 6.3l2.3 2.3L9.5 3.8",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.5",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		})), t("tour.stage.overview.node.scope")), import_react.createElement("div", {
-			className: "superworker-tour-node",
-			style: {
-				left: 136,
-				top: 72,
-				width: 88
-			}
-		}, import_react.createElement("svg", {
-			className: "superworker-tour-tick",
-			viewBox: "0 0 12 12",
-			width: "11",
-			height: "11"
-		}, import_react.createElement("path", {
-			d: "M2.5 6.3l2.3 2.3L9.5 3.8",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.5",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		})), t("tour.stage.overview.node.design")), import_react.createElement("div", {
-			className: "superworker-tour-node is-run",
-			style: {
-				left: 262,
-				top: 34,
-				width: 98
-			}
-		}, import_react.createElement("span", { className: "superworker-tour-ring" }), t("tour.stage.current.palette")), import_react.createElement("div", {
-			className: "superworker-tour-node",
-			style: {
-				left: 262,
-				top: 110,
-				width: 98
-			}
-		}, import_react.createElement("svg", {
-			className: "superworker-tour-tick",
-			viewBox: "0 0 12 12",
-			width: "11",
-			height: "11"
-		}, import_react.createElement("path", {
-			d: "M2.5 6.3l2.3 2.3L9.5 3.8",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.5",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		})), t("tour.stage.overview.node.toggle")), import_react.createElement("div", {
-			className: "superworker-tour-node is-gate",
-			style: {
-				left: 398,
-				top: 72,
-				width: 98
-			}
-		}, import_react.createElement("span", { className: "superworker-tour-s3-gatedot" }), t("tour.stage.overview.node.review")), import_react.createElement("div", {
-			className: "superworker-tour-node is-idle",
-			style: {
-				left: 534,
-				top: 72,
-				width: 88
-			}
-		}, import_react.createElement("span", { className: "superworker-tour-hollow" }), t("tour.stage.overview.node.release"))), import_react.createElement("div", { className: "superworker-tour-s4-list" }, import_react.createElement("div", { className: "superworker-tour-ach" }, import_react.createElement("span", { className: "superworker-tour-medal" }, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "10",
-			height: "10"
-		}, import_react.createElement("path", {
-			d: "M2.5 6.3l2.3 2.3L9.5 3.8",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.6",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		}))), t("tour.stage.overview.node.toggle"), import_react.createElement("span", { className: "superworker-tour-ach-state" }, t("state.done")), import_react.createElement("small", null, t("tour.stage.overview.ago.now"))), import_react.createElement("div", { className: "superworker-tour-ach" }, import_react.createElement("span", { className: "superworker-tour-medal" }, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "10",
-			height: "10"
-		}, import_react.createElement("path", {
-			d: "M2.5 6.3l2.3 2.3L9.5 3.8",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.6",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		}))), t("tour.stage.overview.node.design"), import_react.createElement("span", { className: "superworker-tour-ach-state" }, t("state.done")), import_react.createElement("small", null, t("tour.stage.overview.ago.hour1"))), import_react.createElement("div", { className: "superworker-tour-ach" }, import_react.createElement("span", { className: "superworker-tour-medal" }, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "10",
-			height: "10"
-		}, import_react.createElement("path", {
-			d: "M2.5 6.3l2.3 2.3L9.5 3.8",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.6",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		}))), t("tour.stage.overview.node.scope"), import_react.createElement("span", { className: "superworker-tour-ach-state" }, t("state.done")), import_react.createElement("small", null, t("tour.stage.overview.ago.hour2")))), import_react.createElement("svg", {
-			className: "superworker-tour-cursor",
-			viewBox: "0 0 16 18"
-		}, import_react.createElement("path", { d: "M1.5 1.2v13.6l3.6-3.3 2.4 5.3 2.3-1-2.4-5.2h4.9z" })));
-	}
-	const GO_RESET = {
-		question: false,
-		answer: false,
-		answerText: false,
-		typed: null,
-		focus: false,
-		ready: false,
-		press: false
-	};
-	const GO_BEATS = {
-		question: 300,
-		answer: 900,
-		answerText: 2100,
-		focus: 3600,
-		typeStart: 3900,
-		typeStep: 110,
-		ready: 200,
-		press: 1100,
-		release: 1250,
-		restart: 2800
-	};
-	function prefersStill() {
-		try {
-			return matchMedia("(prefers-reduced-motion: reduce)").matches;
-		} catch {
-			return false;
-		}
-	}
-	function TourSceneGo(props) {
-		const t = useT();
-		const idea = t("tour.stage.go.idea");
-		const [reduced] = import_react.useState(prefersStill);
-		const [frame, setFrame] = import_react.useState(GO_RESET);
-		import_react.useLayoutEffect(() => {
-			if (props.state !== "on" || reduced) return void 0;
-			let timers = [];
-			const at = (ms, then) => {
-				timers.push(setTimeout(then, ms));
-			};
-			const patch = (next) => {
-				setFrame((prev) => ({
-					...prev,
-					...next
-				}));
-			};
-			const run = () => {
-				timers = [];
-				setFrame(GO_RESET);
-				at(GO_BEATS.question, () => patch({ question: true }));
-				at(GO_BEATS.answer, () => patch({ answer: true }));
-				at(GO_BEATS.answerText, () => patch({ answerText: true }));
-				at(GO_BEATS.focus, () => patch({
-					focus: true,
-					typed: 0
-				}));
-				for (let i = 1; i <= idea.length; i += 1) at(GO_BEATS.typeStart + i * GO_BEATS.typeStep, () => patch({ typed: i }));
-				const done = GO_BEATS.typeStart + idea.length * GO_BEATS.typeStep;
-				at(done + GO_BEATS.ready, () => patch({ ready: true }));
-				at(done + GO_BEATS.press, () => patch({ press: true }));
-				at(done + GO_BEATS.release, () => patch({ press: false }));
-				at(done + GO_BEATS.restart, run);
-			};
-			run();
-			return () => {
-				timers.forEach(clearTimeout);
-			};
-		}, [
-			props.state,
-			reduced,
-			idea.length
-		]);
-		const shown = reduced && props.state === "on" ? {
-			...GO_RESET,
-			question: true,
-			answer: true,
-			answerText: true,
-			typed: idea.length,
-			focus: true,
-			ready: true
-		} : frame;
-		return import_react.createElement("section", {
-			className: sceneClass("superworker-tour-s5", props.state),
-			"aria-hidden": "true"
-		}, import_react.createElement("div", { className: "superworker-tour-s5-head" }, import_react.createElement("i", null), import_react.createElement("span", { className: "superworker-tour-s5-brand" }, "DSH"), t("tour.stage.go.title")), import_react.createElement("div", { className: "superworker-tour-s5-chat" }, import_react.createElement("div", { className: `superworker-tour-bubble me${shown.question ? " is-on" : ""}` }, t("tour.stage.go.question")), import_react.createElement("div", { className: `superworker-tour-bubble superworker-tour-ai${shown.answer ? " is-on" : ""}` }, shown.answerText ? import_react.createElement(import_react.Fragment, null, import_react.createElement("b", null, t("tour.stage.go.answer.command")), t("tour.stage.go.answer.commandText"), import_react.createElement("b", null, t("tour.stage.go.answer.idea")), t("tour.stage.go.answer.ideaText")) : import_react.createElement("span", { className: "superworker-tour-typing" }, import_react.createElement("i", null), import_react.createElement("i", null), import_react.createElement("i", null)))), import_react.createElement("div", { className: `superworker-tour-s5-input${shown.focus ? " is-focus" : ""}` }, import_react.createElement("div", { className: "superworker-tour-s5-text" }, shown.typed === null ? import_react.createElement("span", { className: "superworker-tour-ph" }, t("tour.stage.go.placeholder")) : import_react.createElement(import_react.Fragment, null, import_react.createElement("span", { className: "superworker-tour-slash" }, "/sw-route"), import_react.createElement("span", null, idea.slice(0, shown.typed)), import_react.createElement("span", { className: "superworker-tour-caret" }))), import_react.createElement("span", { className: `superworker-tour-s5-send${shown.ready ? " is-ready" : ""}${shown.press ? " is-press" : ""}` }, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "12",
-			height: "12",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M6 9.5v-7M3 5.2 6 2.3l3 2.9",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.4",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		})))));
-	}
-	//#endregion
-	//#region src/client/tour.tsx
-	const SCREENS = 7;
-	function TourDialog(props) {
-		const t = useT();
-		const { canStart, busy, onStart, onSkip } = props;
-		const host = props.host ?? "dsh";
-		const [nav, setNav] = import_react.useState({
-			step: 0,
-			from: 0,
-			dir: 1
-		});
-		const next = import_react.useRef(null);
-		const start = import_react.useRef(null);
-		const go = import_react.useCallback((to) => {
-			setNav((now) => {
-				const step = Math.min(Math.max(to, 0), 6);
-				if (step === now.step) return now;
-				return {
-					step,
-					from: now.step,
-					dir: step > now.step ? 1 : -1
-				};
-			});
-		}, []);
-		const first = nav.step === 0;
-		const last = nav.step === 6;
-		import_react.useEffect(() => {
-			next.current?.focus();
-		}, []);
-		import_react.useEffect(() => {
-			const onKey = (event) => {
-				if (event.key === "Escape") {
-					onSkip();
-					return;
-				}
-				if (event.key === "ArrowRight") go(nav.step + 1);
-				else if (event.key === "ArrowLeft") go(nav.step - 1);
-			};
-			document.addEventListener("keydown", onKey);
-			return () => document.removeEventListener("keydown", onKey);
-		}, [
-			go,
-			nav.step,
-			onSkip
-		]);
-		const sceneState = (index) => {
-			if (index === nav.step) return "on";
-			if (index === nav.from) return "past";
-			return "off";
-		};
-		const words = (index) => `superworker-tour-words${index === nav.step ? " is-on" : ""}`;
-		return import_react.createElement("div", {
-			className: "superworker-tour-mask",
-			onClick: (event) => {
-				const target = event.target;
-				if (target !== null && typeof target.closest === "function" && target.closest("button") !== null) return;
-				if (!first && !last) go(nav.step + 1);
-			}
-		}, import_react.createElement("div", {
-			className: `superworker-tour${first ? " is-first" : ""}`,
-			role: "dialog",
-			"aria-modal": "true",
-			"aria-labelledby": `superworker-tour-title-${nav.step}`
-		}, import_react.createElement("div", { className: "superworker-tour-body" }, import_react.createElement("div", {
-			className: "superworker-tour-stage",
-			style: { "--dir": nav.dir }
-		}, import_react.createElement(TourScenePreset, {
-			state: sceneState(0),
-			canPreset: Boolean(props.canPreset && !busy && props.globalReading?.ok),
-			presetMode: props.globalReading?.ok ? props.globalReading.presetMode ?? null : void 0,
-			hasCost: presetSwitchHasCost(props.globalReading ?? null),
-			onPick: (name) => {
-				props.onPreset?.(name);
-			}
-		}), import_react.createElement(TourSceneWelcome, { state: sceneState(1) }), import_react.createElement(UsageNoticeStage, {
-			host,
-			state: sceneState(2)
-		}), import_react.createElement(TourScenePlus, { state: sceneState(3) }), import_react.createElement(TourSceneCurrent, { state: sceneState(4) }), import_react.createElement(TourSceneOverview, { state: sceneState(5) }), import_react.createElement(TourSceneGo, { state: sceneState(6) }))), import_react.createElement("div", {
-			className: "superworker-tour-copy",
-			"aria-live": "polite"
-		}, import_react.createElement("div", { className: words(0) }, import_react.createElement("h2", { id: "superworker-tour-title-0" }, t("tour.preset.title")), import_react.createElement("p", null, t("tour.preset.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.preset.hint"))), import_react.createElement("div", { className: words(1) }, import_react.createElement("h2", { id: "superworker-tour-title-1" }, t("tour.s1.title")), import_react.createElement("p", null, t("tour.s1.body1"), import_react.createElement("br", null), t("tour.s1.body2"))), import_react.createElement("div", { className: words(2) }, import_react.createElement("h2", { id: "superworker-tour-title-2" }, t("tour.notice.title")), import_react.createElement("p", null, t("notice.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.notice.hint.lead"), " ", import_react.createElement("b", null, "i"), " ", t("tour.notice.hint.tail"))), import_react.createElement("div", { className: words(3) }, import_react.createElement("h2", { id: "superworker-tour-title-3" }, t("tour.s2.title")), import_react.createElement("p", null, t("tour.s2.lead")), import_react.createElement("ul", { className: "superworker-tour-list" }, import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd" }, "/sw-route"), " ", t("tour.s2.route")), import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd is-conduct" }, "/sw-conduct"), " ", t("tour.s2.conduct")))), import_react.createElement("div", { className: words(4) }, import_react.createElement("h2", { id: "superworker-tour-title-4" }, t("tour.s3.title")), import_react.createElement("p", null, t("tour.s3.body"))), import_react.createElement("div", { className: words(5) }, import_react.createElement("h2", { id: "superworker-tour-title-5" }, t("tour.s4.title")), import_react.createElement("p", null, t("tour.s4.body"), import_react.createElement("span", { className: "superworker-tour-nw" }, t("tour.s4.name")), t("tour.s4.tail"))), import_react.createElement("div", { className: `${words(6)} superworker-tour-words--end` }, import_react.createElement("div", { className: "superworker-tour-words-main" }, import_react.createElement("h2", { id: "superworker-tour-title-6" }, t("tour.s5.title")), import_react.createElement("p", null, t("tour.s5.body1"), import_react.createElement("br", null), t("tour.s5.body2"))), import_react.createElement("button", {
-			type: "button",
-			className: "superworker-tour-btn is-primary",
-			ref: start,
-			disabled: !canStart || busy,
-			onClick: onStart
-		}, import_react.createElement("span", null, t("tour.start.lead"), import_react.createElement("code", null, "/sw-route"), t("tour.start.after")), import_react.createElement("svg", {
-			viewBox: "0 0 14 14",
-			width: "12",
-			height: "12",
-			fill: "none",
-			strokeWidth: "1.5",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M3 7h8M7.5 3.5 11 7l-3.5 3.5",
-			stroke: "currentColor",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		}))), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.s5.hint.lead"), " ", import_react.createElement("b", null, "?"), " ", t("tour.s5.hint.tail")))), import_react.createElement("button", {
-			type: "button",
-			className: "superworker-tour-arrow superworker-tour-arrow--prev",
-			"aria-label": t("tour.prev"),
-			disabled: nav.step === 0,
-			onClick: () => go(nav.step - 1)
-		}, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "14",
-			height: "14",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M7.5 2.5 4 6l3.5 3.5",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.4",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		}))), import_react.createElement("div", { className: "superworker-tour-foot" }, import_react.createElement("div", { className: "superworker-tour-pager" }, Array.from({ length: SCREENS }, (_, index) => import_react.createElement("button", {
-			key: index,
-			type: "button",
-			className: `superworker-tour-dot${index === nav.step ? " is-on" : ""}`,
-			"aria-label": t("tour.pager", {
-				index: index + 1,
-				total: SCREENS
-			}),
-			"aria-current": index === nav.step ? "step" : void 0,
-			onClick: () => go(index)
-		}))), import_react.createElement("button", {
-			type: "button",
-			className: "superworker-tour-btn superworker-tour-skip",
-			onClick: onSkip
-		}, last ? t("tour.skip.last") : t("tour.skip"))), import_react.createElement("button", {
-			type: "button",
-			className: "superworker-tour-arrow superworker-tour-arrow--next",
-			"aria-label": t("tour.next"),
-			ref: next,
-			disabled: last,
-			onClick: () => {
-				if (nav.step + 1 === 6) start.current?.focus();
-				go(nav.step + 1);
-			}
-		}, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
-			width: "14",
-			height: "14",
-			"aria-hidden": "true"
-		}, import_react.createElement("path", {
-			d: "M4.5 2.5 8 6 4.5 9.5",
-			fill: "none",
-			stroke: "currentColor",
-			strokeWidth: "1.4",
-			strokeLinecap: "round",
-			strokeLinejoin: "round"
-		})))));
-	}
-	//#endregion
-	//#region src/client/legacy.tsx
+	//#region src/client/views/legacy.tsx
 	function LegacyNotice(props) {
 		return import_react.createElement("div", { className: "superworker-legacy" }, import_react.createElement("div", { className: "superworker-legacy-card" }, import_react.createElement("h2", { className: "superworker-legacy-title" }, props.notice.title), import_react.createElement("p", { className: "superworker-legacy-body" }, props.notice.body), import_react.createElement("button", {
 			type: "button",
@@ -22847,7 +22291,7 @@ var SuperworkerUI = (function(exports) {
 		}, props.notice.link)));
 	}
 	//#endregion
-	//#region src/client/notes.tsx
+	//#region src/client/views/notes.tsx
 	const GLOBAL_VALUE = "global";
 	function scopeChoices(t, cycles) {
 		const out = [{
@@ -22876,37 +22320,37 @@ var SuperworkerUI = (function(exports) {
 			noNodes: props.noNodes,
 			fill: true,
 			className: "superworker-notes superworker-corner-host"
-		}, props.project === null ? null : import_react.createElement(import_react.Fragment, null, archived === 0 ? null : import_react.createElement("section", { className: "superworker-band" }, import_react.createElement("div", {
-			className: "superworker-seg",
-			role: "group",
-			"aria-label": t("notes.detail-level.aria")
-		}, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-segbtn",
-			"aria-pressed": !props.showArchived,
-			title: t("notes.count.tip", {
+		}, props.project === null ? null : import_react.createElement(import_react.Fragment, null, archived === 0 ? null : import_react.createElement(LeanFullBand, {
+			ariaLabel: t("notes.detail-level.aria"),
+			leanTip: t("notes.count.tip", {
 				state: t("notes.state.live"),
 				count: live
 			}),
-			onClick: () => props.onShowArchived(false)
-		}, t("pool.lean")), import_react.createElement("button", {
-			type: "button",
-			className: "superworker-segbtn",
-			"aria-pressed": props.showArchived,
-			title: t("notes.count.tip", {
+			fullTip: t("notes.count.tip", {
 				state: t("notes.archived-mark"),
 				count: archived
 			}),
-			onClick: () => props.onShowArchived(true)
-		}, t("pool.full"))), import_react.createElement("div", { className: "superworker-count" }, live === 0 ? null : import_react.createElement(Pill, {
-			cls: "is-open",
-			n: live,
-			label: t("notes.state.live")
-		}), import_react.createElement(Pill, {
-			cls: "",
-			n: archived,
-			label: t("notes.archived-mark")
-		}))), import_react.createElement("div", {
+			full: props.showArchived,
+			onFull: props.onShowArchived,
+			leanPills: [{
+				cls: "is-open",
+				n: live,
+				label: t("notes.state.live")
+			}, {
+				cls: "",
+				n: archived,
+				label: t("notes.archived-mark")
+			}],
+			fullPills: [{
+				cls: "is-open",
+				n: live,
+				label: t("notes.state.live")
+			}, {
+				cls: "",
+				n: archived,
+				label: t("notes.archived-mark")
+			}]
+		}), import_react.createElement("div", {
 			className: "superworker-scroll",
 			id: "notes-scroll",
 			role: "region",
@@ -23031,7 +22475,7 @@ var SuperworkerUI = (function(exports) {
 		}, t("common.delete")))));
 	}
 	//#endregion
-	//#region src/client/pool-gauge.ts
+	//#region src/client/views/pool-gauge.ts
 	function gaugeOf(pool) {
 		if (pool.weights === null) return null;
 		if (pool.line === null) return null;
@@ -23042,7 +22486,7 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	//#endregion
-	//#region src/client/pool.tsx
+	//#region src/client/views/pool.tsx
 	const SLOT = 6;
 	const SLOTS = 2;
 	const POOL_MIN = 320;
@@ -23143,50 +22587,52 @@ var SuperworkerUI = (function(exports) {
 		const foldOf = (group) => folds[group.key] ?? (selected !== null && selected.status === group.key);
 		if (pool.rows.length === 0) return import_react.createElement("p", { className: "superworker-innone" }, t(NOT_ENABLED_WORD));
 		const splitStyle = left === null ? void 0 : { ["--superworker-left"]: `${String(left)}px` };
-		return import_react.createElement("div", { className: `superworker-page${dragging ? " is-dragging" : ""}` }, import_react.createElement("section", { className: "superworker-band is-register" }, import_react.createElement("div", {
-			className: "superworker-seg",
-			role: "group",
-			"aria-label": t("pool.detail-level.aria")
-		}, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-segbtn",
-			"aria-pressed": !props.showOtherStates,
-			title: t("pool.lean.tip", {
+		return import_react.createElement("div", { className: `superworker-page${dragging ? " is-dragging" : ""}` }, import_react.createElement(LeanFullBand, {
+			className: "is-register",
+			ariaLabel: t("pool.detail-level.aria"),
+			leanTip: t("pool.lean.tip", {
 				state: issueWord(t, "open"),
 				count: pool.census.open
 			}),
-			onClick: () => props.onShowOtherStates(false)
-		}, t("pool.lean")), import_react.createElement("button", {
-			type: "button",
-			className: "superworker-segbtn",
-			"aria-pressed": props.showOtherStates,
-			title: otherStatesWord(t, pool),
-			onClick: () => props.onShowOtherStates(true)
-		}, t("pool.full"))), gauge === null ? null : import_react.createElement(Gauge, {
+			fullTip: otherStatesWord(t, pool),
+			full: props.showOtherStates,
+			onFull: props.onShowOtherStates,
+			leanPills: [{
+				cls: "is-open",
+				n: pool.census.open,
+				label: issueWord(t, "open")
+			}, {
+				cls: "",
+				n: pool.census.acknowledged + pool.census.rejected + pool.census.resolved,
+				label: otherStatesWord(t, pool)
+			}],
+			fullPills: [
+				{
+					cls: "is-open",
+					n: pool.census.open,
+					label: issueWord(t, "open")
+				},
+				{
+					cls: "is-acknowledged",
+					n: pool.census.acknowledged,
+					label: issueWord(t, "acknowledged")
+				},
+				{
+					cls: "is-rejected",
+					n: pool.census.rejected,
+					label: issueWord(t, "rejected")
+				},
+				{
+					cls: "is-resolved",
+					n: pool.census.resolved,
+					label: issueWord(t, "resolved")
+				}
+			]
+		}, gauge === null ? null : import_react.createElement(Gauge, {
 			pool,
 			line: gauge.line,
 			total: gauge.total
-		}), import_react.createElement("div", { className: "superworker-count" }, pool.census.open > 0 ? import_react.createElement(Pill, {
-			cls: "is-open",
-			n: pool.census.open,
-			label: issueWord(t, "open")
-		}) : null, props.showOtherStates ? import_react.createElement(import_react.Fragment, null, pool.census.acknowledged > 0 ? import_react.createElement(Pill, {
-			cls: "is-acknowledged",
-			n: pool.census.acknowledged,
-			label: issueWord(t, "acknowledged")
-		}) : null, pool.census.rejected > 0 ? import_react.createElement(Pill, {
-			cls: "is-rejected",
-			n: pool.census.rejected,
-			label: issueWord(t, "rejected")
-		}) : null, pool.census.resolved > 0 ? import_react.createElement(Pill, {
-			cls: "is-resolved",
-			n: pool.census.resolved,
-			label: issueWord(t, "resolved")
-		}) : null) : pool.census.acknowledged + pool.census.rejected + pool.census.resolved > 0 ? import_react.createElement(Pill, {
-			cls: "",
-			n: pool.census.acknowledged + pool.census.rejected + pool.census.resolved,
-			label: otherStatesWord(t, pool)
-		}) : null)), import_react.createElement("div", {
+		})), import_react.createElement("div", {
 			className: "superworker-split",
 			id: "split",
 			style: splitStyle,
@@ -23355,7 +22801,7 @@ var SuperworkerUI = (function(exports) {
 		return said.split("\n").flatMap((line, at) => at === 0 ? [line] : [import_react.createElement("br", { key: `n${String(at)}` }), line]);
 	}
 	//#endregion
-	//#region src/client/spark-rows.ts
+	//#region src/client/views/spark-rows.ts
 	function visibleSparkRows(pool, showClosed) {
 		return showClosed ? pool.rows : pool.rows.filter((row) => row.state === "open");
 	}
@@ -23366,7 +22812,7 @@ var SuperworkerUI = (function(exports) {
 		return pool.census.promoted > 0 || pool.census.done > 0 || pool.census.dropped > 0;
 	}
 	//#endregion
-	//#region src/client/spark-jump.ts
+	//#region src/client/views/spark-jump.ts
 	function sparkTargetOf(project, promotedTo) {
 		if (project.nodeById[promotedTo] !== void 0) return {
 			kind: "node",
@@ -23379,7 +22825,7 @@ var SuperworkerUI = (function(exports) {
 		return null;
 	}
 	//#endregion
-	//#region src/client/spark.tsx
+	//#region src/client/views/spark.tsx
 	function SparkForm(props) {
 		const t = useT();
 		const [title, setTitle] = import_react.useState("");
@@ -23470,46 +22916,48 @@ var SuperworkerUI = (function(exports) {
 			open
 		}));
 		if (pool.rows.length === 0) return import_react.createElement(import_react.Fragment, null, import_react.createElement("div", { className: "superworker-spark" }, corner), import_react.createElement("p", { className: "superworker-innone" }, t("spark.empty")));
-		return import_react.createElement("div", { className: "superworker-spark" }, hasClosedSparks(pool) ? import_react.createElement("section", { className: "superworker-band is-spark" }, import_react.createElement("div", {
-			className: "superworker-seg",
-			role: "group",
-			"aria-label": t("spark.detail-level.aria")
-		}, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-segbtn",
-			"aria-pressed": !props.showClosed,
-			title: t("spark.lean.tip", {
+		return import_react.createElement("div", { className: "superworker-spark" }, hasClosedSparks(pool) ? import_react.createElement(LeanFullBand, {
+			className: "is-spark",
+			ariaLabel: t("spark.detail-level.aria"),
+			leanTip: t("spark.lean.tip", {
 				state: sparkWord(t, "open"),
 				count: pool.census.open
 			}),
-			onClick: () => props.onShowClosed(false)
-		}, t("pool.lean")), import_react.createElement("button", {
-			type: "button",
-			className: "superworker-segbtn",
-			"aria-pressed": props.showClosed,
-			title: closedSparksWord(t, pool.census),
-			onClick: () => props.onShowClosed(true)
-		}, t("pool.full"))), import_react.createElement("div", { className: "superworker-count" }, pool.census.open > 0 ? import_react.createElement(Pill, {
-			cls: "is-open",
-			n: pool.census.open,
-			label: sparkWord(t, "open")
-		}) : null, props.showClosed ? import_react.createElement(import_react.Fragment, null, pool.census.promoted > 0 ? import_react.createElement(Pill, {
-			cls: "is-promoted",
-			n: pool.census.promoted,
-			label: sparkWord(t, "promoted")
-		}) : null, pool.census.done > 0 ? import_react.createElement(Pill, {
-			cls: "is-done",
-			n: pool.census.done,
-			label: sparkWord(t, "done")
-		}) : null, pool.census.dropped > 0 ? import_react.createElement(Pill, {
-			cls: "is-dropped",
-			n: pool.census.dropped,
-			label: sparkWord(t, "dropped")
-		}) : null) : hidden > 0 ? import_react.createElement(Pill, {
-			cls: "",
-			n: hidden,
-			label: closedSparksWord(t, pool.census)
-		}) : null)) : null, import_react.createElement("div", { className: "superworker-scroll" }, import_react.createElement("div", {
+			fullTip: closedSparksWord(t, pool.census),
+			full: props.showClosed,
+			onFull: props.onShowClosed,
+			leanPills: [{
+				cls: "is-open",
+				n: pool.census.open,
+				label: sparkWord(t, "open")
+			}, {
+				cls: "",
+				n: hidden,
+				label: closedSparksWord(t, pool.census)
+			}],
+			fullPills: [
+				{
+					cls: "is-open",
+					n: pool.census.open,
+					label: sparkWord(t, "open")
+				},
+				{
+					cls: "is-promoted",
+					n: pool.census.promoted,
+					label: sparkWord(t, "promoted")
+				},
+				{
+					cls: "is-done",
+					n: pool.census.done,
+					label: sparkWord(t, "done")
+				},
+				{
+					cls: "is-dropped",
+					n: pool.census.dropped,
+					label: sparkWord(t, "dropped")
+				}
+			]
+		}) : null, import_react.createElement("div", { className: "superworker-scroll" }, import_react.createElement("div", {
 			className: `superworker-spark-grid${rows.length <= 1 ? " is-single" : ""}`,
 			"aria-label": t("spark.list.aria")
 		}, rows.map((row) => import_react.createElement(SparkCard, {
@@ -23523,78 +22971,22 @@ var SuperworkerUI = (function(exports) {
 		})))), corner);
 	}
 	//#endregion
-	//#region src/client/panel.tsx
-	const NO_UPDATE_SNAPSHOT = Object.freeze({
-		installed: null,
-		versions: []
-	});
-	const NO_PLUGIN_UPDATE = {
-		getSnapshot: () => NO_UPDATE_SNAPSHOT,
+	//#region src/client/seams/session-events.ts
+	const EMPTY = Object.freeze({});
+	const NO_WINDOWS = {
+		getSnapshot: () => EMPTY,
+		getLive: () => EMPTY,
 		subscribe: () => () => void 0,
-		ensureChecked: () => void 0,
-		openPlugins: () => void 0
+		watch: () => void 0
 	};
+	Object.freeze([]);
+	//#endregion
+	//#region src/client/views/panel-frame.ts
 	const NO_NOTES = Object.freeze({});
 	const NO_CLAIMS = Object.freeze({});
 	const NO_TICKETS = Object.freeze({});
-	const NO_SESSIONS = new Set();
-	function usePreference(stored) {
-		const [local, setLocal] = import_react.useState(stored);
-		import_react.useEffect(() => {
-			setLocal(stored);
-		}, [stored]);
-		return [local, setLocal];
-	}
-	function useRowOrder(seeded) {
-		const [held, setHeld] = import_react.useState(seeded);
-		const moved = import_react.useRef(false);
-		import_react.useEffect(() => {
-			if (!moved.current) setHeld(seeded);
-		}, [seeded]);
-		return [held, import_react.useCallback((next) => {
-			moved.current = true;
-			setHeld(next);
-		}, [])];
-	}
-	function SuperworkerPanel(props) {
-		const { port, sessionId, openSession, knownSessions } = props;
-		const t = useT();
-		const workspaceStore = props.workspaces ?? NO_WORKSPACES;
-		const items = import_react.useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getSnapshot, workspaceStore.getSnapshot).items;
-		const mine = import_react.useMemo(() => workspaceOf(items, sessionId), [items, sessionId]);
-		const [pickedSpace, setPickedSpace] = import_react.useState(void 0);
-		const chosen = import_react.useMemo(() => {
-			if (pickedSpace === void 0) return mine;
-			if (pickedSpace === null) return void 0;
-			return items.find((item) => item.workspaceId === pickedSpace) ?? mine;
-		}, [
-			pickedSpace,
-			mine,
-			items
-		]);
-		const workspaceRoot = chosen?.path ?? "";
-		const pickedNone = pickedSpace === null && mine !== void 0;
-		const store = props.prefs ?? DEFAULT_SOURCE;
-		const preferences = import_react.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-		const stored = preferences.prefs;
-		const [viewMemory] = import_react.useState(() => readViewMemory());
-		const [tab, setTab] = import_react.useState(viewMemory.lastTab);
-		const disabledViews = import_react.useMemo(() => disabledViewsOf(stored.disabledPlugins), [stored.disabledPlugins]);
-		const effectiveTab = disabledViews.has(tab) ? "overview" : tab;
-		import_react.useEffect(() => {
-			if (tab === effectiveTab) return;
-			setTab("overview");
-			rememberView("lastTab", "overview");
-		}, [tab, effectiveTab]);
-		const [pinned, setRow] = useRowOrder(stored.pinned);
-		const visiblePinned = import_react.useMemo(() => pinnedOrder(pinned, disabledViews), [pinned, disabledViews]);
-		const [nodeMode, setNodeMode] = import_react.useState(viewMemory.nodeMode);
-		const [overviewMode, setOverviewMode] = import_react.useState(viewMemory.overviewMode);
-		const [mapLens, setMapLens] = import_react.useState(viewMemory.mapLens);
-		const [otherStates, setOtherStates] = import_react.useState(viewMemory.otherStates);
-		const [closedSparks, setClosedSparks] = import_react.useState(viewMemory.closedSparks);
-		const [archived, setArchived] = import_react.useState(viewMemory.archived);
-		const [cfgWidth, setCfgWidth] = import_react.useState(viewMemory.configWidth);
+	function useFrameChannel(options) {
+		const { port, sessionId, workspaceRoot, pickedNone, tab } = options;
 		const [load, setLoad] = import_react.useState({ phase: "loading" });
 		const [notes, setNotes] = import_react.useState(NO_NOTES);
 		const [birthplaces, setBirthplaces] = import_react.useState(NO_NOTES);
@@ -23603,29 +22995,12 @@ var SuperworkerUI = (function(exports) {
 		const [relayFaultsRaw, setRelayFaultsRaw] = import_react.useState(void 0);
 		const [alive, setAlive] = import_react.useState(null);
 		const [sessionsRead, setSessionsRead] = import_react.useState(false);
-		const windows = props.windows ?? NO_WINDOWS;
+		const windows = options.windows ?? NO_WINDOWS;
 		const events = import_react.useSyncExternalStore(windows.subscribe, windows.getSnapshot, windows.getSnapshot);
 		const live = import_react.useSyncExternalStore(windows.subscribe, windows.getLive, windows.getLive);
 		const [at, setAt] = import_react.useState(() => new Date());
 		const [now, setNow] = import_react.useState(() => Date.now());
 		const [tick, setTick] = import_react.useState(0);
-		const [note, setNote] = import_react.useState(null);
-		const [deleting, setDeleting] = import_react.useState(null);
-		const [coreGuideVersion, setCoreGuideVersion] = usePreference(guideVersionOf(stored, CORE_GUIDE_ID));
-		const [guideDoor, setGuideDoor] = import_react.useState(false);
-		const [noticeOpen, setNoticeOpen] = import_react.useState(false);
-		const [updateOpen, setUpdateOpen] = import_react.useState(false);
-		const [dismissedVersion, setDismissedVersion] = import_react.useState(() => readDismissedUpdateVersion());
-		const updateSource = props.pluginUpdate ?? NO_PLUGIN_UPDATE;
-		const updateSnapshot = import_react.useSyncExternalStore(updateSource.subscribe, updateSource.getSnapshot, updateSource.getSnapshot);
-		const host = props.host ?? "dsh";
-		const [guideGlobalReading, setGuideGlobalReading] = import_react.useState(null);
-		const [guideGlobalTick, setGuideGlobalTick] = import_react.useState(0);
-		const guideMemory = preferences.status === "loading" ? "pending" : preferences.status === "ready" ? "answer" : preferences.settled || props.prefs === void 0 ? "default" : "pending";
-		const guideRemembers = guideMemory === "answer" && preferences.writable;
-		const [guideReady, setGuideReady] = import_react.useState(false);
-		const [openingNode, setOpeningNode] = import_react.useState(null);
-		const [consulting, setConsulting] = import_react.useState(false);
 		import_react.useEffect(() => {
 			if (sessionId === void 0 || sessionId.length === 0) {
 				setLoad({ phase: "no-session" });
@@ -23679,30 +23054,6 @@ var SuperworkerUI = (function(exports) {
 			tick,
 			pickedNone
 		]);
-		const cellGo = import_react.useMemo(() => {
-			if (openSession === void 0) return null;
-			const known = knownSessions ?? NO_SESSIONS;
-			return {
-				targetOf: (node) => {
-					const session = birthplaces[node.id] ?? notes[node.id] ?? node.session;
-					return session !== void 0 && session.length > 0 && known.has(session) ? session : null;
-				},
-				open: openSession
-			};
-		}, [
-			birthplaces,
-			notes,
-			knownSessions,
-			openSession
-		]);
-		const windowGo = import_react.useMemo(() => {
-			if (openSession === void 0) return null;
-			const known = knownSessions ?? NO_SESSIONS;
-			return {
-				targetOf: (session) => session.length > 0 && known.has(session) ? session : null,
-				open: openSession
-			};
-		}, [knownSessions, openSession]);
 		const reading = load.phase === "ok" ? load.reading : null;
 		const pageSpace = load.phase === "ok" ? load.space ?? "" : "";
 		const project = import_react.useMemo(() => reading === null ? null : readProject({
@@ -23714,10 +23065,7 @@ var SuperworkerUI = (function(exports) {
 			poolWeights: reading.poolWeights ?? null,
 			at
 		}), [reading, at]);
-		const knownHere = import_react.useMemo(() => {
-			const held = props.sessions ?? {};
-			return new Set(Object.keys(held.byId ?? {}));
-		}, [props.sessions]);
+		const knownHere = import_react.useMemo(() => knownByIdOf(options.sessions), [options.sessions]);
 		const stranded = import_react.useMemo(() => {
 			const out = {};
 			for (const node of project?.nodes ?? []) {
@@ -23737,7 +23085,6 @@ var SuperworkerUI = (function(exports) {
 			project?.nodes,
 			stranded
 		]);
-		const noNodes = project !== null && project.nodes.length === 0;
 		const judgement = import_react.useMemo(() => {
 			if (reading === null) return void 0;
 			return readJudgement({
@@ -23762,8 +23109,8 @@ var SuperworkerUI = (function(exports) {
 		const overview = import_react.useMemo(() => {
 			if (reading === null) return null;
 			return readOverview({
-				sessions: props.sessions ?? {},
-				ownSession: props.ownSession,
+				sessions: options.sessions ?? {},
+				ownSession: options.ownSession,
 				shownSession: pickedLeg ?? void 0,
 				pipelineSessions: Object.values(notes),
 				events,
@@ -23778,8 +23125,8 @@ var SuperworkerUI = (function(exports) {
 			events,
 			live,
 			judgement,
-			props.sessions,
-			props.ownSession,
+			options.sessions,
+			options.ownSession,
 			pickedLeg,
 			notes,
 			at
@@ -23789,9 +23136,17 @@ var SuperworkerUI = (function(exports) {
 			if (overview.legs.some((one) => one.id === pickedLeg)) return;
 			setPickedLeg(null);
 		}, [pickedLeg, overview]);
-		const emptyKind = overview === null || overview.main !== null || !sessionsRead ? null : noNodes ? "no-nodes" : Object.keys(notes).length === 0 ? "no-session" : "no-window";
-		const idleInHand = emptyKind !== "no-window" || project === null ? 0 : project.nodes.filter((one) => one.running).length;
-		const emptySaid = emptyKind === null ? null : overviewEmptySaid(t, emptyKind, idleInHand);
+		const stage = import_react.useMemo(() => readStage({
+			mainWindow: overview === null ? null : overview.main !== null,
+			sessionsRead,
+			nodes: project?.nodes ?? null,
+			namedSessions: Object.keys(notes).length
+		}), [
+			overview,
+			sessionsRead,
+			project,
+			notes
+		]);
 		const watchIds = import_react.useMemo(() => {
 			const out = new Set();
 			const main = overview?.main?.id;
@@ -23821,75 +23176,731 @@ var SuperworkerUI = (function(exports) {
 			const timer = setInterval(() => setNow(Date.now()), 1e3);
 			return () => clearInterval(timer);
 		}, [runningShown]);
-		const onWrite = import_react.useCallback((run) => {
-			setNote(null);
-			return writeToNote(run, {
-				note: (next) => setNote(next),
-				after: (landed) => {
-					if (landed) setTick((value) => value + 1);
-				}
+		return {
+			load,
+			reading,
+			pageSpace,
+			project,
+			overview,
+			stage,
+			stranded,
+			relayFaults,
+			notes,
+			birthplaces,
+			setPickedLeg,
+			now,
+			refresh: import_react.useCallback(() => {
+				setTick((value) => value + 1);
+			}, [])
+		};
+	}
+	//#endregion
+	//#region src/client/views/panel-hooks.ts
+	function usePreference(stored) {
+		const [local, setLocal] = import_react.useState(stored);
+		import_react.useEffect(() => {
+			setLocal(stored);
+		}, [stored]);
+		return [local, setLocal];
+	}
+	function useRowOrder(seeded) {
+		const [held, setHeld] = import_react.useState(seeded);
+		const moved = import_react.useRef(false);
+		import_react.useEffect(() => {
+			if (!moved.current) setHeld(seeded);
+		}, [seeded]);
+		return [held, import_react.useCallback((next) => {
+			moved.current = true;
+			setHeld(next);
+		}, [])];
+	}
+	function useRememberedView(field, seeded) {
+		const [held, setHeld] = import_react.useState(seeded);
+		return [held, import_react.useCallback((next) => {
+			setHeld(next);
+			rememberView(field, next);
+		}, [field])];
+	}
+	//#endregion
+	//#region src/client/views/update-door.tsx
+	function UpdateDoor(props) {
+		const t = useT();
+		const rootRef = import_react.useRef(null);
+		const { notice, open, onClose } = props;
+		useDismiss(open, import_react.useCallback((target) => target instanceof Node && rootRef.current?.contains(target) === true, []), onClose);
+		if (notice.kind === "none") return null;
+		const isWarn = notice.kind === "incompatible";
+		const reqSummary = isWarn ? formatRequirementSummary(notice.requirements) : "";
+		const incompatDesc = isWarn && reqSummary.length > 0 && typeof notice.runtimeVersion === "string" ? t("update.incompatible.desc", {
+			req: reqSummary,
+			runtime: notice.runtimeVersion
+		}) : t("update.incompatible.descSimple");
+		return import_react.createElement("div", {
+			ref: rootRef,
+			className: "superworker-update-anchor"
+		}, import_react.createElement("button", {
+			type: "button",
+			id: "superworker-update-door",
+			className: `superworker-update-pill${isWarn ? " is-warn" : ""}`,
+			"aria-label": t("update.pill.aria", { version: notice.target }),
+			"aria-expanded": open,
+			"aria-haspopup": "dialog",
+			onClick: props.onToggle
+		}, import_react.createElement("span", {
+			className: "superworker-update-dot",
+			"aria-hidden": "true"
+		}), import_react.createElement("span", { className: "superworker-update-ver" }, notice.target)), open ? import_react.createElement("div", {
+			className: "superworker-update-popover",
+			role: "dialog",
+			"aria-label": isWarn ? t("update.incompatible.title") : t("update.available.title")
+		}, import_react.createElement("div", { className: "superworker-update-pop-head" }, import_react.createElement("span", { className: "superworker-update-pop-title" }, isWarn ? t("update.incompatible.title") : t("update.available.title")), import_react.createElement("span", { className: "superworker-update-pop-ver" }, `${notice.installed} → ${notice.target}`)), import_react.createElement("p", { className: "superworker-update-pop-desc" }, isWarn ? incompatDesc : t("update.available.desc")), !isWarn && notice.prerelease ? import_react.createElement("p", { className: "superworker-update-pop-hint" }, t("update.available.prerelease")) : null, import_react.createElement("div", { className: "superworker-update-pop-actions" }, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-update-btn",
+			onClick: () => {
+				props.onDismiss(notice.target);
+				onClose();
+			}
+		}, t("update.dismiss")), import_react.createElement("button", {
+			type: "button",
+			className: `superworker-update-btn${isWarn ? "" : " is-primary"}`,
+			onClick: () => {
+				onClose();
+				props.onOpenPlugins();
+			}
+		}, `${isWarn ? t("update.openDetails") : t("update.openPlugins")} →`))) : null);
+	}
+	//#endregion
+	//#region src/client/views/guide.tsx
+	const LEGACY_SEEN_KEY = "dsh-superworker.guide.seen";
+	function readLegacyGuideSeen() {
+		try {
+			const storage = safeStorage("localStorage");
+			if (storage === null) return false;
+			return storage.getItem(LEGACY_SEEN_KEY) === "1";
+		} catch {
+			return false;
+		}
+	}
+	function clearLegacyGuideSeen() {
+		try {
+			const storage = safeStorage("localStorage");
+			if (storage === null) return;
+			storage.removeItem(LEGACY_SEEN_KEY);
+		} catch {}
+	}
+	function GuideDoor(props) {
+		const t = useT();
+		return import_react.createElement(DoorButton, {
+			id: "superworker-guide-door",
+			word: t("guide.door"),
+			active: props.active,
+			onPress: props.onPress
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
+			width: "16",
+			height: "16",
+			"aria-hidden": "true",
+			fill: "none",
+			strokeWidth: "1.3"
+		}, import_react.createElement("circle", {
+			cx: "8",
+			cy: "8",
+			r: "6.1",
+			stroke: "currentColor"
+		}), import_react.createElement("path", {
+			d: "M6.25 6.35a1.8 1.8 0 0 1 3.45.65c0 1.05-1.15 1.4-1.55 1.95-.18.24-.15.52-.15.8",
+			stroke: "currentColor",
+			strokeLinecap: "round"
+		}), import_react.createElement("circle", {
+			cx: "8",
+			cy: "11.7",
+			r: "0.65",
+			fill: "currentColor"
+		})));
+	}
+	//#endregion
+	//#region src/client/views/panel-doors.tsx
+	function PanelDoors(props) {
+		return import_react.createElement(import_react.Fragment, null, import_react.createElement(UpdateDoor, {
+			notice: props.updateNotice,
+			open: props.updateOpen,
+			onToggle: props.onToggleUpdate,
+			onClose: props.onCloseUpdate,
+			onDismiss: props.onDismissUpdate,
+			onOpenPlugins: props.onOpenPlugins
+		}), import_react.createElement(NoticeDoor, {
+			active: props.noticeOpen,
+			onPress: props.onToggleNotice
+		}), import_react.createElement(GuideDoor, {
+			active: props.guideOpen,
+			onPress: props.onToggleGuide
+		}), props.showSettings ? import_react.createElement(SettingsDoor, {
+			active: props.settingsActive,
+			onPress: props.onPressSettings
+		}) : null);
+	}
+	//#endregion
+	//#region src/client/views/tour-scenes.tsx
+	function sceneClass(screen, state) {
+		if (state === "off") return `superworker-tour-scene ${screen}`;
+		return `superworker-tour-scene ${screen} ${state === "on" ? "is-on" : "is-past"}`;
+	}
+	function TourSceneWelcome(props) {
+		const t = useT();
+		return import_react.createElement("section", {
+			className: sceneClass("superworker-tour-s1", props.state),
+			"aria-hidden": "true"
+		}, import_react.createElement("div", { className: "superworker-tour-s1-glow" }), import_react.createElement("svg", {
+			className: "superworker-tour-s1-star",
+			viewBox: "0 0 12 12",
+			width: "10",
+			height: "10"
+		}, import_react.createElement("path", {
+			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
+			fill: "currentColor"
+		})), import_react.createElement("svg", {
+			className: "superworker-tour-s1-star",
+			viewBox: "0 0 12 12",
+			width: "8",
+			height: "8"
+		}, import_react.createElement("path", {
+			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
+			fill: "currentColor"
+		})), import_react.createElement("svg", {
+			className: "superworker-tour-s1-star",
+			viewBox: "0 0 12 12",
+			width: "11",
+			height: "11"
+		}, import_react.createElement("path", {
+			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
+			fill: "currentColor"
+		})), import_react.createElement("svg", {
+			className: "superworker-tour-s1-star",
+			viewBox: "0 0 12 12",
+			width: "8",
+			height: "8"
+		}, import_react.createElement("path", {
+			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
+			fill: "currentColor"
+		})), import_react.createElement("svg", {
+			className: "superworker-tour-s1-star",
+			viewBox: "0 0 12 12",
+			width: "7",
+			height: "7"
+		}, import_react.createElement("path", {
+			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
+			fill: "currentColor"
+		})), import_react.createElement("svg", {
+			className: "superworker-tour-s1-star",
+			viewBox: "0 0 12 12",
+			width: "9",
+			height: "9"
+		}, import_react.createElement("path", {
+			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
+			fill: "currentColor"
+		})), import_react.createElement("svg", {
+			className: "superworker-tour-s1-star",
+			viewBox: "0 0 12 12",
+			width: "9",
+			height: "9"
+		}, import_react.createElement("path", {
+			d: "M6 1L7.2 4.8L11 6L7.2 7.2L6 11L4.8 7.2L1 6L4.8 4.8Z",
+			fill: "currentColor"
+		})), import_react.createElement("div", { className: "superworker-tour-s1-flow" }, import_react.createElement("span", { className: "superworker-tour-s1-wire superworker-tour-a" }, import_react.createElement("i", { className: "superworker-tour-s1-spark" })), import_react.createElement("span", { className: "superworker-tour-s1-wire superworker-tour-b" }, import_react.createElement("i", { className: "superworker-tour-s1-spark" })), import_react.createElement("div", { className: "superworker-tour-s1-node" }, import_react.createElement("div", { className: "superworker-tour-s1-orb" }, import_react.createElement("svg", {
+			viewBox: "0 0 20 20",
+			width: "22",
+			height: "22",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.5",
+			strokeLinejoin: "round"
+		}, import_react.createElement("path", { d: "M4 5.5A2.5 2.5 0 0 1 6.5 3h7A2.5 2.5 0 0 1 16 5.5v5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3H6.5A2.5 2.5 0 0 1 4 10.5z" }), import_react.createElement("path", {
+			d: "M7.5 7.2h5M7.5 9.6h3",
+			strokeLinecap: "round"
+		}))), import_react.createElement("div", { className: "superworker-tour-s1-label" }, t("tour.stage.welcome.node1.label")), import_react.createElement("div", { className: "superworker-tour-s1-sub" }, t("tour.stage.welcome.node1.sub"))), import_react.createElement("div", { className: "superworker-tour-s1-node" }, import_react.createElement("div", { className: "superworker-tour-s1-orb" }, import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: "22",
+			height: "22"
+		}, import_react.createElement("path", {
+			d: "M6 3.6 3.4 8.7M6 3.6l2.6 5.1",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: ".9"
+		}), import_react.createElement("circle", {
+			cx: "6",
+			cy: "2.7",
+			r: "1.3",
+			fill: "currentColor"
+		}), import_react.createElement("circle", {
+			cx: "2.9",
+			cy: "9.2",
+			r: "1.3",
+			fill: "currentColor"
+		}), import_react.createElement("circle", {
+			cx: "9.1",
+			cy: "9.2",
+			r: "1.3",
+			fill: "currentColor"
+		}))), import_react.createElement("div", { className: "superworker-tour-s1-label" }, t("tour.stage.welcome.node2.label")), import_react.createElement("div", { className: "superworker-tour-s1-sub" }, t("tour.stage.welcome.node2.sub"))), import_react.createElement("div", { className: "superworker-tour-s1-node" }, import_react.createElement("div", { className: "superworker-tour-s1-orb" }, import_react.createElement("svg", {
+			viewBox: "0 0 20 20",
+			width: "22",
+			height: "22",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.5",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		}, import_react.createElement("path", { d: "M5 10.5l3.2 3.2L15 6.5" }))), import_react.createElement("div", { className: "superworker-tour-s1-label" }, t("tour.stage.welcome.node3.label")), import_react.createElement("div", { className: "superworker-tour-s1-sub" }, t("tour.stage.welcome.node3.sub")))));
+	}
+	function TourScenePreset(props) {
+		const active = props.state === "on";
+		return import_react.createElement("section", {
+			className: sceneClass("superworker-tour-sp", props.state),
+			"aria-hidden": !active || void 0
+		}, import_react.createElement("div", {
+			className: "superworker-tour-sp-glow",
+			"aria-hidden": "true"
+		}), import_react.createElement(PresetPicker, {
+			variant: "tour",
+			presetMode: props.presetMode,
+			hasCost: props.hasCost,
+			disabled: !props.canPreset,
+			active,
+			onApply: props.onPick
+		}));
+	}
+	function TourScenePlus(props) {
+		const t = useT();
+		return import_react.createElement("section", {
+			className: sceneClass("superworker-tour-s2", props.state),
+			"aria-hidden": "true"
+		}, import_react.createElement("div", { className: "superworker-tour-mini-head" }, import_react.createElement("span", { className: "superworker-tour-mini-brand" }, t("brand.mark")), import_react.createElement("div", { className: "superworker-tour-mini-tabs" }, import_react.createElement("span", null, t("view.overview")), import_react.createElement("span", null, t("view.nodes")), import_react.createElement("span", null, t("view.issue")), import_react.createElement("span", null, t("tabs.more"), " ▾")), import_react.createElement("div", { className: "superworker-tour-mini-icons" }, import_react.createElement("i", null), import_react.createElement("i", null))), import_react.createElement("div", {
+			className: "superworker-tour-win superworker-tour-s2-ghost",
+			style: {
+				left: 24,
+				top: 52,
+				width: 230,
+				height: 132
+			}
+		}, import_react.createElement("i", { style: { width: "50%" } }), import_react.createElement("i", { style: { width: "78%" } }), import_react.createElement("i", { style: { width: "64%" } }), import_react.createElement("i", { style: { width: "40%" } })), import_react.createElement("div", {
+			className: "superworker-tour-win superworker-tour-s2-ghost",
+			style: {
+				left: 278,
+				top: 52,
+				width: 200,
+				height: 74
+			}
+		}, import_react.createElement("i", { style: { width: "60%" } }), import_react.createElement("i", { style: { width: "36%" } })), import_react.createElement("span", { className: "superworker-tour-s2-hint" }, t("tour.stage.plus.hint")), import_react.createElement("div", { className: "superworker-tour-s2-toast" }, import_react.createElement(CheckGlyph, {
+			size: 11,
+			stroke: 1.4
+		}), import_react.createElement("span", null, t("tour.stage.plus.toast")), import_react.createElement("code", null, ROUTE_SKILL)), import_react.createElement("div", { className: "superworker-tour-s2-fab" }, import_react.createElement("span", { className: "superworker-tour-s2-door is-route" }, import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: "12",
+			height: "12",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M6 3.6 3.4 8.7M6 3.6l2.6 5.1",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.1"
+		}), import_react.createElement("circle", {
+			cx: "6",
+			cy: "2.7",
+			r: "1.3",
+			fill: "currentColor"
+		}), import_react.createElement("circle", {
+			cx: "2.9",
+			cy: "9.2",
+			r: "1.3",
+			fill: "currentColor"
+		}), import_react.createElement("circle", {
+			cx: "9.1",
+			cy: "9.2",
+			r: "1.3",
+			fill: "currentColor"
+		})), ROUTE_SKILL), import_react.createElement("span", { className: "superworker-tour-s2-door is-conduct" }, import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: "12",
+			height: "12",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M4.2 2.9v6.2l5-3.1z",
+			fill: "currentColor"
+		})), CONDUCT_SKILL), import_react.createElement("span", { className: "superworker-tour-s2-pin" }, import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: "13",
+			height: "13",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M6 3.1v5.8M3.1 6h5.8",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round"
+		})))), import_react.createElement("svg", {
+			className: "superworker-tour-cursor",
+			viewBox: "0 0 16 18"
+		}, import_react.createElement("path", { d: "M1.5 1.2v13.6l3.6-3.3 2.4 5.3 2.3-1-2.4-5.2h4.9z" })));
+	}
+	function TourSceneCurrent(props) {
+		const t = useT();
+		return import_react.createElement("section", {
+			className: sceneClass("superworker-tour-s3", props.state),
+			"aria-hidden": "true"
+		}, import_react.createElement("div", { className: "superworker-tour-mini-head" }, import_react.createElement("span", { className: "superworker-tour-mini-brand" }, t("brand.mark")), import_react.createElement("div", { className: "superworker-tour-mini-tabs" }, import_react.createElement("span", { className: "is-focus" }, t("view.overview")), import_react.createElement("span", null, t("view.nodes")), import_react.createElement("span", null, t("view.issue")), import_react.createElement("span", null, t("tabs.more"), " ▾")), import_react.createElement("div", { className: "superworker-tour-mini-icons" }, import_react.createElement("i", null), import_react.createElement("i", null))), import_react.createElement("svg", {
+			className: "superworker-tour-s3-links",
+			viewBox: "0 0 664 268",
+			preserveAspectRatio: "none"
+		}, import_react.createElement("path", {
+			className: "superworker-tour-link is-live",
+			d: "M294 200 C334 200 334 95 374 95"
+		}), import_react.createElement("path", {
+			className: "superworker-tour-link is-live",
+			d: "M294 200 C334 200 334 197 374 197"
+		})), import_react.createElement("div", { className: "superworker-tour-win superworker-tour-s3-main" }, import_react.createElement("div", { className: "superworker-tour-s3-whead" }, import_react.createElement("span", { className: "superworker-tour-ring" }), t("tour.stage.current.agent"), import_react.createElement("code", null, CONDUCT_SKILL)), import_react.createElement("div", { className: "superworker-tour-s3-row" }, import_react.createElement("span", { className: "superworker-tour-s3-tag" }, t("tour.stage.current.think")), t("tour.stage.current.thinkText")), import_react.createElement("div", { className: "superworker-tour-s3-row" }, import_react.createElement("span", { className: "superworker-tour-s3-tag" }, t("tour.stage.current.read")), import_react.createElement("code", null, "src/theme.ts")), import_react.createElement("div", { className: "superworker-tour-s3-row" }, import_react.createElement("span", { className: "superworker-tour-s3-tag" }, t("tour.stage.current.write")), import_react.createElement("code", null, "styles/dark.css")), import_react.createElement("div", { className: "superworker-tour-s3-row" }, import_react.createElement("span", { className: "superworker-tour-s3-tag is-out" }, t("tour.stage.current.dispatch")), t("tour.stage.current.dispatchText"))), import_react.createElement("div", { className: "superworker-tour-win superworker-tour-s3-child superworker-tour-c1" }, import_react.createElement("div", { className: "superworker-tour-s3-whead" }, import_react.createElement("span", { className: "superworker-tour-ring" }), import_react.createElement("span", { className: "superworker-tour-s3-role" }, t("tour.stage.current.subagent")), t("tour.stage.current.palette"), import_react.createElement("code", null, t("tour.stage.current.running"))), import_react.createElement("div", { className: "superworker-tour-s3-bar" })), import_react.createElement("div", { className: "superworker-tour-win superworker-tour-s3-child superworker-tour-c2 is-gate" }, import_react.createElement("div", { className: "superworker-tour-s3-whead" }, import_react.createElement("span", { className: "superworker-tour-s3-gatedot" }), import_react.createElement("span", { className: "superworker-tour-s3-role" }, t("tour.stage.current.subagent")), t("tour.stage.current.review"), import_react.createElement("code", null, t("gate.checkpoint"))), import_react.createElement("span", { className: "superworker-tour-s3-badge" }, t("tour.stage.current.waiting"))));
+	}
+	function TourSceneOverview(props) {
+		const t = useT();
+		return import_react.createElement("section", {
+			className: sceneClass("superworker-tour-s4", props.state),
+			"aria-hidden": "true"
+		}, import_react.createElement("div", { className: "superworker-tour-mini-head" }, import_react.createElement("span", { className: "superworker-tour-mini-brand" }, t("brand.mark")), import_react.createElement("div", { className: "superworker-tour-mini-tabs" }, import_react.createElement("span", null, t("view.overview")), import_react.createElement("span", { className: "is-focus" }, t("view.nodes")), import_react.createElement("span", null, t("view.issue")), import_react.createElement("span", null, t("tabs.more"), " ▾")), import_react.createElement("div", { className: "superworker-tour-mini-icons" }, import_react.createElement("i", null), import_react.createElement("i", null))), import_react.createElement("div", { className: "superworker-tour-s4-band" }, import_react.createElement("div", { className: "superworker-tour-seg" }, import_react.createElement("i", { className: "superworker-tour-seg-thumb" }), import_react.createElement("span", null, t("tour.stage.overview.map")), import_react.createElement("span", null, t("tour.stage.overview.achievements")), import_react.createElement("span", null, t("tour.stage.overview.details"))), import_react.createElement("div", { className: "superworker-tour-s4-count" }, import_react.createElement("span", { className: "superworker-tour-run" }, t("tour.stage.overview.running"), " ", import_react.createElement("b", null, "1")), import_react.createElement("span", { className: "superworker-tour-gate" }, t("tour.stage.overview.pending"), " ", import_react.createElement("b", null, "1")), import_react.createElement("span", null, t("tour.stage.overview.done"), " ", import_react.createElement("b", null, "3")))), import_react.createElement("div", { className: "superworker-tour-s4-map" }, import_react.createElement("svg", {
+			className: "superworker-tour-s4-links",
+			viewBox: "0 0 664 184",
+			preserveAspectRatio: "none"
+		}, import_react.createElement("path", {
+			className: "superworker-tour-link is-done",
+			d: "M108 85 L136 85"
+		}), import_react.createElement("path", {
+			className: "superworker-tour-link is-done",
+			d: "M224 85 C243 85 243 47 262 47"
+		}), import_react.createElement("path", {
+			className: "superworker-tour-link is-done",
+			d: "M224 85 C243 85 243 123 262 123"
+		}), import_react.createElement("path", {
+			className: "superworker-tour-link is-live",
+			d: "M360 47 C379 47 379 85 398 85"
+		}), import_react.createElement("path", {
+			className: "superworker-tour-link is-done",
+			d: "M360 123 C379 123 379 85 398 85"
+		}), import_react.createElement("path", {
+			className: "superworker-tour-link is-idle",
+			d: "M496 85 L534 85"
+		})), import_react.createElement("div", {
+			className: "superworker-tour-node",
+			style: {
+				left: 20,
+				top: 72,
+				width: 88
+			}
+		}, import_react.createElement("span", { className: "superworker-tour-tick" }, import_react.createElement(CheckGlyph, {
+			size: 11,
+			stroke: 1.5
+		})), t("tour.stage.overview.node.scope")), import_react.createElement("div", {
+			className: "superworker-tour-node",
+			style: {
+				left: 136,
+				top: 72,
+				width: 88
+			}
+		}, import_react.createElement("span", { className: "superworker-tour-tick" }, import_react.createElement(CheckGlyph, {
+			size: 11,
+			stroke: 1.5
+		})), t("tour.stage.overview.node.design")), import_react.createElement("div", {
+			className: "superworker-tour-node is-run",
+			style: {
+				left: 262,
+				top: 34,
+				width: 98
+			}
+		}, import_react.createElement("span", { className: "superworker-tour-ring" }), t("tour.stage.current.palette")), import_react.createElement("div", {
+			className: "superworker-tour-node",
+			style: {
+				left: 262,
+				top: 110,
+				width: 98
+			}
+		}, import_react.createElement("span", { className: "superworker-tour-tick" }, import_react.createElement(CheckGlyph, {
+			size: 11,
+			stroke: 1.5
+		})), t("tour.stage.overview.node.toggle")), import_react.createElement("div", {
+			className: "superworker-tour-node is-gate",
+			style: {
+				left: 398,
+				top: 72,
+				width: 98
+			}
+		}, import_react.createElement("span", { className: "superworker-tour-s3-gatedot" }), t("tour.stage.overview.node.review")), import_react.createElement("div", {
+			className: "superworker-tour-node is-idle",
+			style: {
+				left: 534,
+				top: 72,
+				width: 88
+			}
+		}, import_react.createElement("span", { className: "superworker-tour-hollow" }), t("tour.stage.overview.node.release"))), import_react.createElement("div", { className: "superworker-tour-s4-list" }, import_react.createElement("div", { className: "superworker-tour-ach" }, import_react.createElement("span", { className: "superworker-tour-medal" }, import_react.createElement(CheckGlyph, {
+			size: 10,
+			stroke: 1.6
+		})), t("tour.stage.overview.node.toggle"), import_react.createElement("span", { className: "superworker-tour-ach-state" }, t("state.done")), import_react.createElement("small", null, t("tour.stage.overview.ago.now"))), import_react.createElement("div", { className: "superworker-tour-ach" }, import_react.createElement("span", { className: "superworker-tour-medal" }, import_react.createElement(CheckGlyph, {
+			size: 10,
+			stroke: 1.6
+		})), t("tour.stage.overview.node.design"), import_react.createElement("span", { className: "superworker-tour-ach-state" }, t("state.done")), import_react.createElement("small", null, t("tour.stage.overview.ago.hour1"))), import_react.createElement("div", { className: "superworker-tour-ach" }, import_react.createElement("span", { className: "superworker-tour-medal" }, import_react.createElement(CheckGlyph, {
+			size: 10,
+			stroke: 1.6
+		})), t("tour.stage.overview.node.scope"), import_react.createElement("span", { className: "superworker-tour-ach-state" }, t("state.done")), import_react.createElement("small", null, t("tour.stage.overview.ago.hour2")))), import_react.createElement("svg", {
+			className: "superworker-tour-cursor",
+			viewBox: "0 0 16 18"
+		}, import_react.createElement("path", { d: "M1.5 1.2v13.6l3.6-3.3 2.4 5.3 2.3-1-2.4-5.2h4.9z" })));
+	}
+	const GO_RESET = {
+		question: false,
+		answer: false,
+		answerText: false,
+		typed: null,
+		focus: false,
+		ready: false,
+		press: false
+	};
+	const GO_BEATS = {
+		question: 300,
+		answer: 900,
+		answerText: 2100,
+		focus: 3600,
+		typeStart: 3900,
+		typeStep: 110,
+		ready: 200,
+		press: 1100,
+		release: 1250,
+		restart: 2800
+	};
+	function prefersStill() {
+		try {
+			return matchMedia("(prefers-reduced-motion: reduce)").matches;
+		} catch {
+			return false;
+		}
+	}
+	function TourSceneGo(props) {
+		const t = useT();
+		const idea = t("tour.stage.go.idea");
+		const [reduced] = import_react.useState(prefersStill);
+		const [frame, setFrame] = import_react.useState(GO_RESET);
+		import_react.useLayoutEffect(() => {
+			if (props.state !== "on" || reduced) return void 0;
+			let timers = [];
+			const at = (ms, then) => {
+				timers.push(setTimeout(then, ms));
+			};
+			const patch = (next) => {
+				setFrame((prev) => ({
+					...prev,
+					...next
+				}));
+			};
+			const run = () => {
+				timers = [];
+				setFrame(GO_RESET);
+				at(GO_BEATS.question, () => patch({ question: true }));
+				at(GO_BEATS.answer, () => patch({ answer: true }));
+				at(GO_BEATS.answerText, () => patch({ answerText: true }));
+				at(GO_BEATS.focus, () => patch({
+					focus: true,
+					typed: 0
+				}));
+				for (let i = 1; i <= idea.length; i += 1) at(GO_BEATS.typeStart + i * GO_BEATS.typeStep, () => patch({ typed: i }));
+				const done = GO_BEATS.typeStart + idea.length * GO_BEATS.typeStep;
+				at(done + GO_BEATS.ready, () => patch({ ready: true }));
+				at(done + GO_BEATS.press, () => patch({ press: true }));
+				at(done + GO_BEATS.release, () => patch({ press: false }));
+				at(done + GO_BEATS.restart, run);
+			};
+			run();
+			return () => {
+				timers.forEach(clearTimeout);
+			};
+		}, [
+			props.state,
+			reduced,
+			idea.length
+		]);
+		const shown = reduced && props.state === "on" ? {
+			...GO_RESET,
+			question: true,
+			answer: true,
+			answerText: true,
+			typed: idea.length,
+			focus: true,
+			ready: true
+		} : frame;
+		return import_react.createElement("section", {
+			className: sceneClass("superworker-tour-s5", props.state),
+			"aria-hidden": "true"
+		}, import_react.createElement("div", { className: "superworker-tour-s5-head" }, import_react.createElement("i", null), import_react.createElement("span", { className: "superworker-tour-s5-brand" }, "DSH"), t("tour.stage.go.title")), import_react.createElement("div", { className: "superworker-tour-s5-chat" }, import_react.createElement("div", { className: `superworker-tour-bubble me${shown.question ? " is-on" : ""}` }, t("tour.stage.go.question")), import_react.createElement("div", { className: `superworker-tour-bubble superworker-tour-ai${shown.answer ? " is-on" : ""}` }, shown.answerText ? import_react.createElement(import_react.Fragment, null, import_react.createElement("b", null, t("tour.stage.go.answer.command")), t("tour.stage.go.answer.commandText"), import_react.createElement("b", null, t("tour.stage.go.answer.idea")), t("tour.stage.go.answer.ideaText")) : import_react.createElement("span", { className: "superworker-tour-typing" }, import_react.createElement("i", null), import_react.createElement("i", null), import_react.createElement("i", null)))), import_react.createElement("div", { className: `superworker-tour-s5-input${shown.focus ? " is-focus" : ""}` }, import_react.createElement("div", { className: "superworker-tour-s5-text" }, shown.typed === null ? import_react.createElement("span", { className: "superworker-tour-ph" }, t("tour.stage.go.placeholder")) : import_react.createElement(import_react.Fragment, null, import_react.createElement("span", { className: "superworker-tour-slash" }, ROUTE_SKILL), import_react.createElement("span", null, idea.slice(0, shown.typed)), import_react.createElement("span", { className: "superworker-tour-caret" }))), import_react.createElement("span", { className: `superworker-tour-s5-send${shown.ready ? " is-ready" : ""}${shown.press ? " is-press" : ""}` }, import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: "12",
+			height: "12",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M6 9.5v-7M3 5.2 6 2.3l3 2.9",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		})))));
+	}
+	//#endregion
+	//#region src/client/views/tour.tsx
+	const SCREENS = 7;
+	function TourDialog(props) {
+		const t = useT();
+		const { canStart, busy, onStart, onSkip } = props;
+		const host = props.host ?? "dsh";
+		const [nav, setNav] = import_react.useState({
+			step: 0,
+			from: 0,
+			dir: 1
+		});
+		const next = import_react.useRef(null);
+		const start = import_react.useRef(null);
+		const go = import_react.useCallback((to) => {
+			setNav((now) => {
+				const step = Math.min(Math.max(to, 0), 6);
+				if (step === now.step) return now;
+				return {
+					step,
+					from: now.step,
+					dir: step > now.step ? 1 : -1
+				};
 			});
 		}, []);
-		const consult = import_react.useCallback((open) => {
-			if (consulting) return;
-			setConsulting(true);
-			setNote(null);
-			const opened = open();
-			opened.then((outcome) => {
-				if (outcome.ok && outcome.session !== void 0) openSession?.(outcome.session);
-			}, () => void 0);
-			writeToNote(() => opened, { note: (next) => setNote(next) }).finally(() => setConsulting(false));
-		}, [consulting, openSession]);
-		const consultMigration = import_react.useCallback(() => {
-			consult(() => port.consultMigration(sessionId ?? "", workspaceRoot));
-		}, [
-			consult,
-			port,
-			sessionId,
-			workspaceRoot
-		]);
-		const consultRoute = import_react.useCallback(() => {
-			consult(() => port.consultRoute(sessionId ?? "", workspaceRoot));
-		}, [
-			consult,
-			port,
-			sessionId,
-			workspaceRoot
-		]);
-		const consultConduct = import_react.useCallback(() => {
-			consult(() => port.consultConduct(sessionId ?? "", workspaceRoot));
-		}, [
-			consult,
-			port,
-			sessionId,
-			workspaceRoot
-		]);
-		const consultUnassigned = import_react.useCallback(() => {
-			consult(() => port.consultUnassigned(sessionId ?? "", workspaceRoot));
-		}, [
-			consult,
-			port,
-			sessionId,
-			workspaceRoot
-		]);
-		const runnable = project !== null && project.nodes.some((node) => node.state === "todo");
-		const prefNote = import_react.useRef(null);
-		const keep = import_react.useCallback((field, value) => {
-			store.write(field, value).then((accepted) => {
-				const said = accepted ? null : {
-					kind: "failure",
-					failure: { code: store.getSnapshot().refused ? "settings-refused" : "settings-unwritable" }
-				};
-				const was = prefNote.current;
-				prefNote.current = said;
-				if (said === null) setNote((held) => held === was ? null : held);
-				else setNote(said);
-			}, () => void 0);
-		}, [store]);
-		const pickView = import_react.useCallback((id) => {
-			setTab(id);
-			rememberView("lastTab", id);
+		const first = nav.step === 0;
+		const last = nav.step === 6;
+		import_react.useEffect(() => {
+			next.current?.focus();
 		}, []);
+		useDismiss(true, null, onSkip, { onKey: import_react.useCallback((event) => {
+			if (event.key === "ArrowRight") go(nav.step + 1);
+			else if (event.key === "ArrowLeft") go(nav.step - 1);
+		}, [go, nav.step]) });
+		const sceneState = (index) => {
+			if (index === nav.step) return "on";
+			if (index === nav.from) return "past";
+			return "off";
+		};
+		const words = (index) => `superworker-tour-words${index === nav.step ? " is-on" : ""}`;
+		return import_react.createElement("div", {
+			className: "superworker-tour-mask",
+			onClick: (event) => {
+				const target = event.target;
+				if (target !== null && typeof target.closest === "function" && target.closest("button") !== null) return;
+				if (!first && !last) go(nav.step + 1);
+			}
+		}, import_react.createElement("div", {
+			className: `superworker-tour${first ? " is-first" : ""}`,
+			role: "dialog",
+			"aria-modal": "true",
+			"aria-labelledby": `superworker-tour-title-${nav.step}`
+		}, import_react.createElement("div", { className: "superworker-tour-body" }, import_react.createElement("div", {
+			className: "superworker-tour-stage",
+			style: { "--dir": nav.dir }
+		}, import_react.createElement(TourScenePreset, {
+			state: sceneState(0),
+			canPreset: Boolean(props.canPreset && !busy && props.globalReading?.ok),
+			presetMode: props.globalReading?.ok ? props.globalReading.presetMode ?? null : void 0,
+			hasCost: presetSwitchHasCost(props.globalReading ?? null),
+			onPick: (name) => {
+				props.onPreset?.(name);
+			}
+		}), import_react.createElement(TourSceneWelcome, { state: sceneState(1) }), import_react.createElement(UsageNoticeStage, {
+			host,
+			state: sceneState(2)
+		}), import_react.createElement(TourScenePlus, { state: sceneState(3) }), import_react.createElement(TourSceneCurrent, { state: sceneState(4) }), import_react.createElement(TourSceneOverview, { state: sceneState(5) }), import_react.createElement(TourSceneGo, { state: sceneState(6) }))), import_react.createElement("div", {
+			className: "superworker-tour-copy",
+			"aria-live": "polite"
+		}, import_react.createElement("div", { className: words(0) }, import_react.createElement("h2", { id: "superworker-tour-title-0" }, t("tour.preset.title")), import_react.createElement("p", null, t("tour.preset.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.preset.hint"))), import_react.createElement("div", { className: words(1) }, import_react.createElement("h2", { id: "superworker-tour-title-1" }, t("tour.s1.title")), import_react.createElement("p", null, t("tour.s1.body1"), import_react.createElement("br", null), t("tour.s1.body2"))), import_react.createElement("div", { className: words(2) }, import_react.createElement("h2", { id: "superworker-tour-title-2" }, t("tour.notice.title")), import_react.createElement("p", null, t("notice.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.notice.hint.lead"), " ", import_react.createElement("b", null, "i"), " ", t("tour.notice.hint.tail"))), import_react.createElement("div", { className: words(3) }, import_react.createElement("h2", { id: "superworker-tour-title-3" }, t("tour.s2.title")), import_react.createElement("p", null, t("tour.s2.lead")), import_react.createElement("ul", { className: "superworker-tour-list" }, import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd" }, ROUTE_SKILL), " ", t("tour.s2.route")), import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd is-conduct" }, CONDUCT_SKILL), " ", t("tour.s2.conduct")))), import_react.createElement("div", { className: words(4) }, import_react.createElement("h2", { id: "superworker-tour-title-4" }, t("tour.s3.title")), import_react.createElement("p", null, t("tour.s3.body"))), import_react.createElement("div", { className: words(5) }, import_react.createElement("h2", { id: "superworker-tour-title-5" }, t("tour.s4.title")), import_react.createElement("p", null, t("tour.s4.body"), import_react.createElement("span", { className: "superworker-tour-nw" }, t("tour.s4.name")), t("tour.s4.tail"))), import_react.createElement("div", { className: `${words(6)} superworker-tour-words--end` }, import_react.createElement("div", { className: "superworker-tour-words-main" }, import_react.createElement("h2", { id: "superworker-tour-title-6" }, t("tour.s5.title")), import_react.createElement("p", null, t("tour.s5.body1"), import_react.createElement("br", null), t("tour.s5.body2"))), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-tour-btn is-primary",
+			ref: start,
+			disabled: !canStart || busy,
+			onClick: onStart
+		}, import_react.createElement("span", null, t("tour.start.lead"), import_react.createElement("code", null, ROUTE_SKILL), t("tour.start.after")), import_react.createElement("svg", {
+			viewBox: "0 0 14 14",
+			width: "12",
+			height: "12",
+			fill: "none",
+			strokeWidth: "1.5",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M3 7h8M7.5 3.5 11 7l-3.5 3.5",
+			stroke: "currentColor",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		}))), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.s5.hint.lead"), " ", import_react.createElement("b", null, "?"), " ", t("tour.s5.hint.tail")))), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-tour-arrow superworker-tour-arrow--prev",
+			"aria-label": t("tour.prev"),
+			disabled: nav.step === 0,
+			onClick: () => go(nav.step - 1)
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: "14",
+			height: "14",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M7.5 2.5 4 6l3.5 3.5",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		}))), import_react.createElement("div", { className: "superworker-tour-foot" }, import_react.createElement("div", { className: "superworker-tour-pager" }, Array.from({ length: SCREENS }, (_, index) => import_react.createElement("button", {
+			key: index,
+			type: "button",
+			className: `superworker-tour-dot${index === nav.step ? " is-on" : ""}`,
+			"aria-label": t("tour.pager", {
+				index: index + 1,
+				total: SCREENS
+			}),
+			"aria-current": index === nav.step ? "step" : void 0,
+			onClick: () => go(index)
+		}))), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-tour-btn superworker-tour-skip",
+			onClick: onSkip
+		}, last ? t("tour.skip.last") : t("tour.skip"))), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-tour-arrow superworker-tour-arrow--next",
+			"aria-label": t("tour.next"),
+			ref: next,
+			disabled: last,
+			onClick: () => {
+				if (nav.step + 1 === 6) start.current?.focus();
+				go(nav.step + 1);
+			}
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: "14",
+			height: "14",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M4.5 2.5 8 6 4.5 9.5",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		})))));
+	}
+	//#endregion
+	//#region src/client/views/panel-guide.tsx
+	function useQuickStart(options) {
+		const { preferences, stored, prefsGiven, keep, port, sessionId, workspaceRoot, guideDoor, closeDoor, onWrite, consultRoute } = options;
+		const [coreGuideVersion, setCoreGuideVersion] = usePreference(guideVersionOf(stored, CORE_GUIDE_ID));
+		const [guideGlobalReading, setGuideGlobalReading] = import_react.useState(null);
+		const [guideGlobalTick, setGuideGlobalTick] = import_react.useState(0);
+		const guideMemory = preferences.status === "loading" ? "pending" : preferences.status === "ready" ? "answer" : preferences.settled || !prefsGiven ? "default" : "pending";
+		const guideRemembers = guideMemory === "answer" && preferences.writable;
+		const [guideReady, setGuideReady] = import_react.useState(false);
 		const storedCoreVersion = guideVersionOf(stored, CORE_GUIDE_ID);
 		const guideOpen = guideDoor || guideReady && guideMemory !== "pending" && (guideMemory === "default" || storedCoreVersion < 2) && coreGuideVersion < 2;
 		import_react.useEffect(() => {
@@ -23933,6 +23944,231 @@ var SuperworkerUI = (function(exports) {
 			workspaceRoot,
 			guideGlobalTick
 		]);
+		const closeGuide = import_react.useCallback(() => {
+			closeDoor();
+			setCoreGuideVersion(2);
+			clearLegacyGuideSeen();
+			if (guideRemembers) keep(PANEL_PREF_FIELDS.guideVersions, {
+				...stored.guideVersions,
+				[CORE_GUIDE_ID]: 2
+			});
+		}, [
+			closeDoor,
+			keep,
+			setCoreGuideVersion,
+			guideRemembers,
+			stored.guideVersions
+		]);
+		return {
+			guideOpen,
+			guideGlobalReading,
+			closeGuide,
+			startFromGuide: import_react.useCallback(() => {
+				closeGuide();
+				consultRoute();
+			}, [closeGuide, consultRoute]),
+			onPreset: import_react.useCallback((name) => {
+				onWrite(() => port.applyGlobalPreset(sessionId ?? "", workspaceRoot, name)).then(() => {
+					setGuideGlobalTick((round) => round + 1);
+				});
+			}, [
+				onWrite,
+				port,
+				sessionId,
+				workspaceRoot
+			])
+		};
+	}
+	function QuickStartDialog(props) {
+		if (!props.open) return null;
+		return import_react.createElement(TourDialog, {
+			host: props.host,
+			canStart: props.canStart,
+			busy: props.busy,
+			canPreset: props.canPreset,
+			globalReading: props.globalReading,
+			onPreset: props.onPreset,
+			onStart: props.onStart,
+			onSkip: props.onSkip
+		});
+	}
+	//#endregion
+	//#region src/client/views/panel.tsx
+	const NO_UPDATE_SNAPSHOT = Object.freeze({
+		installed: null,
+		versions: []
+	});
+	const NO_PLUGIN_UPDATE = {
+		getSnapshot: () => NO_UPDATE_SNAPSHOT,
+		subscribe: () => () => void 0,
+		ensureChecked: () => void 0,
+		openPlugins: () => void 0
+	};
+	const NO_SESSIONS = new Set();
+	const CONSULT_HANDS = [
+		"consultMigration",
+		"consultRoute",
+		"consultConduct",
+		"consultUnassigned"
+	];
+	function SuperworkerPanel(props) {
+		const { port, sessionId, openSession, knownSessions } = props;
+		const t = useT();
+		const workspaceStore = props.workspaces ?? NO_WORKSPACES;
+		const items = import_react.useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getSnapshot, workspaceStore.getSnapshot).items;
+		const mine = import_react.useMemo(() => workspaceOf(items, sessionId), [items, sessionId]);
+		const [pickedSpace, setPickedSpace] = import_react.useState(void 0);
+		const chosen = import_react.useMemo(() => {
+			if (pickedSpace === void 0) return mine;
+			if (pickedSpace === null) return void 0;
+			return items.find((item) => item.workspaceId === pickedSpace) ?? mine;
+		}, [
+			pickedSpace,
+			mine,
+			items
+		]);
+		const workspaceRoot = chosen?.path ?? "";
+		const pickedNone = pickedSpace === null && mine !== void 0;
+		const store = props.prefs ?? DEFAULT_SOURCE;
+		const preferences = import_react.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+		const stored = preferences.prefs;
+		const [viewMemory] = import_react.useState(() => readViewMemory());
+		const [tab, setTab] = import_react.useState(viewMemory.lastTab);
+		const disabledViews = import_react.useMemo(() => disabledViewsOf(stored.disabledPlugins), [stored.disabledPlugins]);
+		const effectiveTab = disabledViews.has(tab) ? "overview" : tab;
+		import_react.useEffect(() => {
+			if (tab === effectiveTab) return;
+			setTab("overview");
+			rememberView("lastTab", "overview");
+		}, [tab, effectiveTab]);
+		const [pinned, setRow] = useRowOrder(stored.pinned);
+		const visiblePinned = import_react.useMemo(() => pinnedOrder(pinned, disabledViews), [pinned, disabledViews]);
+		const [nodeMode, pickNodeMode] = useRememberedView("nodeMode", viewMemory.nodeMode);
+		const [overviewMode, pickOverviewMode] = useRememberedView("overviewMode", viewMemory.overviewMode);
+		const [mapLens, pickMapLens] = useRememberedView("mapLens", viewMemory.mapLens);
+		const [otherStates, pickOtherStates] = useRememberedView("otherStates", viewMemory.otherStates);
+		const [closedSparks, pickClosedSparks] = useRememberedView("closedSparks", viewMemory.closedSparks);
+		const [archived, pickArchived] = useRememberedView("archived", viewMemory.archived);
+		const [cfgWidth, setCfgWidth] = import_react.useState(viewMemory.configWidth);
+		const { load, reading, pageSpace, project, overview, stage, stranded, relayFaults, notes, birthplaces, setPickedLeg, now, refresh } = useFrameChannel({
+			port,
+			sessionId,
+			workspaceRoot,
+			pickedNone,
+			windows: props.windows,
+			sessions: props.sessions,
+			ownSession: props.ownSession,
+			tab
+		});
+		const [note, setNote] = import_react.useState(null);
+		const [deleting, setDeleting] = import_react.useState(null);
+		const [openDoor, setOpenDoor] = import_react.useState(null);
+		const pressDoor = import_react.useCallback((door) => {
+			setOpenDoor((held) => held === door ? null : door);
+		}, []);
+		const guideDoor = openDoor === "guide";
+		const noticeOpen = openDoor === "notice";
+		const updateOpen = openDoor === "update";
+		const closeDoor = import_react.useCallback(() => {
+			setOpenDoor(null);
+		}, []);
+		const [dismissedVersion, setDismissedVersion] = usePreference(stored.updateDismissedVersion);
+		const updateSource = props.pluginUpdate ?? NO_PLUGIN_UPDATE;
+		const updateSnapshot = import_react.useSyncExternalStore(updateSource.subscribe, updateSource.getSnapshot, updateSource.getSnapshot);
+		const host = props.host ?? "dsh";
+		const [openingNode, setOpeningNode] = import_react.useState(null);
+		const [consulting, setConsulting] = import_react.useState(false);
+		const cellGo = import_react.useMemo(() => {
+			if (openSession === void 0) return null;
+			const known = knownSessions ?? NO_SESSIONS;
+			return {
+				targetOf: (node) => {
+					const session = birthplaces[node.id] ?? notes[node.id] ?? node.session;
+					return session !== void 0 && session.length > 0 && known.has(session) ? session : null;
+				},
+				open: openSession
+			};
+		}, [
+			birthplaces,
+			notes,
+			knownSessions,
+			openSession
+		]);
+		const windowGo = import_react.useMemo(() => {
+			if (openSession === void 0) return null;
+			const known = knownSessions ?? NO_SESSIONS;
+			return {
+				targetOf: (session) => session.length > 0 && known.has(session) ? session : null,
+				open: openSession
+			};
+		}, [knownSessions, openSession]);
+		const noNodes = project !== null && project.nodes.length === 0;
+		const emptySaid = stage.empty === null ? null : overviewEmptySaid(t, stage.empty, stage.idleInHand);
+		const onWrite = import_react.useCallback((run) => {
+			setNote(null);
+			return writeToNote(run, {
+				note: (next) => setNote(next),
+				after: (landed) => {
+					if (landed) refresh();
+				}
+			});
+		}, [refresh]);
+		const consult = import_react.useCallback((open) => {
+			if (consulting) return;
+			setConsulting(true);
+			setNote(null);
+			const opened = open();
+			opened.then((outcome) => {
+				if (outcome.ok && outcome.session !== void 0) openSession?.(outcome.session);
+			}, () => void 0);
+			writeToNote(() => opened, { note: (next) => setNote(next) }).finally(() => setConsulting(false));
+		}, [consulting, openSession]);
+		const consulters = import_react.useMemo(() => {
+			const hands = {};
+			for (const hand of CONSULT_HANDS) hands[hand] = () => consult(() => port[hand](sessionId ?? "", workspaceRoot));
+			return hands;
+		}, [
+			consult,
+			port,
+			sessionId,
+			workspaceRoot
+		]);
+		const consultMigration = consulters.consultMigration;
+		const consultRoute = consulters.consultRoute;
+		const consultConduct = consulters.consultConduct;
+		const consultUnassigned = consulters.consultUnassigned;
+		const runnable = stage.runnable;
+		const prefNote = import_react.useRef(null);
+		const keep = import_react.useCallback((field, value) => {
+			store.write(field, value).then((accepted) => {
+				const said = accepted ? null : {
+					kind: "failure",
+					failure: { code: store.getSnapshot().refused ? "settings-refused" : "settings-unwritable" }
+				};
+				const was = prefNote.current;
+				prefNote.current = said;
+				if (said === null) setNote((held) => held === was ? null : held);
+				else setNote(said);
+			}, () => void 0);
+		}, [store]);
+		const pickView = import_react.useCallback((id) => {
+			setTab(id);
+			rememberView("lastTab", id);
+		}, []);
+		const quickStart = useQuickStart({
+			preferences,
+			stored,
+			prefsGiven: props.prefs !== void 0,
+			keep,
+			port,
+			sessionId,
+			workspaceRoot,
+			guideDoor,
+			closeDoor,
+			onWrite,
+			consultRoute
+		});
+		const guideOpen = quickStart.guideOpen;
 		import_react.useEffect(() => {
 			if (props.pluginUpdate === void 0 || !stored.checkUpdates) return;
 			props.pluginUpdate.ensureChecked();
@@ -23943,34 +24179,6 @@ var SuperworkerUI = (function(exports) {
 			stored.updateChannel
 		]);
 		const updateNotice = !stored.checkUpdates || rawUpdateNotice.kind === "none" || rawUpdateNotice.target === dismissedVersion ? { kind: "none" } : rawUpdateNotice;
-		const closeGuide = import_react.useCallback(() => {
-			setGuideDoor(false);
-			setCoreGuideVersion(2);
-			clearLegacyGuideSeen();
-			if (guideRemembers) keep(PANEL_PREF_FIELDS.guideVersions, {
-				...stored.guideVersions,
-				[CORE_GUIDE_ID]: 2
-			});
-		}, [
-			keep,
-			setCoreGuideVersion,
-			guideRemembers,
-			stored.guideVersions
-		]);
-		const startFromGuide = import_react.useCallback(() => {
-			closeGuide();
-			consultRoute();
-		}, [closeGuide, consultRoute]);
-		const onGuidePreset = import_react.useCallback((name) => {
-			onWrite(() => port.applyGlobalPreset(sessionId ?? "", workspaceRoot, name)).then(() => {
-				setGuideGlobalTick((round) => round + 1);
-			});
-		}, [
-			onWrite,
-			port,
-			sessionId,
-			workspaceRoot
-		]);
 		const putRow = import_react.useCallback((next) => {
 			setRow(next);
 			keep(PANEL_PREF_FIELDS.pinnedTabs, [...next]);
@@ -24000,47 +24208,39 @@ var SuperworkerUI = (function(exports) {
 			pinned,
 			tab
 		]);
-		const pickOtherStates = import_react.useCallback((on) => {
-			setOtherStates(on);
-			rememberView("otherStates", on);
-		}, []);
-		const pickClosedSparks = import_react.useCallback((on) => {
-			setClosedSparks(on);
-			rememberView("closedSparks", on);
-		}, []);
-		const pickArchived = import_react.useCallback((on) => {
-			setArchived(on);
-			rememberView("archived", on);
-		}, []);
-		const pickNodeMode = import_react.useCallback((mode) => {
-			setNodeMode(mode);
-			rememberView("nodeMode", mode);
-		}, []);
-		const pickMapLens = import_react.useCallback((lens) => {
-			setMapLens(lens);
-			rememberView("mapLens", lens);
-		}, []);
-		const pickOverviewMode = import_react.useCallback((mode) => {
-			setOverviewMode(mode);
-			rememberView("overviewMode", mode);
-		}, []);
 		const [jump, setJump] = import_react.useState(null);
-		const openSparkTarget = import_react.useCallback((target) => {
+		const openOnMap = import_react.useCallback((target) => {
 			setJump(target);
 			pickNodeMode("map");
 			pickView("nodes");
 		}, [pickNodeMode, pickView]);
+		const openSparkTarget = openOnMap;
 		const openTopology = import_react.useCallback((cycleId) => {
-			pickNodeMode("map");
-			setJump({
+			openOnMap({
 				kind: "cycle",
 				id: cycleId
 			});
-			pickView("nodes");
-		}, [pickNodeMode, pickView]);
+		}, [openOnMap]);
 		const noRecord = reading !== null && everySourceIs(reading, "missing");
 		const nothing = pickedNone ? t("panel.ungrouped-empty") : load.phase === "no-session" ? t("panel.no-session") : load.phase === "failed" ? failureWord(t, load.failure) : noRecord ? t("panel.no-record") : reading !== null && everySourceIs(reading, "unusable") ? t("panel.unreadable") : null;
 		const legacy = reading !== null ? legacyNoticeWords(t, reading) : null;
+		const configAlone = props.includeGlobalSettings === true && effectiveTab === "config" && nothing !== null;
+		const configPane = import_react.createElement(ConfigPane, {
+			port,
+			sessionId: sessionId ?? "",
+			workspaceRoot,
+			noNodes: configAlone || noNodes,
+			active: configAlone || effectiveTab === "config",
+			cycles: configAlone ? [] : project?.cycles ?? [],
+			disabledPlugins: stored.disabledPlugins,
+			onNote: setNote,
+			width: cfgWidth,
+			onWidth: setCfgWidth,
+			onWidthCommit: (px) => rememberView("configWidth", px),
+			includeGlobal: props.includeGlobalSettings === true,
+			prefs: props.prefs,
+			host
+		});
 		const pageBox = import_react.useRef(null);
 		import_react.useLayoutEffect(() => {
 			const el = pageBox.current;
@@ -24069,53 +24269,24 @@ var SuperworkerUI = (function(exports) {
 		}, items.map((item) => import_react.createElement("option", {
 			key: item.workspaceId,
 			value: item.workspaceId
-		}, item.title)), import_react.createElement("option", { value: "" }, t("workspace.ungrouped")))))), import_react.createElement("div", { className: "superworker-head-right" }, import_react.createElement(UpdateDoor, {
-			notice: updateNotice,
-			open: updateOpen,
-			onToggle: () => {
-				setUpdateOpen((open) => {
-					const next = !open;
-					if (next) {
-						setGuideDoor(false);
-						setNoticeOpen(false);
-					}
-					return next;
-				});
-			},
-			onClose: () => setUpdateOpen(false),
-			onDismiss: (version) => {
-				writeDismissedUpdateVersion(version);
+		}, item.title)), import_react.createElement("option", { value: "" }, t("workspace.ungrouped")))))), import_react.createElement("div", { className: "superworker-head-right" }, import_react.createElement(PanelDoors, {
+			updateNotice,
+			updateOpen,
+			onToggleUpdate: () => pressDoor("update"),
+			onCloseUpdate: closeDoor,
+			onDismissUpdate: (version) => {
 				setDismissedVersion(version);
+				if (preferences.status === "ready" && preferences.writable) keep(PANEL_PREF_FIELDS.updateDismissedVersion, version);
 			},
-			onOpenPlugins: () => updateSource.openPlugins()
-		}), import_react.createElement(NoticeDoor, {
-			active: noticeOpen,
-			onPress: () => {
-				setNoticeOpen((open) => {
-					const next = !open;
-					if (next) {
-						setGuideDoor(false);
-						setUpdateOpen(false);
-					}
-					return next;
-				});
-			}
-		}), import_react.createElement(GuideDoor, {
-			active: guideOpen,
-			onPress: () => {
-				setGuideDoor((open) => {
-					const next = !open;
-					if (next) {
-						setNoticeOpen(false);
-						setUpdateOpen(false);
-					}
-					return next;
-				});
-			}
-		}), props.includeGlobalSettings === true || (nothing === null || noRecord) && legacy === null ? import_react.createElement(SettingsDoor, {
-			active: effectiveTab === "config",
-			onPress: pressSettings
-		}) : null), (nothing === null || noRecord) && legacy === null ? import_react.createElement(TabRow, {
+			onOpenPlugins: () => updateSource.openPlugins(),
+			noticeOpen,
+			onToggleNotice: () => pressDoor("notice"),
+			guideOpen,
+			onToggleGuide: () => pressDoor("guide"),
+			showSettings: props.includeGlobalSettings === true || (nothing === null || noRecord) && legacy === null,
+			settingsActive: effectiveTab === "config",
+			onPressSettings: pressSettings
+		})), (nothing === null || noRecord) && legacy === null ? import_react.createElement(TabRow, {
 			order: visiblePinned,
 			disabled: disabledViews,
 			active: effectiveTab,
@@ -24160,7 +24331,7 @@ var SuperworkerUI = (function(exports) {
 			go: cellGo,
 			stranded,
 			relayFaults,
-			onRefresh: () => setTick((value) => value + 1),
+			onRefresh: refresh,
 			openingNode,
 			onOpenNode: (nodeId, cycle) => {
 				if (openingNode === nodeId) return;
@@ -24213,40 +24384,10 @@ var SuperworkerUI = (function(exports) {
 				onWrite(() => port.doneSpark(sessionId ?? "", workspaceRoot, id));
 			},
 			onOpen: openSparkTarget
-		})), import_react.createElement(ConfigPane, {
-			port,
-			sessionId: sessionId ?? "",
-			workspaceRoot,
-			noNodes,
-			active: effectiveTab === "config",
-			cycles: project?.cycles ?? [],
-			disabledPlugins: stored.disabledPlugins,
-			onNote: setNote,
-			width: cfgWidth,
-			onWidth: setCfgWidth,
-			onWidthCommit: (px) => rememberView("configWidth", px),
-			includeGlobal: props.includeGlobalSettings,
-			prefs: props.prefs,
-			host
-		}))) : props.includeGlobalSettings === true && effectiveTab === "config" ? import_react.createElement("div", { className: "superworker-stage" }, import_react.createElement("div", {
+		})), configPane)) : props.includeGlobalSettings === true && effectiveTab === "config" ? import_react.createElement("div", { className: "superworker-stage" }, import_react.createElement("div", {
 			className: "superworker-frame is-fill",
 			id: "frame"
-		}, import_react.createElement(ConfigPane, {
-			port,
-			sessionId: sessionId ?? "",
-			workspaceRoot,
-			noNodes: true,
-			active: true,
-			cycles: [],
-			disabledPlugins: stored.disabledPlugins,
-			onNote: setNote,
-			width: cfgWidth,
-			onWidth: setCfgWidth,
-			onWidthCommit: (px) => rememberView("configWidth", px),
-			includeGlobal: true,
-			prefs: props.prefs,
-			host
-		}))) : import_react.createElement("div", { className: "superworker-none" }, import_react.createElement("p", null, nothing), noRecord ? import_react.createElement(import_react.Fragment, null, import_react.createElement("button", {
+		}, configPane)) : import_react.createElement("div", { className: "superworker-none" }, import_react.createElement("p", null, nothing), noRecord ? import_react.createElement(import_react.Fragment, null, import_react.createElement("button", {
 			type: "button",
 			className: "superworker-btn",
 			disabled: consulting,
@@ -24256,18 +24397,19 @@ var SuperworkerUI = (function(exports) {
 			busy: consulting,
 			onRoute: consultRoute,
 			onConduct: consultConduct
-		})) : null), note === null ? null : import_react.createElement("p", { className: "superworker-innone" }, note.kind === "said" ? note.text : failureWord(t, note.failure)), guideOpen ? import_react.createElement(TourDialog, {
+		})) : null), note === null ? null : import_react.createElement("p", { className: "superworker-innone" }, note.kind === "said" ? note.text : failureWord(t, note.failure)), import_react.createElement(QuickStartDialog, {
+			open: guideOpen,
 			host,
 			canStart: workspaceRoot !== "" && !pickedNone,
 			busy: consulting,
 			canPreset: !pickedNone,
-			globalReading: guideGlobalReading,
-			onPreset: onGuidePreset,
-			onStart: startFromGuide,
-			onSkip: closeGuide
-		}) : null, noticeOpen ? import_react.createElement(UsageNoticeDialog, {
+			globalReading: quickStart.guideGlobalReading,
+			onPreset: quickStart.onPreset,
+			onStart: quickStart.startFromGuide,
+			onSkip: quickStart.closeGuide
+		}), noticeOpen ? import_react.createElement(UsageNoticeDialog, {
 			host,
-			onClose: () => setNoticeOpen(false)
+			onClose: () => setOpenDoor((held) => held === "notice" ? null : held)
 		}) : null, deleting === null ? null : import_react.createElement(DeleteConfirm, {
 			instruction: deleting,
 			said: deleting.text ?? "",

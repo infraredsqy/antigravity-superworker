@@ -6,7 +6,17 @@ import { homedir, tmpdir } from "node:os";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
-import http from "node:http";
+// \0rolldown/runtime.js
+var __defProp = Object.defineProperty;
+var __exportAll = (all, no_symbols) => {
+	let target = {};
+	for (var name in all) __defProp(target, name, {
+		get: all[name],
+		enumerable: true
+	});
+	if (!no_symbols) __defProp(target, Symbol.toStringTag, { value: "Module" });
+	return target;
+};
 // src/clock.ts
 /**
 * The record timestamp "now": the microsecond shape the graph (node records) uses,
@@ -122,6 +132,16 @@ function errorCodeOf(error) {
 */
 function messageOf(error) {
 	return error instanceof Error ? error.message : String(error);
+}
+/**
+* Whether a value is a JSON object: not null, an object, and not an array. The one shape reading of
+* "this cell is a table" — records, declarations, tickets, layer files and plugin answers all ask it
+* — so the tree cannot drift into two spellings of the same judgement (an array or a bare word is
+* not an object anywhere). Only the shape question is shared here: each caller keeps its own
+* tolerance for what a shape that is not an object means (some swallow it, some throw).
+*/
+function isJsonObject(value) {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 /**
 * Whether two byte strings are the same: length first, then byte by byte. The one reading behind
@@ -401,7 +421,7 @@ function topLevelNumberLiterals(text) {
 		return value;
 	}));
 	const out = {};
-	if (annotated === null || typeof annotated !== "object" || Array.isArray(annotated)) return out;
+	if (!isJsonObject(annotated)) return out;
 	for (const [key, cell] of Object.entries(annotated)) if (isMarkedNumber(cell)) out[key] = cell[numberLiteralMark];
 	return out;
 }
@@ -593,6 +613,424 @@ async function renameWithRetry(from, to) {
 async function discardTemp(tmp) {
 	await tryUnlinkWithRetry(tmp);
 }
+// src/state.ts
+/**
+* The state ledger's record-layer primitives: the one reading and writing of `state.json` and the
+* claim readers every consumer shares. This module keeps only record-shape dependencies (errors,
+* record IO, paths, frozen types) — the settings chain and the cycles verbs both depend on it, and
+* it depends on neither: the settings chain no longer imports the cycles verbs, the cycles verbs
+* depend one way on the settings chain, and no module cycle remains.
+*
+* - the whole document is carried through (`data`), and its `cycles` table is normalized into line
+*   records in place: a missing or non-list table is empty, and an entry that is not a line record
+*   is dropped, so a hand-edited or half-merged record cannot crash one reader while another looks
+*   past it. A document whose top level is not a JSON object is refused, never read as empty.
+* - the claim readers accept both on-disk roster shapes: the canonical `[{ id, since }]` and the
+*   old bare id string, read as `since: null`.
+*/
+function isCycleRecord(value) {
+	return isJsonObject(value);
+}
+/**
+* The one reading of state.json — the record tree's lines table — for the whole engine: the cycles
+* verbs and the settings chain both ask it, so "where the table is, how an entry is recognized, what
+* a bad shape reads as" is written here once.
+*
+* The whole document is handed back (the lines own only the `cycles` table, every other top-level key
+* is carried back as it was), and the table is normalized in place: a missing or non-list `cycles` is
+* an empty table, and entries that are not line records are dropped — which keeps a hand-edited table
+* from crashing one reader while the other looks past it.
+*
+* One shape is refused rather than normalized: a document whose top level is not a JSON object is not
+* a record at all. Reading it as an empty table would hand every reader "nothing is held", and a reader
+* that acts on that (the temp sweep) would delete what a line holds — so the gate is here, once.
+*/
+async function readStateLedger(paths) {
+	const read = await readJsonFile(paths.stateJson, "state.json");
+	const document = read.kind === "present" ? read.value : {};
+	if (!isJsonObject(document)) throw new RecordError("parse_failure", paths.stateJson, "state.json is not an object with a cycles list; refusing to read it as a record");
+	const data = document;
+	if (!Array.isArray(data.cycles)) data.cycles = [];
+	const table = data.cycles;
+	for (let index = table.length - 1; index >= 0; index -= 1) if (!isCycleRecord(table[index])) table.splice(index, 1);
+	return {
+		data,
+		cycles: table
+	};
+}
+/** One line by exact id — never a prefix guess for the caller; not on the table answers `undefined`. */
+function findCycleRecord(ledger, cycleId) {
+	return ledger.cycles.find((record) => record.id === cycleId);
+}
+/**
+* Find one line by the exact id the caller named, and refuse `cycle_not_found` when the account does
+* not hold it — the one finding-and-refusing for every caller that names a line: the cycles verbs, the
+* settings chain's cycle layer and the conductor's line reader. The code is the error table's; the
+* sentence is written here, once, so one absence has one answer wherever a caller meets it.
+*/
+function cycleRecordOrRefuse(paths, ledger, cycleId) {
+	const record = findCycleRecord(ledger, cycleId);
+	if (record === void 0) throw new RecordError("cycle_not_found", paths.stateJson, `cycle "${cycleId}" not found in state.json`);
+	return record;
+}
+/**
+* Write state.json back: the whole document as it was, only the lines table changed, in construction
+* order (state is not sorted). The one spelling of that write — every line verb and the graph layer's
+* split (which changes the account under its own lock) come through here.
+*/
+async function writeStateLedger(paths, ledger) {
+	await atomicWriteJson(paths.stateJson, ledger.data, jsonOptionsForRecord("state"));
+}
+/**
+* The roster a line holds, canonical shape: `[{id, since}]`; the old on-disk shape (a bare id string)
+* reads as since null. **The one reading of "what a claim looks like on disk"** — the line verbs read it
+* through `holdingIds`, and the plugin seam's `readCycles` cell hands a plugin's storage the table with
+* every roster already turned through this, so a plugin never judges the two shapes a second time.
+*/
+function cycleHoldingOf(record) {
+	const holding = record.holding;
+	if (!Array.isArray(holding)) return [];
+	const out = [];
+	for (const item of holding) if (isJsonObject(item) && typeof item.id === "string" && item.id !== "") out.push({
+		id: item.id,
+		since: item.since ?? null
+	});
+	else if (typeof item === "string" && item !== "") out.push({
+		id: item,
+		since: null
+	});
+	return out;
+}
+/** The ids of the nodes one line holds right now, read through the roster's one canonical shape. */
+function holdingIds(record) {
+	return cycleHoldingOf(record).map((item) => item.id);
+}
+/** The ids of the nodes one line holds right now, accepting both on-disk shapes — the canonical one and a bare id string (the single exit of the read side). */
+function cycleHoldingIds(record) {
+	return holdingIds(record);
+}
+/**
+* The node ids every line holds right now, as one set: the `holding` ids of all lines through the one
+* claim reader (`cycleHoldingIds`). The temp sweep and the `dag list` marks read the same answer from
+* here, so the aggregation is not spelled a second time.
+*/
+function holdingIdsOfAll(cycles) {
+	const held = /* @__PURE__ */ new Set();
+	for (const record of cycles) for (const id of cycleHoldingIds(record)) held.add(id);
+	return held;
+}
+/** The lines holding one node right now, read through the same claim reader: both on-disk shapes count. */
+function holdingCycles(ledger, nodeId) {
+	return ledger.cycles.filter((record) => holdingIds(record).includes(nodeId));
+}
+// src/graph.ts
+/** Whether one cell of the `nodes` table is a node record: a JSON object (an array or a bare word is not). */
+function isNodeRecord(value) {
+	return isJsonObject(value);
+}
+async function readNodeTable(paths) {
+	const read = await readJsonFile(paths.ideasJson, "ideas.json");
+	const document = read.kind === "present" ? read.value : {};
+	if (!isJsonObject(document)) throw new RecordError("parse_failure", paths.ideasJson, "ideas.json is not an object with a nodes table; refusing to read it as a record");
+	const data = document;
+	const raw = data.nodes;
+	const nodes = Object.create(null);
+	if (isJsonObject(raw)) {
+		for (const [uid, record] of Object.entries(raw)) if (isNodeRecord(record)) nodes[uid] = record;
+	}
+	data.nodes = nodes;
+	return {
+		data,
+		nodes
+	};
+}
+/**
+* The node table as one snapshot: the records read once by the caller (absent means an empty graph).
+* The plugin seam takes this shape and never reads ideas.json itself; the reading underneath is the one
+* above, so the seam and the engine cannot disagree about what a bad table reads as.
+*/
+async function readGraphSnapshot(paths) {
+	return { nodes: (await readNodeTable(paths)).nodes };
+}
+/** Normalise a list of words: trim each word, drop the empty ones, keep the given order, drop duplicates. */
+function normalizeWordList(raw) {
+	const out = [];
+	for (const item of raw) {
+		const word = typeof item === "string" ? item.trim() : "";
+		if (word && !out.includes(word)) out.push(word);
+	}
+	return out;
+}
+/**
+* The short spelling of an id: the eight characters the plan, the receipt and a line record cite a
+* node by. The one definition of the width: `words/out`'s printer and the other print faces of the
+* word layer cite this rule rather than slicing an id themselves; the merge driver's own id cells
+* (`ledgermerge/`) are a separate face and still spell their own.
+*/
+function short$1(id) {
+	return id.slice(0, 8);
+}
+/**
+* Whether a keyed table owns this name itself: the node table and the adjacency tables are plain
+* objects, so a membership test that walked the prototype would read `constructor`, `toString`,
+* `__proto__` and their kin as members of a graph that never heard of them — a read would answer
+* from a wider layer under a name the graph has never heard of, and a write would mint an edge to
+* one. The one membership test of the node table and the adjacency tables; the settings chain
+* gates its own tables the same way (`Object.hasOwn` in `config.ts`).
+*/
+function ownsKey(table, key) {
+	return Object.hasOwn(table, key);
+}
+/**
+* The one unique-prefix reading of a list of names: the name itself first, then a prefix long enough
+* to name exactly one; several matches refuse (no guessing), none answers `null`. The node table's
+* ids read through it (`resolveNodeKey` over the table's keys), and so do one record's dependency
+* edges (`dag.unlink` over the deps list) — the same judgement two faces of the graph used to spell
+* twice, so a prefix cannot get two verdicts. `noun` is what the refusal calls the things matched.
+*/
+function uniqueKeyOf(uid, keys, noun) {
+	if (keys.includes(uid)) return uid;
+	const matches = keys.filter((key) => key.startsWith(uid));
+	if (matches.length === 1) return matches[0];
+	if (matches.length > 1) throw new Error(`"${uid}" matches multiple ${noun} (${matches.join(", ")})`);
+	return null;
+}
+/**
+* The key one id spelling names on the node table: a full id is taken as it is, and a prefix long
+* enough to be unique is taken too. A prefix matching several keys is refused (no guessing), and
+* one matching none comes back as `null` — `resolveNodeId` throws that absence, `dag.get` folds it
+* into `null`. The one matching of an id spelling: every verb on the graph that speaks in ids
+* shares it, so one prefix gets the same verdict on every verb. The matching itself is the graph
+* layer's one unique-prefix reading (`uniqueKeyOf`), over the table's own keys.
+*/
+function resolveNodeKey(uid, nodes) {
+	return uniqueKeyOf(uid, Object.keys(nodes), "nodes");
+}
+/** The id spelling resolved all the way: the key `resolveNodeKey` names, refused when it names nothing. */
+function resolveNodeId(uid, nodes) {
+	const key = resolveNodeKey(uid, nodes);
+	if (key === null) throw new Error(`node ${uid} not found`);
+	return key;
+}
+function adjacency(nodes) {
+	const adj = Object.create(null);
+	for (const [uid, node] of Object.entries(nodes)) adj[uid] = [...node.dependencies ?? []];
+	return adj;
+}
+/** The reverse adjacency table: {node: [the nodes that depend on it, ...]}; edges pointing outside the adjacency table do not enter it. */
+function reverseAdjacency(adj) {
+	const rev = Object.create(null);
+	for (const uid of Object.keys(adj)) rev[uid] = [];
+	for (const [uid, deps] of Object.entries(adj)) for (const dep of deps) if (ownsKey(rev, dep)) rev[dep].push(uid);
+	return rev;
+}
+/** The pair above, built once from one node table. */
+function graphTables(nodes) {
+	const adj = adjacency(nodes);
+	return {
+		adj,
+		rev: reverseAdjacency(adj),
+		nodeIds: new Set(Object.keys(nodes))
+	};
+}
+/** Whether the pair above was built from exactly this node table: the same ids, none missing, none extra. */
+function tablesDescribe(tables, nodes) {
+	const ids = Object.keys(nodes);
+	if (ids.length !== tables.nodeIds.size) return false;
+	return ids.every((uid) => tables.nodeIds.has(uid));
+}
+/**
+* The same pair kept to the nodes still in play: a completed node is not ranked, and an edge to one
+* is an edge out of the subgraph. Dropping those keys and those ends in one pass over the whole
+* graph's pair gives what `adjacency` / `reverseAdjacency` would build from that subgraph alone — the
+* order of the dependents included, which is the order they were read in.
+*/
+function unfinishedTables(tables, nodes) {
+	const playing = (uid) => {
+		const node = nodes[uid];
+		return node !== void 0 && (node.status ?? "todo") !== "completed";
+	};
+	const adj = Object.create(null);
+	for (const [uid, deps] of Object.entries(tables.adj)) {
+		if (!playing(uid)) continue;
+		adj[uid] = deps.filter((dep) => playing(dep));
+	}
+	const rev = Object.create(null);
+	for (const [uid, dependents] of Object.entries(tables.rev)) {
+		if (!playing(uid)) continue;
+		rev[uid] = dependents.filter((dependent) => playing(dependent));
+	}
+	return {
+		adj,
+		rev,
+		nodeIds: tables.nodeIds
+	};
+}
+/** Whether start can reach target along dependency edges; if so the path comes back with it (both ends are in the path). */
+function canReach(adj, start, target, visited = /* @__PURE__ */ new Set()) {
+	if (start === target) return [true, [target]];
+	if (visited.has(start)) return [false, []];
+	visited.add(start);
+	for (const next of adj[start] ?? []) {
+		if (!ownsKey(adj, next)) continue;
+		const [found, path] = canReach(adj, next, target, visited);
+		if (found) return [true, [start, ...path]];
+	}
+	return [false, []];
+}
+/** Kahn topological order: dependencies first, dependents after; nodes left on a cycle are appended at the end in their original order. The reverse table is the caller's when it already holds one (`GraphTables.rev`). */
+function topologicalOrder(adj, rev = reverseAdjacency(adj)) {
+	const inDegree = Object.create(null);
+	for (const [uid, deps] of Object.entries(adj)) {
+		let count = 0;
+		for (const dep of deps) if (ownsKey(adj, dep)) count += 1;
+		inDegree[uid] = count;
+	}
+	const order = [];
+	const queue = Object.keys(inDegree).filter((uid) => inDegree[uid] === 0);
+	while (queue.length > 0) {
+		const uid = queue.shift();
+		order.push(uid);
+		for (const dependent of rev[uid] ?? []) if (ownsKey(inDegree, dependent)) {
+			inDegree[dependent] -= 1;
+			if (inDegree[dependent] === 0) queue.push(dependent);
+		}
+	}
+	for (const uid of Object.keys(adj)) if (!order.includes(uid)) order.push(uid);
+	return order;
+}
+/**
+* The urgency score: the fewer unfinished downstream blocks a node has, the more urgent it is.
+* Normalised by the size of the transitive dependency set, so the least urgent node on the graph
+* gets 0.
+*/
+function urgencyScores(adj, rev = reverseAdjacency(adj)) {
+	const topo = topologicalOrder(adj, rev);
+	const depSet = Object.create(null);
+	for (const uid of topo) {
+		const set = /* @__PURE__ */ new Set([uid]);
+		for (const dep of adj[uid] ?? []) {
+			if (!ownsKey(depSet, dep)) continue;
+			for (const item of depSet[dep]) set.add(item);
+		}
+		depSet[uid] = set;
+	}
+	const raw = Object.create(null);
+	for (const [uid, set] of Object.entries(depSet)) raw[uid] = -(set.size - 1);
+	const values = Object.values(raw);
+	if (values.length === 0) return raw;
+	const offset = -Math.min(...values);
+	const scores = Object.create(null);
+	for (const [uid, value] of Object.entries(raw)) scores[uid] = value + offset;
+	return scores;
+}
+/** The importance score: count the transitive dependents (itself excluded); the more nodes depend on it, the more important it is. */
+function importanceScores(adj, rev = reverseAdjacency(adj)) {
+	const topo = topologicalOrder(adj, rev);
+	const dependentSet = Object.create(null);
+	for (const uid of [...topo].reverse()) {
+		const set = /* @__PURE__ */ new Set([uid]);
+		for (const dependent of rev[uid] ?? []) {
+			if (!ownsKey(dependentSet, dependent)) continue;
+			for (const item of dependentSet[dependent]) set.add(item);
+		}
+		dependentSet[uid] = set;
+	}
+	const scores = Object.create(null);
+	for (const [uid, set] of Object.entries(dependentSet)) scores[uid] = set.size - 1;
+	return scores;
+}
+/**
+* Read urgency and importance off the unfinished subgraph: the one place either score is computed.
+* `tables` is the graph's own pair when the caller already read it (`dag.info` reads one node's
+* dependents off the same tables); left out, the pair is built from the table in hand.
+*
+* A pair carries the ids it was built from (`GraphTables.nodeIds`), and a pair describing another
+* table is refused rather than trusted: ranking this graph by another graph's edges would order it
+* silently wrong. The ranking falls back to a pair built from `nodes` and says so through
+* `tablesFrom`.
+*/
+function rankScores(nodes, tables = graphTables(nodes)) {
+	const fromGiven = tablesDescribe(tables, nodes);
+	const { adj, rev } = unfinishedTables(fromGiven ? tables : graphTables(nodes), nodes);
+	return {
+		urgency: urgencyScores(adj, rev),
+		importance: importanceScores(adj, rev),
+		tablesFrom: fromGiven ? "given" : "rebuilt"
+	};
+}
+/**
+* The Eisenhower ordering of a set of ids: importance first, urgency after. An id with no score
+* (completed, shelved, or absent from the table) counts as 0, and ties keep the order the ids came
+* in — `Array.prototype.sort` is stable. The one ordering rule of the graph layer: `dag.list`,
+* `dag.info` and a line's ranking all read from here.
+*/
+function eisenhowerOrder(ids, scores) {
+	const order = [...ids];
+	order.sort((a, b) => (scores.importance[b] ?? 0) - (scores.importance[a] ?? 0) || (scores.urgency[b] ?? 0) - (scores.urgency[a] ?? 0));
+	return order;
+}
+/**
+* The one reading of ready: **the node itself is todo** (an absent status reads todo, as `api.md`
+* says; only a node that left todo is out of the game), **every dependency is delivered** (a
+* dangling dependency counts as delivered — that is what `validate` should name, and it must not
+* stall the whole line), and — when the caller names the closing moment — a node in
+* `assumeCompleted` reads as already delivered.
+*
+* `assumeCompleted` is the closing reading: the node being closed has not been written back to its
+* status yet, so counting it delivered is what shows the downstream it just unlocked; the same set
+* also drops the closing node itself from the ready set. The criterion is not copied anywhere else:
+* `dag.list` / `dag.search` / `dag.info`, a line's ranking and the planner all call this.
+*/
+function nodeReady(uid, allNodes, options = {}) {
+	const assumed = options.assumeCompleted;
+	if (assumed !== void 0 && assumed.has(uid)) return false;
+	const node = allNodes[uid];
+	if (node === void 0) return false;
+	if ((node.status ?? "todo") !== "todo") return false;
+	for (const dep of node.dependencies ?? []) {
+		if (!ownsKey(allNodes, dep)) continue;
+		if (assumed !== void 0 && assumed.has(dep)) continue;
+		if ((allNodes[dep].status ?? "todo") !== "completed") return false;
+	}
+	return true;
+}
+/** Three-colour DFS for cycles; on finding one it returns (true, cycle path), whose ends are the same node. */
+function detectCycle(adj) {
+	const WHITE = 0;
+	const GRAY = 1;
+	const BLACK = 2;
+	const colour = Object.create(null);
+	for (const uid of Object.keys(adj)) colour[uid] = WHITE;
+	const parent = Object.create(null);
+	const outPath = [];
+	const visit = (uid) => {
+		colour[uid] = GRAY;
+		for (const next of adj[uid] ?? []) {
+			if (!(next in colour)) continue;
+			if (colour[next] === GRAY) {
+				const path = [next];
+				let current = uid;
+				while (current !== next && current !== void 0) {
+					path.push(current);
+					current = parent[current];
+				}
+				path.push(next);
+				path.reverse();
+				outPath.push(...path);
+				return true;
+			}
+			if (colour[next] === WHITE) {
+				parent[next] = uid;
+				if (visit(next)) return true;
+			}
+		}
+		colour[uid] = BLACK;
+		return false;
+	};
+	for (const uid of Object.keys(adj)) if (colour[uid] === WHITE && visit(uid)) return [true, outPath];
+	return [false, []];
+}
 // src/env.ts
 /**
 * The six runtime environment switches, in the one place that reads them.
@@ -631,11 +1069,15 @@ const DRY_RUN_OFF = [
 	"False"
 ];
 /** One switch as a trimmed non-empty string; an absent or blank value is `undefined` (the default speaks instead). */
-function switched(name) {
-	const raw = process.env[name];
+function switchedFrom(name, env) {
+	const raw = env[name];
 	if (raw === void 0) return void 0;
 	const text = raw.trim();
 	return text === "" ? void 0 : text;
+}
+/** One switch as a trimmed non-empty string off this process's own environment; an absent or blank value is `undefined` (the default speaks instead). */
+function switched(name) {
+	return switchedFrom(name, process.env);
 }
 /**
 * A path-shaped value with a leading `~` opened up: a bare `~` is this machine's home, and `~/x` is
@@ -647,13 +1089,13 @@ function expandHome(value) {
 	if (value.startsWith("~/")) return join(homedir(), value.slice(2));
 	return value;
 }
-/** `SUPERWORKER_HOME_DIR`: the machine layer's home, or `undefined` when the switch names none. */
-function envHomeDir() {
-	return switched(SUPERWORKER_HOME_DIR);
+/** `SUPERWORKER_HOME_DIR` read off the environment table handed in, not this process's own: the one reader a caller with an injected env asks, so the switch's name stays spelled here alone. */
+function envHomeDirFrom(env) {
+	return switchedFrom(SUPERWORKER_HOME_DIR, env);
 }
-/** `SW_DOORS_DIR`: the unified host-door directory, or `undefined` when the switch names none; a `~` at its head is expanded. */
-function envDoorsDir() {
-	const stated = switched(SW_DOORS_DIR);
+/** `SW_DOORS_DIR` read off the environment table handed in, not this process's own: the same expansion rule as the process's own reading, one reader either way. */
+function envDoorsDirFrom(env) {
+	const stated = switchedFrom(SW_DOORS_DIR, env);
 	return stated === void 0 ? void 0 : expandHome(stated);
 }
 /** `SUPERWORKER_PLUGINS_DIR`: the plugin folder, or `undefined` when the switch names none; a `~` at its head is expanded. */
@@ -835,8 +1277,8 @@ function nodeConfigPath(paths, nodeId) {
 * so its writers hold that directory's ledger lock (`<home>/.superworker/meta/ledger.lock`): the same protocol
 * as a project tree's record lock, its own file, never the project tree's.
 */
-function globalHomeDir(homeDir) {
-	return homeDir ?? envHomeDir() ?? homedir();
+function globalHomeDir(homeDir, env = process.env) {
+	return homeDir ?? envHomeDirFrom(env) ?? homedir();
 }
 /** The location of the machine-layer settings file: `<home>/.superworker/config.json` — the same spelling as the project layer. */
 function globalConfigPath(homeDir) {
@@ -847,13 +1289,40 @@ function globalConfigPath(homeDir) {
 * door file here (`<host>-<pid>.json`), so discovery scans one directory instead of knowing each
 * host's private location. The dedicated `SW_DOORS_DIR` switch wins over everything; otherwise the
 * explicit home option wins over `SUPERWORKER_HOME_DIR`, and this machine's user home is the default.
+* Both switches are read through the one switch reader in `env.ts`; an injected `env` (a caller that
+* scans another environment, tests above all) answers the same two switches off the table handed in —
+* the one spelling of this location, with or without an injected env.
 */
-function globalDoorsDir(homeDir) {
-	return envDoorsDir() ?? join(globalHomeDir(homeDir), ".superworker", "doors");
+function globalDoorsDir(homeDir, env = process.env) {
+	return envDoorsDirFrom(env) ?? join(globalHomeDir(homeDir, env), ".superworker", "doors");
 }
 /** One host's own unified door file: `<doors>/<host>-<pid>.json`. */
 function globalDoorPath(host, pid, homeDir) {
 	return join(globalDoorsDir(homeDir), `${host}-${pid}.json`);
+}
+/**
+* The legacy DSH door directory under one DSH home: `<dshHome>/superworker/doors/` — the one spelling
+* both directions of the mirror read. The `hosts` word scans it for the per-process door records a
+* DSH host's older half publishes there, and that half's inbound door writes its own `<pid>.json`
+* into the same directory; a drift on either side would strand the other's doors. Only the DSH home
+* itself is resolved per side — the reader takes the DSH_HOME a caller's env names, else the
+* `<home>/.dsh` default, while the writer pins this process's own home — the directory shape under
+* it is the shared part.
+*/
+function legacyDshDoorsDir(dshHome) {
+	return join(dshHome, "superworker", "doors");
+}
+/**
+* The Antigravity sidecar's discovery files under a home, in probe order: the hosted `plugin_data`
+* location first, then the legacy/standalone plugin `data/` one. The one spelling both readers of
+* the contract share — the `hosts` word scans them for a live sidecar's discovery record, and this
+* repo's own Antigravity dispatcher probes the same two before it falls to the hub road. Only the
+* home is resolved per side (the scan takes the env a caller injected, the dispatcher takes its
+* deps' homedir), and each reader keeps its own explicit-file override: the two files themselves
+* are the shared part.
+*/
+function sidecarDiscoveryPaths(home) {
+	return [join(home, ".gemini", "antigravity", "plugin_data", "antigravity-superworker", "sidecar-discovery.json"), join(home, ".gemini", "config", "plugins", "antigravity-superworker", "data", "sidecar-discovery.json")];
 }
 /** The process-artifact directory of one node: `<record>/nodes/<node>/temp/` (temporary, not in the repository). */
 function nodeTempDir(paths, nodeId) {
@@ -977,6 +1446,20 @@ function starterPresetNameOf(raw) {
 	return raw === "general" ? "general" : raw === "code" ? "code" : DEFAULT_STARTER_PRESET;
 }
 /**
+* The machine layer's config document as the raw object it states, or `null` when the file is
+* absent, cannot be read, or states no object — the one tolerant read the two machine-layer entries
+* share (`globalStarterPreset`, `effectiveGlobalStarterFields`): their callers (`init` above all)
+* must not refuse over the machine layer's own state, so a file that is there but says nothing
+* readable answers as "nothing stated" and the factory defaults stand.
+*/
+async function readMachineConfigDocument(homeDir) {
+	try {
+		const read = await readJsonFile(globalConfigPath(homeDir), "the machine layer config");
+		if (read.kind === "present" && isJsonObject(read.value)) return read.value;
+	} catch {}
+	return null;
+}
+/**
 * The machine's starter preset for new workspaces: the `starter_preset` word of the machine layer's
 * config (`<home>/.superworker/config.json`), factory default: see `DEFAULT_STARTER_PRESET`. A
 * machine layer that is absent, cannot
@@ -984,11 +1467,7 @@ function starterPresetNameOf(raw) {
 * of this read (`init` above all) must not refuse over the machine layer's own state.
 */
 async function globalStarterPreset(homeDir) {
-	try {
-		const read = await readJsonFile(globalConfigPath(homeDir), "the machine layer config");
-		if (read.kind === "present" && read.value !== null && typeof read.value === "object" && !Array.isArray(read.value)) return starterPresetNameOf(read.value[STARTER_PRESET_KNOB]);
-	} catch {}
-	return DEFAULT_STARTER_PRESET;
+	return starterPresetNameOf((await readMachineConfigDocument(homeDir))?.[STARTER_PRESET_KNOB]);
 }
 /** The document a fresh (or force-reset) `.superworker/config.json` lands with: the preset's fields, in the record writers' byte rule (two-space JSON, LF, no trailing newline). */
 function starterPresetBody(name) {
@@ -998,15 +1477,6 @@ function starterPresetBody(name) {
 function starterFieldsBody(fields) {
 	return utf8Text(jsonBytes(fields));
 }
-function isValidSwitch(value) {
-	return value === "on" || value === "off";
-}
-function isValidRounds(value) {
-	return value === "unlimited" || typeof value === "number" && Number.isInteger(value) && value >= 0;
-}
-function isValidWorktreeMode(value) {
-	return value === "off" || value === "fork" || value === "reuse";
-}
 /**
 * Read the machine's effective starter fields from `<home>/.superworker/config.json`.
 * Starts from the named `starter_preset` (or factory `general`), overlays any valid explicit
@@ -1014,17 +1484,17 @@ function isValidWorktreeMode(value) {
 * and omits `worktree_mode` when `code === 'on'` and `worktree_mode` is not explicitly pinned.
 */
 async function effectiveGlobalStarterFields(homeDir) {
-	let raw = null;
-	try {
-		const read = await readJsonFile(globalConfigPath(homeDir), "the machine layer config");
-		if (read.kind === "present" && read.value !== null && typeof read.value === "object" && !Array.isArray(read.value)) raw = read.value;
-	} catch {}
+	const { BUILTIN_KNOBS, parseConfigValue } = await Promise.resolve().then(() => config_exports);
+	const raw = await readMachineConfigDocument(homeDir);
 	const baseName = raw !== null && raw["starter_preset"] !== void 0 ? starterPresetNameOf(raw[STARTER_PRESET_KNOB]) : DEFAULT_STARTER_PRESET;
 	const fields = { ...STARTER_PRESETS[baseName] };
 	if (raw !== null) {
-		if (isValidSwitch(raw["code"])) fields["code"] = raw["code"];
-		if (isValidRounds(raw["node_review_rounds"])) fields["node_review_rounds"] = raw["node_review_rounds"];
-		if (isValidWorktreeMode(raw["worktree_mode"])) fields["worktree_mode"] = raw["worktree_mode"];
+		const code = parseConfigValue("switch", raw["code"]);
+		if (typeof code === "string") fields["code"] = code;
+		const rounds = parseConfigValue("count", raw["node_review_rounds"]);
+		if (typeof rounds === "string" || typeof rounds === "number") fields["node_review_rounds"] = rounds;
+		const mode = parseConfigValue("word", raw["worktree_mode"], BUILTIN_KNOBS["worktree_mode"]?.values);
+		if (typeof mode === "string") fields["worktree_mode"] = mode;
 		else if (fields["code"] === "on") delete fields["worktree_mode"];
 		else fields["worktree_mode"] = "off";
 	}
@@ -1063,7 +1533,8 @@ async function starterPresetStanding(root, options = {}) {
 		projectPreset,
 		differsFromGlobal,
 		missingCode,
-		configUnreadable: unreadable
+		configUnreadable: unreadable,
+		hintApplies: missingCode && !unreadable
 	};
 }
 /**
@@ -1078,7 +1549,7 @@ async function projectConfigDocument(root) {
 	try {
 		const read = await readJsonFile(recordPaths(root).configJson, "config.json");
 		if (read.kind === "present") {
-			if (read.value !== null && typeof read.value === "object" && !Array.isArray(read.value)) return {
+			if (isJsonObject(read.value)) return {
 				document: read.value,
 				unreadable: false
 			};
@@ -1857,1288 +2328,11 @@ async function starterLandingFor(options) {
 		body: starterFieldsBody(fields)
 	};
 }
-// src/graph.ts
-/** Whether one cell of the `nodes` table is a node record: a JSON object (an array or a bare word is not). */
-function isNodeRecord(value) {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-async function readNodeTable(paths) {
-	const read = await readJsonFile(paths.ideasJson, "ideas.json");
-	const document = read.kind === "present" ? read.value : {};
-	if (document === null || typeof document !== "object" || Array.isArray(document)) throw new RecordError("parse_failure", paths.ideasJson, "ideas.json is not an object with a nodes table; refusing to read it as a record");
-	const data = document;
-	const raw = data.nodes;
-	const nodes = Object.create(null);
-	if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
-		for (const [uid, record] of Object.entries(raw)) if (isNodeRecord(record)) nodes[uid] = record;
-	}
-	data.nodes = nodes;
-	return {
-		data,
-		nodes
-	};
-}
-/**
-* The node table as one snapshot: the records read once by the caller (absent means an empty graph).
-* The plugin seam takes this shape and never reads ideas.json itself; the reading underneath is the one
-* above, so the seam and the engine cannot disagree about what a bad table reads as.
-*/
-async function readGraphSnapshot(paths) {
-	return { nodes: (await readNodeTable(paths)).nodes };
-}
-/** Normalise a list of words: trim each word, drop the empty ones, keep the given order, drop duplicates. */
-function normalizeWordList(raw) {
-	const out = [];
-	for (const item of raw) {
-		const word = typeof item === "string" ? item.trim() : "";
-		if (word && !out.includes(word)) out.push(word);
-	}
-	return out;
-}
-/**
-* The short spelling of an id: the eight characters the plan, the receipt and a line record cite a
-* node by. The one definition of the width: `words/out`'s printer and the other print faces of the
-* word layer cite this rule rather than slicing an id themselves; the merge driver's own id cells
-* (`ledgermerge/`) are a separate face and still spell their own.
-*/
-function short$1(id) {
-	return id.slice(0, 8);
-}
-/**
-* Whether a keyed table owns this name itself: the node table and the adjacency tables are plain
-* objects, so a membership test that walked the prototype would read `constructor`, `toString`,
-* `__proto__` and their kin as members of a graph that never heard of them — a read would answer
-* from a wider layer under a name the graph has never heard of, and a write would mint an edge to
-* one. The one membership test of the node table and the adjacency tables; the settings chain
-* gates its own tables the same way (`Object.hasOwn` in `config.ts`).
-*/
-function ownsKey(table, key) {
-	return Object.hasOwn(table, key);
-}
-/**
-* The key one id spelling names on the node table: a full id is taken as it is, and a prefix long
-* enough to be unique is taken too. A prefix matching several keys is refused (no guessing), and
-* one matching none comes back as `null` — `resolveNodeId` throws that absence, `dag.get` folds it
-* into `null`. The one matching of an id spelling: every verb on the graph that speaks in ids
-* shares it, so one prefix gets the same verdict on every verb.
-*/
-function resolveNodeKey(uid, nodes) {
-	if (ownsKey(nodes, uid)) return uid;
-	const matches = Object.keys(nodes).filter((key) => key.startsWith(uid));
-	if (matches.length === 1) return matches[0];
-	if (matches.length > 1) throw new Error(`"${uid}" matches multiple nodes (${matches.join(", ")})`);
-	return null;
-}
-/** The id spelling resolved all the way: the key `resolveNodeKey` names, refused when it names nothing. */
-function resolveNodeId(uid, nodes) {
-	const key = resolveNodeKey(uid, nodes);
-	if (key === null) throw new Error(`node ${uid} not found`);
-	return key;
-}
-function adjacency(nodes) {
-	const adj = Object.create(null);
-	for (const [uid, node] of Object.entries(nodes)) adj[uid] = [...node.dependencies ?? []];
-	return adj;
-}
-/** The reverse adjacency table: {node: [the nodes that depend on it, ...]}; edges pointing outside the adjacency table do not enter it. */
-function reverseAdjacency(adj) {
-	const rev = Object.create(null);
-	for (const uid of Object.keys(adj)) rev[uid] = [];
-	for (const [uid, deps] of Object.entries(adj)) for (const dep of deps) if (ownsKey(rev, dep)) rev[dep].push(uid);
-	return rev;
-}
-/** The pair above, built once from one node table. */
-function graphTables(nodes) {
-	const adj = adjacency(nodes);
-	return {
-		adj,
-		rev: reverseAdjacency(adj),
-		nodeIds: new Set(Object.keys(nodes))
-	};
-}
-/** Whether the pair above was built from exactly this node table: the same ids, none missing, none extra. */
-function tablesDescribe(tables, nodes) {
-	const ids = Object.keys(nodes);
-	if (ids.length !== tables.nodeIds.size) return false;
-	return ids.every((uid) => tables.nodeIds.has(uid));
-}
-/**
-* The same pair kept to the nodes still in play: a completed node is not ranked, and an edge to one
-* is an edge out of the subgraph. Dropping those keys and those ends in one pass over the whole
-* graph's pair gives what `adjacency` / `reverseAdjacency` would build from that subgraph alone — the
-* order of the dependents included, which is the order they were read in.
-*/
-function unfinishedTables(tables, nodes) {
-	const playing = (uid) => {
-		const node = nodes[uid];
-		return node !== void 0 && (node.status ?? "todo") !== "completed";
-	};
-	const adj = Object.create(null);
-	for (const [uid, deps] of Object.entries(tables.adj)) {
-		if (!playing(uid)) continue;
-		adj[uid] = deps.filter((dep) => playing(dep));
-	}
-	const rev = Object.create(null);
-	for (const [uid, dependents] of Object.entries(tables.rev)) {
-		if (!playing(uid)) continue;
-		rev[uid] = dependents.filter((dependent) => playing(dependent));
-	}
-	return {
-		adj,
-		rev,
-		nodeIds: tables.nodeIds
-	};
-}
-/** Whether start can reach target along dependency edges; if so the path comes back with it (both ends are in the path). */
-function canReach(adj, start, target, visited = /* @__PURE__ */ new Set()) {
-	if (start === target) return [true, [target]];
-	if (visited.has(start)) return [false, []];
-	visited.add(start);
-	for (const next of adj[start] ?? []) {
-		if (!ownsKey(adj, next)) continue;
-		const [found, path] = canReach(adj, next, target, visited);
-		if (found) return [true, [start, ...path]];
-	}
-	return [false, []];
-}
-/** Kahn topological order: dependencies first, dependents after; nodes left on a cycle are appended at the end in their original order. The reverse table is the caller's when it already holds one (`GraphTables.rev`). */
-function topologicalOrder(adj, rev = reverseAdjacency(adj)) {
-	const inDegree = Object.create(null);
-	for (const [uid, deps] of Object.entries(adj)) {
-		let count = 0;
-		for (const dep of deps) if (ownsKey(adj, dep)) count += 1;
-		inDegree[uid] = count;
-	}
-	const order = [];
-	const queue = Object.keys(inDegree).filter((uid) => inDegree[uid] === 0);
-	while (queue.length > 0) {
-		const uid = queue.shift();
-		order.push(uid);
-		for (const dependent of rev[uid] ?? []) if (ownsKey(inDegree, dependent)) {
-			inDegree[dependent] -= 1;
-			if (inDegree[dependent] === 0) queue.push(dependent);
-		}
-	}
-	for (const uid of Object.keys(adj)) if (!order.includes(uid)) order.push(uid);
-	return order;
-}
-/**
-* The urgency score: the fewer unfinished downstream blocks a node has, the more urgent it is.
-* Normalised by the size of the transitive dependency set, so the least urgent node on the graph
-* gets 0.
-*/
-function urgencyScores(adj, rev = reverseAdjacency(adj)) {
-	const topo = topologicalOrder(adj, rev);
-	const depSet = Object.create(null);
-	for (const uid of topo) {
-		const set = /* @__PURE__ */ new Set([uid]);
-		for (const dep of adj[uid] ?? []) {
-			if (!ownsKey(depSet, dep)) continue;
-			for (const item of depSet[dep]) set.add(item);
-		}
-		depSet[uid] = set;
-	}
-	const raw = Object.create(null);
-	for (const [uid, set] of Object.entries(depSet)) raw[uid] = -(set.size - 1);
-	const values = Object.values(raw);
-	if (values.length === 0) return raw;
-	const offset = -Math.min(...values);
-	const scores = Object.create(null);
-	for (const [uid, value] of Object.entries(raw)) scores[uid] = value + offset;
-	return scores;
-}
-/** The importance score: count the transitive dependents (itself excluded); the more nodes depend on it, the more important it is. */
-function importanceScores(adj, rev = reverseAdjacency(adj)) {
-	const topo = topologicalOrder(adj, rev);
-	const dependentSet = Object.create(null);
-	for (const uid of [...topo].reverse()) {
-		const set = /* @__PURE__ */ new Set([uid]);
-		for (const dependent of rev[uid] ?? []) {
-			if (!ownsKey(dependentSet, dependent)) continue;
-			for (const item of dependentSet[dependent]) set.add(item);
-		}
-		dependentSet[uid] = set;
-	}
-	const scores = Object.create(null);
-	for (const [uid, set] of Object.entries(dependentSet)) scores[uid] = set.size - 1;
-	return scores;
-}
-/**
-* Read urgency and importance off the unfinished subgraph: the one place either score is computed.
-* `tables` is the graph's own pair when the caller already read it (`dag.info` reads one node's
-* dependents off the same tables); left out, the pair is built from the table in hand.
-*
-* A pair carries the ids it was built from (`GraphTables.nodeIds`), and a pair describing another
-* table is refused rather than trusted: ranking this graph by another graph's edges would order it
-* silently wrong. The ranking falls back to a pair built from `nodes` and says so through
-* `tablesFrom`.
-*/
-function rankScores(nodes, tables = graphTables(nodes)) {
-	const fromGiven = tablesDescribe(tables, nodes);
-	const { adj, rev } = unfinishedTables(fromGiven ? tables : graphTables(nodes), nodes);
-	return {
-		urgency: urgencyScores(adj, rev),
-		importance: importanceScores(adj, rev),
-		tablesFrom: fromGiven ? "given" : "rebuilt"
-	};
-}
-/**
-* The Eisenhower ordering of a set of ids: importance first, urgency after. An id with no score
-* (completed, shelved, or absent from the table) counts as 0, and ties keep the order the ids came
-* in — `Array.prototype.sort` is stable. The one ordering rule of the graph layer: `dag.list`,
-* `dag.info` and a line's ranking all read from here.
-*/
-function eisenhowerOrder(ids, scores) {
-	const order = [...ids];
-	order.sort((a, b) => (scores.importance[b] ?? 0) - (scores.importance[a] ?? 0) || (scores.urgency[b] ?? 0) - (scores.urgency[a] ?? 0));
-	return order;
-}
-/**
-* The one reading of ready: **the node itself is todo** (an absent status reads todo, as `api.md`
-* says; only a node that left todo is out of the game), **every dependency is delivered** (a
-* dangling dependency counts as delivered — that is what `validate` should name, and it must not
-* stall the whole line), and — when the caller names the closing moment — a node in
-* `assumeCompleted` reads as already delivered.
-*
-* `assumeCompleted` is the closing reading: the node being closed has not been written back to its
-* status yet, so counting it delivered is what shows the downstream it just unlocked; the same set
-* also drops the closing node itself from the ready set. The criterion is not copied anywhere else:
-* `dag.list` / `dag.search` / `dag.info`, a line's ranking and the planner all call this.
-*/
-function nodeReady(uid, allNodes, options = {}) {
-	const assumed = options.assumeCompleted;
-	if (assumed !== void 0 && assumed.has(uid)) return false;
-	const node = allNodes[uid];
-	if (node === void 0) return false;
-	if ((node.status ?? "todo") !== "todo") return false;
-	for (const dep of node.dependencies ?? []) {
-		if (!ownsKey(allNodes, dep)) continue;
-		if (assumed !== void 0 && assumed.has(dep)) continue;
-		if ((allNodes[dep].status ?? "todo") !== "completed") return false;
-	}
-	return true;
-}
-/** Three-colour DFS for cycles; on finding one it returns (true, cycle path), whose ends are the same node. */
-function detectCycle(adj) {
-	const WHITE = 0;
-	const GRAY = 1;
-	const BLACK = 2;
-	const colour = Object.create(null);
-	for (const uid of Object.keys(adj)) colour[uid] = WHITE;
-	const parent = Object.create(null);
-	const outPath = [];
-	const visit = (uid) => {
-		colour[uid] = GRAY;
-		for (const next of adj[uid] ?? []) {
-			if (!(next in colour)) continue;
-			if (colour[next] === GRAY) {
-				const path = [next];
-				let current = uid;
-				while (current !== next && current !== void 0) {
-					path.push(current);
-					current = parent[current];
-				}
-				path.push(next);
-				path.reverse();
-				outPath.push(...path);
-				return true;
-			}
-			if (colour[next] === WHITE) {
-				parent[next] = uid;
-				if (visit(next)) return true;
-			}
-		}
-		colour[uid] = BLACK;
-		return false;
-	};
-	for (const uid of Object.keys(adj)) if (colour[uid] === WHITE && visit(uid)) return [true, outPath];
-	return [false, []];
-}
-// src/cycles.ts
-/**
-* The real implementation of the cycles namespace: set up a line, start it, rename it, color nodes
-* into its subgraph, pause and resume it, line-level policies, list, current, show the record, claim,
-* settle, re-run. Behaviour and on-disk bytes are fixed point by point:
-*
-* - every verb that changes state.json holds the record tree's lock through the whole "read → change →
-*   write"; the init gate comes before the lock (the gate sits before the lock creates any directory, so a
-*   `.superworker` that was never initialised gets not one byte). Read-side verbs (list / current / show) hold no
-*   lock and ask no gate: writes are atomic, and a never-initialised line account reads as an empty one.
-* - state.json is read and rewritten as a whole document: the lines own only the `cycles` table, and every
-*   other top-level key is carried back as it was. The top-level `current` key (a line id, or absent) is the
-*   explicit default-line pointer: `cycle start` writes it, and every unnamed-line reading takes the line it
-*   names when it is on the record, falling back to "the single line holding nodes" when it is not. Key order
-*   lands in the writer's construction order (no sorting); the timestamps of line records are always the
-*   seconds shape.
-* - a line's subgraph is colored in explicitly (its `nodes` set): `cycle start --node`, `cycle add` and
-*   `dag add --cycle` write it, and only nodes in the set are ever scheduled, by DAG dependency order.
-*   Ownership is exclusive: an unfinished node is colored into at most one line at a time. Claiming
-*   (`hold`) colors the node in too, in the same write. The graph layer's `split` is the one write that
-*   takes a node back out: it swaps the old id for the batch that replaced it, in place, under the
-*   graph's own lock (`splitColoringOf` reads the standing, `swapColoredNode` swaps, this module writes).
-* - starting a line colors and pins its opening nodes (`--node`): ready = todo and every dependency
-*   delivered (absent counts as delivered); the ranking puts importance first and urgency after (the same
-*   ordering rule as `dag list`); the claim ceiling is the line's `parallel` read off the chain (a line
-*   that states none inherits the project layer, then the machine layer, then the factory 1), and a line
-*   whose opening nodes hold nothing ready refuses to start.
-* - claims are mutually exclusive across lines: one node is on only one line's roster at a time
-*   (re-claiming one's own is legitimate, the restart reading).
-* - settling writes only the line account: the verdict goes into path, the claim is laid down; the handoff
-*   ticket is a conductor-layer action and is not written here.
-* - the reading of a re-run: the old ticket of that step is cleared and rewritten as pending (the marker a
-*   re-run leaves), and the line account is not changed by one character; node defaults to the single step
-*   in hand, otherwise the step walked most recently.
-* - the pause bit is explicit (`cycle pause` / `cycle resume`); archived and every other state word are
-*   derived readings of the graph, the claims and the walked path — none of them is stored.
-*/
-const VALID_NODE_RESULTS = [
-	"completed",
-	"failed",
-	"stopped"
-];
-let policyTableCell;
-let cycleGateCell;
-/**
-* Build the folded-policy table off the settings list's one knob table: every engine knob that takes the
-* cycle layer and rides in the `policies` slot, with the kind, vocabulary and factory default read from
-* the knob cell. `wide` decides whether the knobs that also take a wide layer are in: the write gate
-* opens them (the chain answers them, so a write to this line may set them), while the fold that reads
-* the record's own effective set leaves them to the chain. The table is derived on first use rather than
-* at import time: this module and `config.ts` import each other, so a module-scope read of the knob list
-* would run before that cell exists.
-*/
-function buildPolicyTable(wide) {
-	const out = {};
-	for (const [name, spec] of Object.entries(BUILTIN_KNOBS)) {
-		const layers = acceptedLayers(spec);
-		if (!layers.includes("cycle")) continue;
-		if (!wide && layers.some((layer) => layer === "project" || layer === "global")) continue;
-		out[name] = {
-			kind: spec.kind === "integer" ? "integer" : spec.kind === "routes" ? "routes" : "word",
-			...spec.values === void 0 ? {} : { values: spec.values },
-			default: spec.default
-		};
-	}
-	return out;
-}
-/** The folded policies the record itself carries (the narrow table: no knob that also lands on a wide layer). */
-function policyTable() {
-	policyTableCell ??= buildPolicyTable(false);
-	return policyTableCell;
-}
-/** The gate table of the line layer: every engine knob that takes the cycle layer and rides in the `policies` slot — the same builder, plus the wide-layer knobs the chain answers, so a write refuses exactly what a read would skip. */
-function cycleGateTable() {
-	cycleGateCell ??= buildPolicyTable(true);
-	return cycleGateCell;
-}
-/** The defaults of the always-present folded policies: they go underneath when reading the effective set. */
-function policyDefaults() {
-	const out = {};
-	for (const [key, spec] of Object.entries(policyTable())) if (spec.default !== null) out[key] = spec.default;
-	return out;
-}
-function isCycleRecord(value) {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-/**
-* The one reading of state.json — the record tree's lines table — for the whole engine: the cycles
-* verbs and the settings chain both ask it, so "where the table is, how an entry is recognized, what
-* a bad shape reads as" is written here once.
-*
-* The whole document is handed back (the lines own only the `cycles` table, every other top-level key
-* is carried back as it was), and the table is normalized in place: a missing or non-list `cycles` is
-* an empty table, and entries that are not line records are dropped — which keeps a hand-edited table
-* from crashing one reader while the other looks past it.
-*
-* One shape is refused rather than normalized: a document whose top level is not a JSON object is not
-* a record at all. Reading it as an empty table would hand every reader "nothing is held", and a reader
-* that acts on that (the temp sweep) would delete what a line holds — so the gate is here, once.
-*/
-async function readStateLedger(paths) {
-	const read = await readJsonFile(paths.stateJson, "state.json");
-	const document = read.kind === "present" ? read.value : {};
-	if (document === null || typeof document !== "object" || Array.isArray(document)) throw new RecordError("parse_failure", paths.stateJson, "state.json is not an object with a cycles list; refusing to read it as a record");
-	const data = document;
-	if (!Array.isArray(data.cycles)) data.cycles = [];
-	const table = data.cycles;
-	for (let index = table.length - 1; index >= 0; index -= 1) if (!isCycleRecord(table[index])) table.splice(index, 1);
-	return {
-		data,
-		cycles: table
-	};
-}
-/** One line by exact id — never a prefix guess for the caller; not on the table answers `undefined`. */
-function findCycleRecord(ledger, cycleId) {
-	return ledger.cycles.find((record) => record.id === cycleId);
-}
-/**
-* Find one line by the exact id the caller named, and refuse `cycle_not_found` when the account does
-* not hold it — the one finding-and-refusing for every caller that names a line: the cycles verbs, the
-* settings chain's cycle layer and the conductor's line reader. The code is the error table's; the
-* sentence is written here, once, so one absence has one answer wherever a caller meets it.
-*/
-function cycleRecordOrRefuse(paths, ledger, cycleId) {
-	const record = findCycleRecord(ledger, cycleId);
-	if (record === void 0) throw new RecordError("cycle_not_found", paths.stateJson, `cycle "${cycleId}" not found in state.json`);
-	return record;
-}
-function defaultRunningCycle(cycles) {
-	const running = cycles.filter((record) => holdingIds(record).length > 0);
-	if (running.length === 1) return {
-		kind: "one",
-		cycle: running[0]
-	};
-	if (running.length === 0) return { kind: "none" };
-	return {
-		kind: "several",
-		ids: running.map((record) => String(record.id))
-	};
-}
-/** Whether a line id is a single safe path segment for cleaning per-cycle directories and route files. */
-function isSafeCycleSegment(id) {
-	return id !== "" && id !== "." && id !== ".." && !id.includes("/") && !id.includes("\\");
-}
-/** Whether a line has no colored subgraph, no active claims, and no walked history. */
-function isEmptyCycle(record) {
-	return cycleNodesOf(record).length === 0 && cycleHoldingIds(record).length === 0 && (!Array.isArray(record.path) || record.path.length === 0);
-}
-/**
-* The default-line pointer of one state.json reading: the top-level `current` key, a line id. Absent,
-* empty, naming a line that is not on the record, or naming an empty line (no subgraph, no claims, no
-* walked history) all read as "no pointer" — the fallback derivation answers instead, so a hand-edited,
-* half-merged, or emptied pointer can never blackhole the unnamed reading.
-*/
-function defaultCycleId(ledger) {
-	const pointer = ledger.data["current"];
-	if (typeof pointer !== "string" || pointer === "") return null;
-	const record = ledger.cycles.find((r) => r.id === pointer);
-	return record !== void 0 && !isEmptyCycle(record) ? pointer : null;
-}
-/**
-* The one reading of "the line to act on when the caller names none": the explicit pointer first
-* (`cycle start` wrote it), the single line holding nodes underneath it. A pointed line answers even
-* when it holds nothing — the pointer is what makes the default explicit — and an archived pointed
-* line is refused by the callers' own gates, not silently swapped here.
-*/
-function resolveDefaultCycle(ledger) {
-	const pointer = defaultCycleId(ledger);
-	if (pointer !== null) return {
-		kind: "one",
-		cycle: ledger.cycles.find((record) => record.id === pointer)
-	};
-	return defaultRunningCycle(ledger.cycles);
-}
-/**
-* The subgraph one line colors in, canonical: a list of node ids, in the order they were colored,
-* duplicates dropped. A record without the key (an old line, or one nothing was colored into) reads
-* as an empty subgraph — the one exit of the read side. The list goes through the graph layer's one
-* normalization of a string-list cell (`normalizeWordList`), so an id spelled with spaces reads here
-* exactly as it does on a dependency edge.
-*/
-function cycleNodesOf(record) {
-	const nodes = record.nodes;
-	if (!Array.isArray(nodes)) return [];
-	return normalizeWordList(nodes);
-}
-/**
-* The ids of the nodes of one line's subgraph that are still unfinished (not `completed` on the graph); an
-* id no longer on the graph reads as finished — a removed node cannot hold a line open. The one reading of
-* that rule: the archive and drain gates and the planner's stopping reasons all ask it. `exclude` is the
-* closing reading's one exception — the node a close is about has not been written back to its status yet,
-* and there it reads as delivered.
-*/
-function cycleUnfinished(record, nodes, exclude) {
-	return cycleNodesOf(record).filter((id) => {
-		if (id === exclude) return false;
-		const node = nodes[id];
-		if (node === void 0) return false;
-		return (node.status ?? "todo") !== "completed";
-	});
-}
-/**
-* Whether one line is archived — a derived reading, never stored. A line with a colored subgraph is
-* archived when the subgraph is fully delivered and nothing is held; an old line without a `nodes`
-* key is archived when nothing is held and every node it walked is delivered (the smooth reading of a
-* pre-coloring account). A line that never colored anything and never walked anything is not archived:
-* there is nothing finished to have archived.
-*
-* A step naming a node the graph no longer holds reads as delivered: `dag rm` takes such steps out of
-* the account (`dropNodeFromCycles`), so what reaches this fallback is a record written before that
-* tidy-up or one edited by hand — a step with nothing behind it cannot hold a line open.
-*/
-function cycleArchived(record, nodes) {
-	if (cycleHoldingIds(record).length > 0) return false;
-	if (cycleNodesOf(record).length > 0) return cycleUnfinished(record, nodes).length === 0;
-	const path = Array.isArray(record.path) ? record.path : [];
-	if (path.length === 0) return false;
-	return path.every((step) => {
-		const id = step.node;
-		const node = typeof id === "string" ? nodes[id] : void 0;
-		return node === void 0 ? true : (node.status ?? "todo") === "completed";
-	});
-}
-/** Whether one line is drained — the cycle_drain reading: its subgraph is colored, nothing is held, and nothing in the subgraph is unfinished. An old line without a subgraph never drains (it can never auto-archive). */
-function cycleDrainReady(record, nodes) {
-	if (cycleNodesOf(record).length === 0) return false;
-	return cycleHoldingIds(record).length === 0 && cycleUnfinished(record, nodes).length === 0;
-}
-/** The ends of one line's subgraph: the colored nodes no other colored node depends on — what the drain's insertions hang behind, so a landed round is downstream of the whole delivered bundle rather than of one step. */
-function cycleSinkIds(record, nodes) {
-	const colored = cycleNodesOf(record);
-	const depended = /* @__PURE__ */ new Set();
-	for (const id of colored) for (const dep of nodes[id]?.dependencies ?? []) depended.add(dep);
-	return colored.filter((id) => !depended.has(id));
-}
-/** The explicit pause bit: a line the word `cycle pause` put on pause. Absent reads as not paused. */
-function cyclePaused(record) {
-	return record.paused === true;
-}
-/**
-* Whether one line may schedule right now — the one gate every picking reading passes through:
-* a paused line claims and opens nothing new (what it holds keeps settling), and an archived line
-* has nothing left to pick by definition. `reason` spells the refusal when the answer is no.
-*/
-function cycleScheduleBlock(record, nodes) {
-	if (cyclePaused(record)) return `cycle "${String(record.id)}" is paused (the \`cycle pause\` bit is on): it claims and opens nothing new. To carry on: cycle resume ${String(record.id)}`;
-	if (cycleArchived(record, nodes)) return `cycle "${String(record.id)}" is archived (its subgraph is fully delivered -- a milestone): it refuses new work until nodes are colored back in. To run again: \`cycle add ${String(record.id)} <node…>\` or \`dag add <title> --cycle ${String(record.id)}\``;
-	return null;
-}
-/**
-* The honest stopping reason when a cycle's subgraph (`nodes`) is empty: either a legacy line
-* written before cycles declared their subgraph (`path` non-empty, no `nodes` key), or a line
-* whose subgraph has no nodes colored in yet. Kept separate from `cycleScheduleBlock` because
-* dispatch and `pinSlots` share that gate.
-*/
-function cycleEmptySubgraphReason(record) {
-	const id = String(record.id);
-	const path = Array.isArray(record.path) ? record.path : [];
-	if (!Array.isArray(record.nodes) && path.length > 0) return `cycle "${id}" walked ${path.length} step(s) but colors no nodes into its subgraph (a line written before cycles declared their subgraph): it picks nothing until work is colored in with \`cycle add ${id} <node…>\``;
-	return `cycle "${id}" has no nodes in its subgraph: it picks nothing until work is colored in with \`cycle add ${id} <node…>\` or \`dag add <title> --cycle ${id}\``;
-}
-/**
-* Every node id some line has a claim on — colored into a subgraph or held right now. The one
-* membership reading of "assigned"; the judgement built on it (an unfinished node nobody claims) is
-* `unassignedNode` below, and that is what the read verbs ask.
-*/
-function assignedNodeIds(ledger) {
-	const out = /* @__PURE__ */ new Set();
-	for (const record of ledger.cycles) {
-		for (const id of cycleNodesOf(record)) out.add(id);
-		for (const id of holdingIds(record)) out.add(id);
-	}
-	return out;
-}
-/**
-* The one ownership judgement of one node: an unfinished node no line colors in and no line holds
-* has nobody waiting on it and is `unassigned`. `dag info` and `dag list` both ask this, so the one
-* node cannot read two ways through the two verbs; the status cell is normalized here exactly as the
-* read side always reads it (an absent status is `todo`).
-*/
-function unassignedNode(id, node, assigned) {
-	return (node.status ?? "todo") !== "completed" && !assigned.has(id);
-}
-/** The lines holding one node right now, read through the same claim reader: both on-disk shapes count. */
-function holdingCycles(ledger, nodeId) {
-	return ledger.cycles.filter((record) => holdingIds(record).includes(nodeId));
-}
-/** Parse one policy value by kind, `undefined` when it does not parse: the one gate both sides of the line layer come through (the read side takes a failure as never written, the write side refuses), and both branches are the settings chain's own gate (`parseConfigValue`), so a write takes exactly the spellings a read takes. */
-function parsePolicyValue(kind, value, values) {
-	if (kind === "integer") return parseConfigValue("integer", value) ?? void 0;
-	if (kind === "routes") {
-		const parsed = parseConfigValue("routes", value);
-		if (parsed === null) return void 0;
-		return typeof parsed === "string" ? parsed : parsed;
-	}
-	return parseConfigValue("word", value, values) ?? void 0;
-}
-/**
-* The effective set of one line's folded policies: the defaults underneath, the values written on the line
-* parsed by kind, and the ones that do not parse taken as never written. `parallel` is not in the set — it
-* takes the wide layers too, so the chain reads it (`cycleParallel`); the verbs that print a whole set lay
-* the chain's width on top. `model` is the same shape for the same reason (`cycleModel`).
-*/
-function cyclePolicy(record) {
-	const out = { ...policyDefaults() };
-	const stated = record.policies;
-	if (stated === void 0 || stated === null || typeof stated !== "object") return out;
-	for (const [key, value] of Object.entries(stated)) {
-		const spec = policyTable()[key];
-		if (spec === void 0) continue;
-		const parsed = parsePolicyValue(spec.kind, value, spec.values);
-		if (parsed !== void 0) out[key] = parsed;
-	}
-	return out;
-}
-/**
-* The width one line claims at, read off the chain's one reading (`resolveConfig`): the line's own slot
-* when named, then the project layer, the machine layer, and the factory default underneath. The knob's own
-* gate has already judged every value the chain lays on, so the answer is always a number of at least one —
-* the callers read it and none of them guards the kind a second time. The verbs that plan a line's moves
-* (`start`'s opening pin, the planner's slot count) read the width here, and nowhere else.
-*/
-async function cycleParallel(root, options = {}) {
-	const value = (await resolveConfig(root, {
-		homeDir: options.homeDir,
-		cycle: options.cycle
-	}))["parallel"]?.value;
-	return typeof value === "number" && value >= 1 ? value : 1;
-}
-/**
-* What one line does when a node comes back not delivered, read off the same chain (`resolveConfig`):
-* the line's own slot when named, then the project layer, the machine layer, and `'stop'` underneath.
-*/
-async function cycleWhenShelved(root, options = {}) {
-	return (await resolveConfig(root, {
-		homeDir: options.homeDir,
-		cycle: options.cycle
-	}))["when_shelved"]?.value === "continue" ? "continue" : "stop";
-}
-/**
-* The model route one line's sessions open with, **read for one host**: the chain's `model` cell is a
-* map of host to route, so the answer is that map's entry for the host this session will really run on
-* — never a blanket value handed to whichever harness happens to open next.
-*
-* `host` is the host that will open this session (the caller resolves it first, `cycleHost`), and
-* `drivingHost` is the harness reading the records; a legacy bare-string cell (a build before the map
-* shape) resolves for the driving host alone, see `routeForHostOf`. Nothing anywhere leaves it
-* `undefined`, and the opener then sends no model at all — the target host's own default is in charge,
-* which is the only thing one host may say about another.
-*
-* The two readers are one shape because the two knobs are: both take the line layer and a wide one, so
-* neither is in the folded set `cyclePolicy` returns, and the verbs that print a whole set lay these on
-* top of it. The route is carried whole — splitting it is the opener's business.
-*/
-async function cycleModel(root, options = {}) {
-	return routeForHostOf((await resolveConfig(root, {
-		homeDir: options.homeDir,
-		cycle: options.cycle,
-		...options.node === void 0 ? {} : { node: options.node }
-	}))["model"]?.value, options.host, options.drivingHost);
-}
-/**
-* Which harness opens sessions for a node or line: the node layer, then the line's `host` policy,
-* then the project's `host` setting — read off the settings chain so all three layers follow the same
-* resolution rule. Returns `undefined` when unset everywhere (the driving host stays in charge).
-*/
-async function cycleHost(root, options = {}) {
-	const value = (await resolveConfig(root, {
-		homeDir: options.homeDir,
-		cycle: options.cycle,
-		...options.node === void 0 ? {} : { node: options.node }
-	}))["host"]?.value;
-	return typeof value === "string" && value !== "" ? value : void 0;
-}
-/** One policy value on the write side: `off` / null clears the entry; the value is judged by the one gate (`parsePolicyValue`), and a value that fails it is refused. */
-function policyValueForRecord(key, value) {
-	const spec = cycleGateTable()[key];
-	if (spec === void 0) throw new Error(`unknown policy ${JSON.stringify(key)}; valid keys: ${Object.keys(cycleGateTable()).join(", ")}`);
-	if (value === null) return null;
-	if (typeof value === "string" && value.trim().toLowerCase() === "off") return null;
-	const parsed = parsePolicyValue(spec.kind, value, spec.values);
-	if (parsed === void 0) {
-		if (spec.kind === "integer") throw new Error(`policy ${key} takes a positive integer (at least 1) or \`off\`, got ${JSON.stringify(value)}`);
-		if (spec.kind === "routes") throw new Error(`policy ${key} takes a map of host name to that host's own model route (for example {"dsh": "provider/model"}) or \`off\`, got ${JSON.stringify(value)}`);
-		throw new Error(`policy ${key} must be one of ${JSON.stringify(spec.values ?? [])} or \`off\`, got ${JSON.stringify(value)}`);
-	}
-	return parsed;
-}
-/**
-* The roster a line holds, canonical shape: `[{id, since}]`; the old on-disk shape (a bare id string)
-* reads as since null. **The one reading of "what a claim looks like on disk"** — the line verbs read it
-* through `holdingIds`, and the plugin seam's `readCycles` cell hands a plugin's storage the table with
-* every roster already turned through this, so a plugin never judges the two shapes a second time.
-*/
-function cycleHoldingOf(record) {
-	const holding = record.holding;
-	if (!Array.isArray(holding)) return [];
-	const out = [];
-	for (const item of holding) if (item !== null && typeof item === "object" && typeof item.id === "string" && item.id !== "") out.push({
-		id: item.id,
-		since: item.since ?? null
-	});
-	else if (typeof item === "string" && item !== "") out.push({
-		id: item,
-		since: null
-	});
-	return out;
-}
-function holdingIds(record) {
-	return cycleHoldingOf(record).map((item) => item.id);
-}
-/**
-* One line record with its roster turned into the canonical shape (`cycleHoldingOf`): what the plugin
-* seam's `readCycles` cell hands a plugin's storage. The roster rules stay in this file — a plugin reads
-* `holding` as `[{id, since}]` and never judges the two on-disk shapes itself.
-*/
-function canonicalCycleRecord(record) {
-	return {
-		...record,
-		holding: cycleHoldingOf(record)
-	};
-}
-/** The ids of the nodes one line holds right now, accepting both on-disk shapes — the canonical one and a bare id string (the single exit of the read side). */
-function cycleHoldingIds(record) {
-	return holdingIds(record);
-}
-function splitColoringOf(ledger, nodeId) {
-	const ids = (records) => records.map((record) => String(record.id ?? ""));
-	return {
-		holding: ids(ledger.cycles.filter((record) => holdingIds(record).includes(nodeId))),
-		walked: ids(ledger.cycles.filter((record) => (record.path ?? []).some((step) => step.node === nodeId)))
-	};
-}
-/**
-* Color a batch of freshly registered nodes into one line's subgraph — `dag add --from-file --cycle`'s
-* second write, and the same coloring `cycle add` performs. The line is the call's operand and not a
-* row's cell: one batch, one line, the way one `add` names one line.
-*
-* The caller holds the record lock across both documents (the graph write is its own), so this only
-* touches the line account in memory and does not write it. An unknown line id refuses here — through
-* the same `cycleRecordOrRefuse` every caller naming a line comes through — and the caller's graph write
-* has not happened yet, so the whole batch is refused with not one byte written.
-*/
-function colorNodesInto(paths, ledger, cycleId, nodeIds) {
-	const record = cycleRecordOrRefuse(paths, ledger, cycleId);
-	setNodes(record, [...cycleNodesOf(record), ...nodeIds]);
-	record.updated_at = nowSeconds();
-	return record;
-}
-/**
-* Swap one node id for the batch that replaced it, in the subgraph of every line that colored it in:
-* the batch lands where the old id stood (the order the line already had is kept), and nothing else
-* about the line moves. The graph write that puts the batch on the table is the caller's — the one
-* caller is the graph layer's split, and it holds the record lock across both writes.
-*
-* Hands back the ids of the lines it changed. The document is not written here: the caller hands the
-* ledger to `writeStateLedger` when the list is not empty, so the swap and the caller's own change are
-* one landing rather than two.
-*/
-function swapColoredNode(ledger, oldId, newIds) {
-	const changed = [];
-	for (const record of ledger.cycles) {
-		const colored = cycleNodesOf(record);
-		if (!colored.includes(oldId)) continue;
-		setNodes(record, colored.flatMap((id) => id === oldId ? [...newIds] : [id]));
-		record.updated_at = nowSeconds();
-		changed.push(String(record.id ?? ""));
-	}
-	return changed;
-}
-/**
-* Take one node id out of the line account: every subgraph that colored it loses it, every roster
-* holding it lays the claim down, and every `path` step naming it is dropped — the line side of
-* "this node is gone". The graph layer's `remove` calls it under the same lock as its own write, so
-* no line is left coloring, holding or citing an id the graph no longer has (the tidy-up `split`
-* performs through `swapColoredNode`, for a node that has no replacement).
-*
-* A path step is history, and a history entry that names a node the graph no longer holds is a
-* reference to nothing: it is dropped with the rest. A line whose only evidence of work was such a
-* step therefore reads as "nothing finished to archive" rather than as archived — what is gone is
-* gone from the account too.
-*
-* Hands back the ids of the lines it changed. The document is not written here: the caller hands the
-* ledger to `writeStateLedger` when the list is not empty.
-*/
-function dropNodeFromCycles(ledger, nodeId) {
-	const changed = [];
-	for (const record of ledger.cycles) {
-		const colored = cycleNodesOf(record);
-		const held = cycleHoldingOf(record);
-		const path = Array.isArray(record.path) ? record.path : [];
-		const keptColored = colored.filter((id) => id !== nodeId);
-		const keptHeld = held.filter((item) => item.id !== nodeId);
-		const keptPath = path.filter((step) => step.node !== nodeId);
-		const coloredChanged = keptColored.length !== colored.length;
-		const heldChanged = keptHeld.length !== held.length;
-		const pathChanged = keptPath.length !== path.length;
-		if (!coloredChanged && !heldChanged && !pathChanged) continue;
-		if (coloredChanged) setNodes(record, keptColored);
-		if (heldChanged) setHolding(record, keptHeld);
-		if (pathChanged) record.path = keptPath;
-		if (ledger.data["current"] === record.id && isEmptyCycle(record)) delete ledger.data["current"];
-		record.updated_at = nowSeconds();
-		changed.push(String(record.id ?? ""));
-	}
-	return changed;
-}
-/**
-* Write state.json back: the whole document as it was, only the lines table changed, in construction
-* order (state is not sorted). The one spelling of that write — every line verb and the graph layer's
-* split (which changes the account under its own lock) come through here.
-*/
-async function writeStateLedger(paths, ledger) {
-	await atomicWriteJson(paths.stateJson, ledger.data, jsonOptionsForRecord("state"));
-}
-/**
-* The refusal of "this node is not on this line's claim list": the criterion and the sentence in one
-* place. The code is the error table's `not_holding`; the settle's gate, the ticket's gate and the
-* closing verb all throw this one error, so the same absence presents the same (coded) face on every
-* caller. `tail` is the caller's own continuation after the shared sentence.
-*/
-function notHoldingError(paths, cycle, nodeId, tail) {
-	const cycleId = String(cycle.id ?? "");
-	const names = cycleHoldingIds(cycle).map((id) => short$1(id)).join(", ") || "nothing";
-	return new RecordError("not_holding", paths.stateJson, `cycle "${cycleId}" is not holding ${nodeId} (it is holding ${names})${tail}`);
-}
-/** Write the canonical shape back onto this line: `holding` has exactly one shape. */
-function setHolding(record, items) {
-	record.holding = items.map((item) => ({
-		id: item.id,
-		since: item.since ?? null
-	}));
-}
-/**
-* Write the subgraph back onto this line: `nodes` lands only when there is something in it — a line
-* that colors nothing keeps today's shape (no key at all). The canonical shape (trimmed, deduped,
-* order kept) comes from the same normalization the read side uses, so the write and the read of one
-* spelling cannot part ways.
-*/
-function setNodes(record, ids) {
-	const colored = normalizeWordList(ids);
-	if (colored.length === 0) delete record.nodes;
-	else record.nodes = colored;
-}
-/**
-* The canonical view of one line handed back by a verb: the claims and the subgraph both normalized
-* (the old bare-id holding shape reads as since null; the `nodes` key stays absent when the record
-* has none). The on-disk bytes are not touched by a read.
-*/
-function viewOf(record) {
-	const view = {
-		...record,
-		holding: cycleHoldingOf(record)
-	};
-	if (Array.isArray(record.nodes)) view.nodes = cycleNodesOf(record);
-	return view;
-}
-/** Both timestamp spellings parse into epoch microseconds, null when unrecognisable (comparisons are only made on these two shapes). */
-function momentToUs(value) {
-	const seconds = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$/.exec(value);
-	if (seconds !== null) {
-		const [, y, m, d, h, mi, s] = seconds;
-		return Date.UTC(Number(y), Number(m) - 1, Number(d), Number(h), Number(mi), Number(s)) * 1e3;
-	}
-	const micro = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/.exec(value);
-	if (micro !== null) {
-		const [, y, m, d, h, mi, s, frac] = micro;
-		return Date.UTC(Number(y), Number(m) - 1, Number(d), Number(h), Number(mi), Number(s)) * 1e3 + Number(frac);
-	}
-	return null;
-}
-/** Whether a person approved this batch of deliveries: the approval only counts when its timestamp is after the completion timestamp (one of the criteria for an approval holding). */
-function deliveryApproved(node) {
-	const { approved_at: approved, completed_at: completed } = node;
-	if (!approved || !completed) return false;
-	const approvedUs = momentToUs(approved);
-	const completedUs = momentToUs(completed);
-	if (approvedUs !== null && completedUs !== null) return approvedUs >= completedUs;
-	return approved >= completed;
-}
-/** Build the cycles namespace: one per project root; the machine layer's home is shut in by the caller (tests use a temporary directory). */
-function createCyclesNamespace(root, options = {}) {
-	const paths = recordPaths(root);
-	/**
-	* The set the verbs print: the folded policies, then the chain knobs laid on top — the width and the
-	* two routing knobs take the wide layers too, so neither is folded and both are answered by the chain.
-	*
-	* `model` is printed as **the map it is**, not as one host's route: the value in force is a table of
-	* host to route, and a verb that named no host would have to pick whose entry to show. Which route a
-	* given host opens on is a separate question, answered where a host is actually known (`cycleModel`
-	* with `host`, `config get model --host <name>`, and the dispatch path).
-	*/
-	async function policySetOf(record, id) {
-		const whenShelved = await cycleWhenShelved(root, {
-			homeDir: options.homeDir,
-			cycle: id
-		});
-		const parallel = await cycleParallel(root, {
-			homeDir: options.homeDir,
-			cycle: id
-		});
-		const host = await cycleHost(root, {
-			homeDir: options.homeDir,
-			cycle: id
-		});
-		const model = (await resolveConfig(root, {
-			homeDir: options.homeDir,
-			cycle: id
-		}))["model"]?.value;
-		return {
-			...cyclePolicy(record),
-			when_shelved: whenShelved,
-			parallel,
-			...model === null || model === void 0 ? {} : { model },
-			...host === void 0 ? {} : { host }
-		};
-	}
-	/** The record's one reading (see `readStateLedger`), on this tree's paths. */
-	async function readState() {
-		return readStateLedger(paths);
-	}
-	async function writeState(ledger) {
-		await writeStateLedger(paths, ledger);
-	}
-	function createEntry(ledger, input, now) {
-		if (ledger.cycles.some((record) => record.id === input.id)) throw new Error(`cycle "${input.id}" already exists`);
-		const entry = {
-			id: input.id,
-			title: input.title !== void 0 && input.title !== null && input.title !== "" ? input.title : `Cycle ${now.slice(0, 10)}`,
-			holding: [],
-			path: [],
-			created_at: now,
-			updated_at: now
-		};
-		ledger.cycles.push(entry);
-		return entry;
-	}
-	/**
-	* The ranking of ready nodes: todo and every dependency delivered (the graph layer's one ready
-	* criterion); importance first, urgency after (the graph layer's one ordering, the same rule as
-	* `dag list`, and the stable sort keeps the on-disk order); nodes another line holds right now do
-	* not enter the ranking; only the line's own subgraph (`scope`) is visible — coloring is the one
-	* path to scheduling, so an uncolored node is never ranked, whatever its readiness.
-	*/
-	function rankedReadyNodes(nodes, busyElsewhere, scope) {
-		const inScope = new Set(scope);
-		return eisenhowerOrder(Object.entries(nodes).filter(([uid]) => inScope.has(uid)).filter(([uid]) => nodeReady(uid, nodes)).filter(([uid]) => !busyElsewhere.has(uid)).map(([uid]) => uid), rankScores(nodes));
-	}
-	/** The nodes another line holds right now: the reading of claim exclusivity, which the ranking of a starting line has to subtract first. */
-	function nodesHeldElsewhere(ledger, exceptCycleId) {
-		const busy = /* @__PURE__ */ new Set();
-		for (const record of ledger.cycles) {
-			if (record.id === exceptCycleId) continue;
-			for (const id of holdingIds(record)) busy.add(id);
-		}
-		return busy;
-	}
-	/**
-	* The refusal of a coloring that would break exclusive ownership: an unfinished node belongs to at
-	* most one line at a time, by subgraph and by claim alike. Throws with the sentence that names the
-	* other line; returns silently when the node is free. `selfId` is the line being colored (null while
-	* it is still being created).
-	*/
-	function refuseColorConflict(ledger, selfId, nodeId) {
-		const coloredBy = ledger.cycles.find((other) => other.id !== selfId && cycleNodesOf(other).includes(nodeId));
-		if (coloredBy !== void 0) throw new Error(`node "${short$1(nodeId)}" is already colored into cycle "${String(coloredBy.id)}" -- one unfinished node belongs to one cycle at a time. Run it there, or take it in there first.`);
-		const heldBy = ledger.cycles.find((other) => other.id !== selfId && holdingIds(other).includes(nodeId));
-		if (heldBy !== void 0) throw new Error(`node "${short$1(nodeId)}" is already held by cycle "${String(heldBy.id)}" -- one node belongs to one cycle at a time. Close it there first, or pick another node.`);
-	}
-	/** The one gate the verbs that change the line account share: the init decision first (which creates no directory), then the lock and the read-change-write. */
-	function mutate(body) {
-		assertLedgerInitialized(paths);
-		return withLedgerLock(paths, async () => {
-			return body(await readState());
-		});
-	}
-	/** Clear one old ticket: a file that is not there counts as cleared (the ordinary case on the re-run path), and a standoff backs off and retries at the foundation's cadence. */
-	async function dropSignal(cycleId, nodeId) {
-		await unlinkWithRetry(signalPath(paths, cycleId, nodeId));
-	}
-	return {
-		async create(input) {
-			return mutate(async (ledger) => {
-				const entry = viewOf(createEntry(ledger, input, nowSeconds()));
-				await writeState(ledger);
-				return entry;
-			});
-		},
-		async start(input) {
-			return mutate(async (ledger) => {
-				const wanted = (typeof input.nodes === "string" ? [input.nodes] : [...input.nodes ?? []]).filter((node) => node !== "");
-				if (wanted.length === 0) throw new Error("ledger.cycles.start colors and pins the opening nodes: pass `nodes` (the ids to color into this line, or refs resolved on the graph). To set a line up without pinning, use `create`, then color work in with `attach` / the graph's `cycle` cell.");
-				let stated = null;
-				if (input.parallel !== void 0 && input.parallel !== null) {
-					const parsed = policyValueForRecord("parallel", input.parallel);
-					stated = parsed === null ? null : parsed;
-				}
-				const cap = stated ?? await cycleParallel(root, { homeDir: options.homeDir });
-				const { nodes } = await readNodeTable(paths);
-				const keys = wanted.map((node) => resolveNodeId(node, nodes));
-				for (const key of keys) {
-					if ((nodes[key].status ?? "todo") === "completed") throw new Error(`node "${short$1(key)}" is already delivered; starting colors work, and a delivered node cannot enter cycle "${String(input.id)}"'s subgraph.`);
-					refuseColorConflict(ledger, null, key);
-				}
-				const entry = createEntry(ledger, input, nowSeconds());
-				if (stated !== null) {
-					const policies = entry.policies ?? {};
-					policies.parallel = stated;
-					entry.policies = policies;
-				}
-				setNodes(entry, keys);
-				const ranked = rankedReadyNodes(nodes, nodesHeldElsewhere(ledger, null), keys).slice(0, cap);
-				if (ranked.length === 0) throw new Error(`cycle "${entry.id}": none of its opening nodes is ready yet (each must be todo with every dependency delivered, and held by no other line). Color in the nodes whose dependencies are delivered, or deliver the blockers first.`);
-				setHolding(entry, ranked.map((uid) => ({
-					id: uid,
-					since: entry.created_at
-				})));
-				ledger.data["current"] = entry.id;
-				await writeState(ledger);
-				return viewOf(entry);
-			});
-		},
-		/**
-		* Color nodes into one line's subgraph — the word `cycle add` answers to. Explicit ownership is
-		* the one path to scheduling: an unassigned node taken in here becomes this line's to run, and
-		* coloring unfinished work into an archived line is the explicit un-archive. The whole batch is
-		* one write: every id is resolved and judged first, and a refusal colors nothing.
-		*/
-		async attach(id, nodes) {
-			const wanted = (typeof nodes === "string" ? [nodes] : [...nodes]).filter((node) => node !== "");
-			if (wanted.length === 0) throw new Error("attach needs at least one node id; nothing was changed.");
-			return mutate(async (ledger) => {
-				const record = cycleRecordOrRefuse(paths, ledger, id);
-				const { nodes: graph } = await readNodeTable(paths);
-				const keys = wanted.map((node) => resolveNodeId(node, graph));
-				for (const key of keys) {
-					if ((graph[key].status ?? "todo") === "completed") throw new Error(`node "${short$1(key)}" is already delivered; coloring is for work, and a delivered node cannot enter cycle "${String(record.id)}"'s subgraph.`);
-					refuseColorConflict(ledger, id, key);
-				}
-				setNodes(record, [...cycleNodesOf(record), ...keys]);
-				record.updated_at = nowSeconds();
-				await writeState(ledger);
-				return viewOf(record);
-			});
-		},
-		/** Put one line on pause: the explicit bit that stops it claiming and opening anything new (what it holds keeps settling). Idempotent. */
-		async pause(id) {
-			return mutate(async (ledger) => {
-				const record = cycleRecordOrRefuse(paths, ledger, id);
-				if (record.paused !== true) {
-					record.paused = true;
-					record.updated_at = nowSeconds();
-					await writeState(ledger);
-				}
-				return viewOf(record);
-			});
-		},
-		/** Take one line off pause: the bit comes off the record, and nothing else moves. Idempotent. */
-		async resume(id) {
-			return mutate(async (ledger) => {
-				const record = cycleRecordOrRefuse(paths, ledger, id);
-				if (record.paused === true) {
-					delete record.paused;
-					record.updated_at = nowSeconds();
-					await writeState(ledger);
-				}
-				return viewOf(record);
-			});
-		},
-		async remove(ids) {
-			const raw = typeof ids === "string" ? [ids] : [...ids];
-			const wanted = [];
-			const seen = /* @__PURE__ */ new Set();
-			for (const id of raw) {
-				if (id === "" || seen.has(id)) continue;
-				seen.add(id);
-				wanted.push(id);
-			}
-			if (wanted.length === 0) throw new Error("remove needs at least one cycle id; nothing was changed.");
-			return mutate(async (ledger) => {
-				const { nodes: graph } = await readNodeTable(paths);
-				const targets = [];
-				for (const id of wanted) {
-					const record = cycleRecordOrRefuse(paths, ledger, id);
-					const held = cycleHoldingIds(record);
-					if (held.length > 0) throw new Error(`cycle "${id}" is currently holding ${held.map(short$1).join(", ")} -- close or drop its claims first; nothing was changed.`);
-					const path = Array.isArray(record.path) ? record.path : [];
-					if (path.length > 0) throw new Error(`cycle "${id}" has walked ${path.length} step(s) (history cannot be removed); nothing was changed.`);
-					if (cycleArchived(record, graph)) throw new Error(`cycle "${id}" is archived (a milestone cannot be removed); nothing was changed.`);
-					targets.push(record);
-				}
-				const removed = targets.map((record) => viewOf(record));
-				const targetSet = new Set(wanted);
-				for (let index = ledger.cycles.length - 1; index >= 0; index -= 1) {
-					const id = ledger.cycles[index]?.id;
-					if (typeof id === "string" && targetSet.has(id)) ledger.cycles.splice(index, 1);
-				}
-				if (typeof ledger.data["current"] === "string" && targetSet.has(ledger.data["current"])) delete ledger.data["current"];
-				await writeState(ledger);
-				for (const id of wanted) {
-					if (!isSafeCycleSegment(id)) continue;
-					await rmDirWithRetry(join(paths.signalsDir, id));
-					await rmDirWithRetry(launchDir(paths, id));
-					await unlinkWithRetry(routeSessionPath(paths, id));
-				}
-				return removed;
-			});
-		},
-		async rename(id, title) {
-			return mutate(async (ledger) => {
-				const record = cycleRecordOrRefuse(paths, ledger, id);
-				record.title = title;
-				record.updated_at = nowSeconds();
-				await writeState(ledger);
-				return viewOf(record);
-			});
-		},
-		async setPolicy(id, key, value) {
-			return mutate(async (ledger) => {
-				const record = cycleRecordOrRefuse(paths, ledger, id);
-				const stored = policyValueForRecord(key, value);
-				const policies = record.policies ?? {};
-				if (stored === null) delete policies[key];
-				else policies[key] = stored;
-				record.policies = policies;
-				record.updated_at = nowSeconds();
-				await writeState(ledger);
-				return policySetOf(record, id);
-			});
-		},
-		async list() {
-			const { cycles } = await readState();
-			return cycles.map((record) => viewOf(record));
-		},
-		async current() {
-			const pick = resolveDefaultCycle(await readState());
-			if (pick.kind === "several") throw new Error(`several running cycles: continue which one? ${JSON.stringify(pick.ids)}`);
-			if (pick.kind === "none") return null;
-			return viewOf(pick.cycle);
-		},
-		async show(id) {
-			const ledger = await readState();
-			return viewOf(cycleRecordOrRefuse(paths, ledger, id));
-		},
-		/**
-		* Which line holds one node now, and which lines have already walked it. One record judgement, in
-		* one place: the same reading the closing gate asks (`holding` / `path`), handed back to whoever
-		* has to say it in words. A read verb: no lock, no write.
-		*/
-		async holder(node) {
-			const { cycles } = await readState();
-			const lines = cycles.map((record) => viewOf(record));
-			return {
-				holders: lines.filter((line) => cycleHoldingOf(line).some((item) => item.id === node)),
-				closedOn: lines.filter((line) => (line.path ?? []).some((step) => step.node === node)),
-				lines
-			};
-		},
-		/** One line's effective policy set: the folded defaults, then whatever this line states, with the width and the route the chain answers for. */
-		async policies(id) {
-			const ledger = await readState();
-			return policySetOf(cycleRecordOrRefuse(paths, ledger, id), id);
-		},
-		/**
-		* One node's standing in one line: whether this line holds it now (with the claim's moment), walked
-		* it before (the most recent step naming it), or knows nothing about it -- plus the ticket on disk
-		* for that (line, node), read as it is. A read verb: no lock, no init gate, not one byte written.
-		*/
-		async standing(id, node) {
-			const ledger = await readState();
-			const record = cycleRecordOrRefuse(paths, ledger, id);
-			const standing = {
-				cycle: id,
-				node,
-				standing: "nothing",
-				signal: null
-			};
-			const held = cycleHoldingOf(record).find((item) => item.id === node);
-			if (held !== void 0) {
-				standing.standing = "holding";
-				standing.since = held.since ?? null;
-			} else {
-				const step = [...record.path ?? []].reverse().find((item) => item.node === node);
-				if (step !== void 0) {
-					const raw = step;
-					standing.standing = "walked";
-					standing.step = {
-						result: step.result,
-						started_at: raw.started_at ?? null,
-						ended_at: raw.ended_at ?? null
-					};
-				}
-			}
-			const read = await readJsonFile(signalPath(paths, id, node), "signal");
-			if (read.kind === "present" && read.value !== null && typeof read.value === "object") {
-				const ticket = read.value;
-				const outputs = ticket.outputs;
-				standing.signal = {
-					status: String(ticket.status ?? ""),
-					summary: String(ticket.summary ?? ""),
-					outputs: outputs !== null && typeof outputs === "object" && !Array.isArray(outputs) ? outputs : null
-				};
-			}
-			return standing;
-		},
-		async hold(id, nodes) {
-			const wanted = (typeof nodes === "string" ? [nodes] : [...nodes]).filter((node) => node !== "");
-			if (wanted.length === 0) throw new Error("hold needs at least one node id; nothing was changed.");
-			return mutate(async (ledger) => {
-				const record = cycleRecordOrRefuse(paths, ledger, id);
-				const holding = cycleHoldingOf(record);
-				const colored = cycleNodesOf(record);
-				const now = nowSeconds();
-				const { nodes: graph } = await readNodeTable(paths);
-				const keys = wanted.map((node) => resolveNodeId(node, graph));
-				for (const key of keys) {
-					if ((graph[key].status ?? "todo") === "completed") throw new Error(`node "${short$1(key)}" is already delivered; there is nothing here to hold.`);
-					refuseColorConflict(ledger, id, key);
-					if (!holding.some((item) => item.id === key)) holding.push({
-						id: key,
-						since: now
-					});
-					colored.push(key);
-				}
-				setHolding(record, holding);
-				setNodes(record, colored);
-				record.updated_at = now;
-				await writeState(ledger);
-				return viewOf(record);
-			});
-		},
-		async close(id, input) {
-			return mutate(async (ledger) => {
-				const record = cycleRecordOrRefuse(paths, ledger, id);
-				if (!VALID_NODE_RESULTS.includes(input.result)) throw new Error(`result must be one of ${JSON.stringify([...VALID_NODE_RESULTS].sort())}`);
-				const holding = cycleHoldingOf(record);
-				const item = holding.find((entry) => entry.id === input.node);
-				if (item === void 0) throw notHoldingError(paths, record, input.node, "; nothing was changed.");
-				const now = nowSeconds();
-				record.path = [...record.path ?? [], {
-					node: input.node,
-					started_at: item.since,
-					ended_at: now,
-					result: input.result
-				}];
-				setHolding(record, holding.filter((entry) => entry.id !== input.node));
-				record.updated_at = now;
-				await writeState(ledger);
-				return viewOf(record);
-			});
-		},
-		async retry(id, node, options) {
-			return mutate(async (ledger) => {
-				const record = cycleRecordOrRefuse(paths, ledger, id);
-				let target = node;
-				if (target === void 0 || target === null) {
-					const holding = holdingIds(record);
-					if (holding.length === 1) target = holding[0];
-					else {
-						const steps = record.path ?? [];
-						const last = steps[steps.length - 1];
-						if (last !== void 0 && last.node) target = last.node;
-					}
-				}
-				if (target === void 0 || target === null || target === "") throw new Error(`cycle "${id}" has no node to retry (nothing in hand, nothing walked)`);
-				await dropSignal(id, target);
-				if (options?.drop === true) {
-					await unlinkWithRetry(startedMarkerPath(paths, id, target));
-					return viewOf(record);
-				}
-				const ticket = {
-					cycle: id,
-					node: target,
-					status: "pending",
-					summary: options?.summary !== void 0 && options.summary !== "" ? options.summary : "Node restarted (previous signal cleared)",
-					outputs: {},
-					timestamp: nowSeconds()
-				};
-				await atomicWriteJson(signalPath(paths, id, target), ticket, jsonOptionsForRecord("signal"));
-				return viewOf(record);
-			});
-		}
-	};
-}
 // src/config.ts
+var config_exports = /* @__PURE__ */ __exportAll({
+	BUILTIN_KNOBS: () => BUILTIN_KNOBS,
+	parseConfigValue: () => parseConfigValue
+});
 /** All four layers of the resolution chain, narrowest first. */
 const CHAIN_LAYERS = [
 	"node",
@@ -3307,13 +2501,31 @@ function knobOf(specs, key) {
 	return Object.hasOwn(specs, key) ? specs[key] : void 0;
 }
 /**
+* The one reading of an integral value — the twin core the two integral kinds (`integer`, `count`)
+* share: a boolean never becomes a number, an integer string takes `1_000` = 1000 (underscores
+* between digits are typography) and nothing else (`4.0`, `0x10` are not taken), and a number is
+* judged against the on-disk `literal` (a JS number has no integer/float distinction, so only the
+* text tells `4` from `4.0`, and the latter is not taken). The whole number comes back, or `null`;
+* each kind applies its own floor after it (`parseConfigValue`).
+*/
+function parseIntegralText(value, literal) {
+	if (typeof value === "boolean") return null;
+	if (typeof value === "string") {
+		const text = value.trim();
+		if (!/^[+-]?\d+(?:_\d+)*$/.test(text)) return null;
+		value = Number(text.replace(/_/g, ""));
+	}
+	if (typeof value === "number") {
+		if (literal !== void 0 && !/^-?\d+$/.test(literal)) return null;
+		return Number.isInteger(value) ? value : null;
+	}
+	return null;
+}
+/**
 * One value of one kind, moved into the knob's own domain; `null` when it does not move.
 * A boolean never becomes a number: it is a decision JSON spells out, and reading it as 1 would go wrong.
 * Number spellings: an integer string takes `1_000` = 1000 (underscores between digits are typography), and
-* `4.0` or `0x10` are not taken at all; a numeric string only takes a decimal spelling. `literal` is the raw
-* on-disk literal of this number (present only on the file-layer read side): a JS number has no
-* integer/float distinction, `4.0` lands as 4, and only the on-disk text tells an "integer literal" and
-* "a decimal written into an integer cell" apart — the latter is not taken.
+* `4.0` or `0x10` are not taken at all; a numeric string only takes a decimal spelling.
 *
 * A numeric kind takes positive values only — `integer` at least 1, `number` above 0 — and that boundary
 * is written here, once: the write gate and the layer-file reading both come through this function, so a
@@ -3321,35 +2533,18 @@ function knobOf(specs, key) {
 * force. `count` is the one exception, and a spelled-out one: it takes a whole number 0 and up — the
 * stated 0 means "this many, and that is none" — plus the exact word `unlimited` for a bound that is
 * not there at all; `unset` stays outside this gate as the way a layer says nothing at all, so a count
-* knob's 0, `unlimited` and unset are three different answers.
+* knob's 0, `unlimited` and unset are three different answers. The two integral kinds share the one
+* reading of an integral value (`parseIntegralText`) and each states only its own floor and word here.
 */
 function parseConfigValue(kind, value, values, literal) {
 	if (kind === "integer") {
-		if (typeof value === "boolean") return null;
-		if (typeof value === "string") {
-			const text = value.trim();
-			if (!/^[+-]?\d+(?:_\d+)*$/.test(text)) return null;
-			value = Number(text.replace(/_/g, ""));
-		}
-		if (typeof value === "number") {
-			if (literal !== void 0 && !/^-?\d+$/.test(literal)) return null;
-			return Number.isInteger(value) && value >= 1 ? value : null;
-		}
-		return null;
+		const parsed = parseIntegralText(value, literal);
+		return parsed !== null && parsed >= 1 ? parsed : null;
 	}
 	if (kind === "count") {
-		if (typeof value === "boolean") return null;
-		if (typeof value === "string") {
-			const text = value.trim();
-			if (text === "unlimited") return "unlimited";
-			if (!/^[+-]?\d+(?:_\d+)*$/.test(text)) return null;
-			value = Number(text.replace(/_/g, ""));
-		}
-		if (typeof value === "number") {
-			if (literal !== void 0 && !/^-?\d+$/.test(literal)) return null;
-			return Number.isInteger(value) && value >= 0 ? value : null;
-		}
-		return null;
+		if (typeof value === "string" && value.trim() === "unlimited") return "unlimited";
+		const parsed = parseIntegralText(value, literal);
+		return parsed !== null && parsed >= 0 ? parsed : null;
 	}
 	if (kind === "number") {
 		if (typeof value === "boolean") return null;
@@ -3387,7 +2582,7 @@ function parseConfigValue(kind, value, values, literal) {
 * string form taken is the legacy one (`parseRouteMap` never sees it) — see {@link legacyRouteOf}.
 */
 function parseRouteMap(value) {
-	if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+	if (!isJsonObject(value)) return null;
 	const out = {};
 	const keys = Object.keys(value);
 	if (keys.length === 0) return null;
@@ -3459,6 +2654,14 @@ function defaultOf(spec, root) {
 	if (stated === null) return null;
 	return parseKnobValue(spec, typeof stated === "function" ? stated(root) : stated);
 }
+/**
+* What a `routes` value takes, spelled once: the write gate's refusal (`refuseMessage`) and the
+* record-side line-policy writer's refusal (`policyValueForRecord` in `cycles.ts`) both name the
+* expectation with these words, so the sentence cannot drift apart between the two gates.
+*/
+function routesExpectation() {
+	return "a map of host name to that host's own model route (for example {\"dsh\": \"provider/model\"})";
+}
 /** The refusal sentence of the write side: it names the key and what this kind takes (a knob with a vocabulary names the vocabulary along with it, and a count with its own floor names the floor). */
 function refuseMessage(key, spec, value) {
 	const read = JSON.stringify(value) ?? String(value);
@@ -3469,7 +2672,7 @@ function refuseMessage(key, spec, value) {
 		return `${key} wants a count (${floor > 0 ? `a whole number ${floor} and up, or unlimited` : "a whole number 0 or up, or unlimited"}), but read ${read}`;
 	}
 	if (spec.kind === "switch") return `${key} wants on or off, but read ${read}`;
-	if (spec.kind === "routes") return `${key} wants a map of host name to that host's own model route (for example {"dsh": "provider/model"}), but read ${read}`;
+	if (spec.kind === "routes") return `${key} wants ${routesExpectation()}, but read ${read}`;
 	if (spec.values !== void 0) return `${key} wants one of ${JSON.stringify(spec.values)}, but read ${read}`;
 	return `${key} wants a word, but read ${read}`;
 }
@@ -3510,7 +2713,7 @@ const LAYER_VERBS = {
 */
 function layerPointOf(at, verb) {
 	const does = LAYER_VERBS[verb] ?? "works on";
-	if (at === null || typeof at !== "object") throw new TypeError(`${verb} needs the layer it ${does}: project / global / cycle / node.`);
+	if (!isJsonObject(at)) throw new TypeError(`${verb} needs the layer it ${does}: project / global / cycle / node.`);
 	const named = [];
 	const raw = at;
 	if (raw["project"] === true) named.push({ layer: "project" });
@@ -3589,12 +2792,12 @@ async function readLayerValues(path, specs, layer) {
 	const read = await readJsonFile(path, path, { numberLiterals: true });
 	if (read.kind === "missing") return {};
 	const data = read.value;
-	if (data === null || typeof data !== "object" || Array.isArray(data)) throw new RecordError("invalid_config_file", path, `${path} must be a JSON object (key -> value)`);
+	if (!isJsonObject(data)) throw new RecordError("invalid_config_file", path, `${path} must be a JSON object (key -> value)`);
 	return mergeLayerValues(data, specs, layer, read.numberLiterals);
 }
 /** The line layer: the knobs recognised in the `policies` slot, read loosely — an unrecognised value counts as unsaid. */
 function cycleLayerValues(policies, specs) {
-	if (policies === null || typeof policies !== "object" || Array.isArray(policies)) return {};
+	if (!isJsonObject(policies)) return {};
 	return mergeLayerValues(policies, specs, "cycle");
 }
 /** Find one line's record in state.json through the engine's one lines reading; an id that is not there reports `cycle_not_found` — the one finding-and-refusing (`cycleRecordOrRefuse`) the cycles verbs and the conductor's line reader answer through too. */
@@ -3775,7 +2978,7 @@ async function layerValuesOf(root, at, options = {}) {
 async function writeLayerFile(path, key, stored) {
 	const read = await readJsonFile(path);
 	let data = {};
-	if (read.kind === "present" && read.value !== null && typeof read.value === "object" && !Array.isArray(read.value)) data = read.value;
+	if (read.kind === "present" && isJsonObject(read.value)) data = read.value;
 	if (stored === null) delete data[key];
 	else data[key] = stored;
 	await atomicWriteJson(path, data);
@@ -3791,7 +2994,7 @@ async function writeCyclePolicy(paths, cycleId, key, stored) {
 		const ledger = await readStateLedger(paths);
 		const record = cycleRecordOrRefuse(paths, ledger, cycleId);
 		const raw = record.policies;
-		const stated = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+		const stated = isJsonObject(raw) ? raw : {};
 		if (stored === null) delete stated[key];
 		else stated[key] = stored;
 		record.policies = stated;
@@ -3930,6 +3133,1028 @@ function createConfigNamespace(root, options = {}) {
 		}
 	};
 }
+// src/cycles/record.ts
+/**
+* The record-level readings and writers of the cycles layer: pure functions of one line account or
+* one line record, plus the policy tables and chain readings. The namespace verbs live beside this
+* in `cycles/verbs-*.ts`; the entry `cycles.ts` re-exports what callers outside this module ask for.
+*/
+/**
+* The verdict words one walked step takes — and a handoff ticket's status takes the same three
+* (`pending` is the marker a re-run leaves, coming from the re-run verb, not from a session): one
+* table, both gates read it (this module's settle gate and the conductor's handoff gate).
+*/
+const VALID_NODE_RESULTS = [
+	"completed",
+	"failed",
+	"stopped"
+];
+let policyTableCell;
+let cycleGateCell;
+/**
+* Build the folded-policy table off the settings list's one knob table: every engine knob that takes the
+* cycle layer and rides in the `policies` slot, with the kind, vocabulary and factory default read from
+* the knob cell. `wide` decides whether the knobs that also take a wide layer are in: the write gate
+* opens them (the chain answers them, so a write to this line may set them), while the fold that reads
+* the record's own effective set leaves them to the chain. The table is derived on first use rather than
+* at import time: it is a reading of the knob list, and the module graph is now one-way (this module
+* imports `config.ts`; `config.ts` reads the line-table primitives from `state.ts`), so no module cycle
+* requires the laziness — it is kept as the table's own derivation.
+*/
+function buildPolicyTable(wide) {
+	const out = {};
+	for (const [name, spec] of Object.entries(BUILTIN_KNOBS)) {
+		const layers = acceptedLayers(spec);
+		if (!layers.includes("cycle")) continue;
+		if (!wide && layers.some((layer) => layer === "project" || layer === "global")) continue;
+		out[name] = {
+			kind: spec.kind === "integer" ? "integer" : spec.kind === "routes" ? "routes" : "word",
+			...spec.values === void 0 ? {} : { values: spec.values },
+			default: spec.default
+		};
+	}
+	return out;
+}
+/** The folded policies the record itself carries (the narrow table: no knob that also lands on a wide layer). */
+function policyTable() {
+	policyTableCell ??= buildPolicyTable(false);
+	return policyTableCell;
+}
+/** The gate table of the line layer: every engine knob that takes the cycle layer and rides in the `policies` slot — the same builder, plus the wide-layer knobs the chain answers, so a write refuses exactly what a read would skip. */
+function cycleGateTable() {
+	cycleGateCell ??= buildPolicyTable(true);
+	return cycleGateCell;
+}
+/** The defaults of the always-present folded policies: they go underneath when reading the effective set. */
+function policyDefaults() {
+	const out = {};
+	for (const [key, spec] of Object.entries(policyTable())) if (spec.default !== null) out[key] = spec.default;
+	return out;
+}
+function defaultRunningCycle(cycles) {
+	const running = cycles.filter((record) => holdingIds(record).length > 0);
+	if (running.length === 1) return {
+		kind: "one",
+		cycle: running[0]
+	};
+	if (running.length === 0) return { kind: "none" };
+	return {
+		kind: "several",
+		ids: running.map((record) => String(record.id))
+	};
+}
+/**
+* The sentence naming the lines that hold work right now when the caller named none: the one
+* spelling every unnamed-line reader asks with (the line account's `current`, the conductor's line
+* reader, the planner's ask). `ids` rides in its JSON shape — part of the product, so an answer
+* cannot be spelled two ways.
+*/
+function severalRunningCyclesSentence(ids) {
+	return `several running cycles: continue which one? ${JSON.stringify(ids)}`;
+}
+/** Whether a line id is a single safe path segment for cleaning per-cycle directories and route files. */
+function isSafeCycleSegment(id) {
+	return id !== "" && id !== "." && id !== ".." && !id.includes("/") && !id.includes("\\");
+}
+/** Whether a line has no colored subgraph, no active claims, and no walked history. */
+function isEmptyCycle(record) {
+	return cycleNodesOf(record).length === 0 && cycleHoldingIds(record).length === 0 && (!Array.isArray(record.path) || record.path.length === 0);
+}
+/**
+* The default-line pointer of one state.json reading: the top-level `current` key, a line id. Absent,
+* empty, naming a line that is not on the record, or naming an empty line (no subgraph, no claims, no
+* walked history) all read as "no pointer" — the fallback derivation answers instead, so a hand-edited,
+* half-merged, or emptied pointer can never blackhole the unnamed reading.
+*/
+function defaultCycleId(ledger) {
+	const pointer = ledger.data["current"];
+	if (typeof pointer !== "string" || pointer === "") return null;
+	const record = ledger.cycles.find((r) => r.id === pointer);
+	return record !== void 0 && !isEmptyCycle(record) ? pointer : null;
+}
+/**
+* The one reading of "the line to act on when the caller names none": the explicit pointer first
+* (`cycle start` wrote it), the single line holding nodes underneath it. A pointed line answers even
+* when it holds nothing — the pointer is what makes the default explicit — and an archived pointed
+* line is refused by the callers' own gates, not silently swapped here.
+*/
+function resolveDefaultCycle(ledger) {
+	const pointer = defaultCycleId(ledger);
+	if (pointer !== null) return {
+		kind: "one",
+		cycle: ledger.cycles.find((record) => record.id === pointer)
+	};
+	return defaultRunningCycle(ledger.cycles);
+}
+/**
+* The subgraph one line colors in, canonical: a list of node ids, in the order they were colored,
+* duplicates dropped. A record without the key (an old line, or one nothing was colored into) reads
+* as an empty subgraph — the one exit of the read side. The list goes through the graph layer's one
+* normalization of a string-list cell (`normalizeWordList`), so an id spelled with spaces reads here
+* exactly as it does on a dependency edge.
+*/
+function cycleNodesOf(record) {
+	const nodes = record.nodes;
+	if (!Array.isArray(nodes)) return [];
+	return normalizeWordList(nodes);
+}
+/**
+* The ids of the nodes of one line's subgraph that are still unfinished (not `completed` on the graph); an
+* id no longer on the graph reads as finished — a removed node cannot hold a line open. The one reading of
+* that rule: the archive and drain gates and the planner's stopping reasons all ask it. `exclude` is the
+* closing reading's one exception — the node a close is about has not been written back to its status yet,
+* and there it reads as delivered.
+*/
+function cycleUnfinished(record, nodes, exclude) {
+	return cycleNodesOf(record).filter((id) => {
+		if (id === exclude) return false;
+		const node = nodes[id];
+		if (node === void 0) return false;
+		return (node.status ?? "todo") !== "completed";
+	});
+}
+/**
+* Whether one line is archived — a derived reading, never stored. A line with a colored subgraph is
+* archived when the subgraph is fully delivered and nothing is held; an old line without a `nodes`
+* key is archived when nothing is held and every node it walked is delivered (the smooth reading of a
+* pre-coloring account). A line that never colored anything and never walked anything is not archived:
+* there is nothing finished to have archived.
+*
+* A step naming a node the graph no longer holds reads as delivered: `dag rm` takes such steps out of
+* the account (`dropNodeFromCycles`), so what reaches this fallback is a record written before that
+* tidy-up or one edited by hand — a step with nothing behind it cannot hold a line open.
+*/
+function cycleArchived(record, nodes) {
+	if (cycleHoldingIds(record).length > 0) return false;
+	if (cycleNodesOf(record).length > 0) return cycleUnfinished(record, nodes).length === 0;
+	const path = Array.isArray(record.path) ? record.path : [];
+	if (path.length === 0) return false;
+	return path.every((step) => {
+		const id = step.node;
+		const node = typeof id === "string" ? nodes[id] : void 0;
+		return node === void 0 ? true : (node.status ?? "todo") === "completed";
+	});
+}
+/** Whether one line is drained — the cycle_drain reading: its subgraph is colored, nothing is held, and nothing in the subgraph is unfinished. An old line without a subgraph never drains (it can never auto-archive). */
+function cycleDrainReady(record, nodes) {
+	if (cycleNodesOf(record).length === 0) return false;
+	return cycleHoldingIds(record).length === 0 && cycleUnfinished(record, nodes).length === 0;
+}
+/** The ends of one line's subgraph: the colored nodes no other colored node depends on — what the drain's insertions hang behind, so a landed round is downstream of the whole delivered bundle rather than of one step. */
+function cycleSinkIds(record, nodes) {
+	const colored = cycleNodesOf(record);
+	const depended = /* @__PURE__ */ new Set();
+	for (const id of colored) for (const dep of nodes[id]?.dependencies ?? []) depended.add(dep);
+	return colored.filter((id) => !depended.has(id));
+}
+/** The explicit pause bit: a line the word `cycle pause` put on pause. Absent reads as not paused. */
+function cyclePaused(record) {
+	return record.paused === true;
+}
+/**
+* Whether one line may schedule right now — the one gate every picking reading passes through:
+* a paused line claims and opens nothing new (what it holds keeps settling), and an archived line
+* has nothing left to pick by definition. `reason` spells the refusal when the answer is no.
+*/
+function cycleScheduleBlock(record, nodes) {
+	if (cyclePaused(record)) return `cycle "${String(record.id)}" is paused (the \`cycle pause\` bit is on): it claims and opens nothing new. To carry on: cycle resume ${String(record.id)}`;
+	if (cycleArchived(record, nodes)) return `cycle "${String(record.id)}" is archived (its subgraph is fully delivered -- a milestone): it refuses new work until nodes are colored back in. To run again: \`cycle add ${String(record.id)} <node…>\` or \`dag add <title> --cycle ${String(record.id)}\``;
+	return null;
+}
+/**
+* The honest stopping reason when a cycle's subgraph (`nodes`) is empty: either a legacy line
+* written before cycles declared their subgraph (`path` non-empty, no `nodes` key), or a line
+* whose subgraph has no nodes colored in yet. Kept separate from `cycleScheduleBlock` because
+* dispatch and `pinSlots` share that gate.
+*/
+function cycleEmptySubgraphReason(record) {
+	const id = String(record.id);
+	const path = Array.isArray(record.path) ? record.path : [];
+	if (!Array.isArray(record.nodes) && path.length > 0) return `cycle "${id}" walked ${path.length} step(s) but colors no nodes into its subgraph (a line written before cycles declared their subgraph): it picks nothing until work is colored in with \`cycle add ${id} <node…>\``;
+	return `cycle "${id}" has no nodes in its subgraph: it picks nothing until work is colored in with \`cycle add ${id} <node…>\` or \`dag add <title> --cycle ${id}\``;
+}
+/**
+* Every node id some line has a claim on — colored into a subgraph or held right now. The one
+* membership reading of "assigned"; the judgement built on it (an unfinished node nobody claims) is
+* `unassignedNode` below, and that is what the read verbs ask.
+*/
+function assignedNodeIds(ledger) {
+	const out = /* @__PURE__ */ new Set();
+	for (const record of ledger.cycles) {
+		for (const id of cycleNodesOf(record)) out.add(id);
+		for (const id of holdingIds(record)) out.add(id);
+	}
+	return out;
+}
+/**
+* The one ownership judgement of one node: an unfinished node no line colors in and no line holds
+* has nobody waiting on it and is `unassigned`. `dag info` and `dag list` both ask this, so the one
+* node cannot read two ways through the two verbs; the status cell is normalized here exactly as the
+* read side always reads it (an absent status is `todo`).
+*/
+function unassignedNode(id, node, assigned) {
+	return (node.status ?? "todo") !== "completed" && !assigned.has(id);
+}
+/** Parse one policy value by kind, `undefined` when it does not parse: the one gate both sides of the line layer come through (the read side takes a failure as never written, the write side refuses), and both branches are the settings chain's own gate (`parseConfigValue`), so a write takes exactly the spellings a read takes. */
+function parsePolicyValue(kind, value, values) {
+	if (kind === "integer") return parseConfigValue("integer", value) ?? void 0;
+	if (kind === "routes") {
+		const parsed = parseConfigValue("routes", value);
+		if (parsed === null) return void 0;
+		return typeof parsed === "string" ? parsed : parsed;
+	}
+	return parseConfigValue("word", value, values) ?? void 0;
+}
+/**
+* The effective set of one line's folded policies: the defaults underneath, the values written on the line
+* parsed by kind, and the ones that do not parse taken as never written. `parallel` is not in the set — it
+* takes the wide layers too, so the chain reads it (`cycleParallel`); the verbs that print a whole set lay
+* the chain's width on top. `model` is the same shape for the same reason (`cycleModel`).
+*/
+function cyclePolicy(record) {
+	const out = { ...policyDefaults() };
+	const stated = record.policies;
+	if (!isJsonObject(stated)) return out;
+	for (const [key, value] of Object.entries(stated)) {
+		const spec = policyTable()[key];
+		if (spec === void 0) continue;
+		const parsed = parsePolicyValue(spec.kind, value, spec.values);
+		if (parsed !== void 0) out[key] = parsed;
+	}
+	return out;
+}
+/** The chain readings one policy set lays on top — the width, the not-delivered verdict, the host, and the route — taken from one resolved chain. The knobs' own gates live here once (`parallel`'s floor of one, `when_shelved`'s two words, `host`'s non-empty word), so no knob is read two ways: `policySetOf` reads them all off one `resolveConfig` instead of one per knob, and the single-knob readers answer from the same table. */
+function chainKnobsOf(readings) {
+	const width = readings["parallel"]?.value;
+	const host = readings["host"]?.value;
+	return {
+		parallel: typeof width === "number" && width >= 1 ? width : 1,
+		whenShelved: readings["when_shelved"]?.value === "continue" ? "continue" : "stop",
+		host: typeof host === "string" && host !== "" ? host : void 0,
+		model: readings["model"]?.value
+	};
+}
+/**
+* The width one line claims at, read off the chain's one reading (`resolveConfig`): the line's own slot
+* when named, then the project layer, the machine layer, and the factory default underneath. The knob's own
+* gate has already judged every value the chain lays on, so the answer is always a number of at least one —
+* the callers read it and none of them guards the kind a second time. The verbs that plan a line's moves
+* (`start`'s opening pin, the planner's slot count) read the width here, and nowhere else.
+*/
+async function cycleParallel(root, options = {}) {
+	return chainKnobsOf(await resolveConfig(root, {
+		homeDir: options.homeDir,
+		cycle: options.cycle
+	})).parallel;
+}
+/**
+* What one line does when a node comes back not delivered, read off the same chain (`resolveConfig`):
+* the line's own slot when named, then the project layer, the machine layer, and `'stop'` underneath.
+*/
+async function cycleWhenShelved(root, options = {}) {
+	return chainKnobsOf(await resolveConfig(root, {
+		homeDir: options.homeDir,
+		cycle: options.cycle
+	})).whenShelved;
+}
+/**
+* The model route one line's sessions open with, **read for one host**: the chain's `model` cell is a
+* map of host to route, so the answer is that map's entry for the host this session will really run on
+* — never a blanket value handed to whichever harness happens to open next.
+*
+* `host` is the host that will open this session (the caller resolves it first, `cycleHost`), and
+* `drivingHost` is the harness reading the records; a legacy bare-string cell (a build before the map
+* shape) resolves for the driving host alone, see `routeForHostOf`. Nothing anywhere leaves it
+* `undefined`, and the opener then sends no model at all — the target host's own default is in charge,
+* which is the only thing one host may say about another.
+*
+* The two readers are one shape because the two knobs are: both take the line layer and a wide one, so
+* neither is in the folded set `cyclePolicy` returns, and the verbs that print a whole set lay these on
+* top of it. The route is carried whole — splitting it is the opener's business.
+*/
+async function cycleModel(root, options = {}) {
+	return routeForHostOf((await resolveConfig(root, {
+		homeDir: options.homeDir,
+		cycle: options.cycle,
+		...options.node === void 0 ? {} : { node: options.node }
+	}))["model"]?.value, options.host, options.drivingHost);
+}
+/**
+* Which harness opens sessions for a node or line: the node layer, then the line's `host` policy,
+* then the project's `host` setting — read off the settings chain so all three layers follow the same
+* resolution rule. Returns `undefined` when unset everywhere (the driving host stays in charge).
+*/
+async function cycleHost(root, options = {}) {
+	return chainKnobsOf(await resolveConfig(root, {
+		homeDir: options.homeDir,
+		cycle: options.cycle,
+		...options.node === void 0 ? {} : { node: options.node }
+	})).host;
+}
+/** One policy value on the write side: `off` / null clears the entry; the value is judged by the one gate (`parsePolicyValue`), and a value that fails it is refused. */
+function policyValueForRecord(key, value) {
+	const spec = cycleGateTable()[key];
+	if (spec === void 0) throw new Error(`unknown policy ${JSON.stringify(key)}; valid keys: ${Object.keys(cycleGateTable()).join(", ")}`);
+	if (value === null) return null;
+	if (typeof value === "string" && value.trim().toLowerCase() === "off") return null;
+	const parsed = parsePolicyValue(spec.kind, value, spec.values);
+	if (parsed === void 0) {
+		if (spec.kind === "integer") throw new Error(`policy ${key} takes a positive integer (at least 1) or \`off\`, got ${JSON.stringify(value)}`);
+		if (spec.kind === "routes") throw new Error(`policy ${key} takes ${routesExpectation()} or \`off\`, got ${JSON.stringify(value)}`);
+		throw new Error(`policy ${key} must be one of ${JSON.stringify(spec.values ?? [])} or \`off\`, got ${JSON.stringify(value)}`);
+	}
+	return parsed;
+}
+/**
+* One line record with its roster turned into the canonical shape (`cycleHoldingOf`): what the plugin
+* seam's `readCycles` cell hands a plugin's storage. The roster rules stay in the record layer
+* (`state.ts`) — a plugin reads `holding` as `[{id, since}]` and never judges the two on-disk shapes
+* itself.
+*/
+function canonicalCycleRecord(record) {
+	return {
+		...record,
+		holding: cycleHoldingOf(record)
+	};
+}
+/**
+* The lines whose `path` already walked one node: the one reading of "walked in a line's path" —
+* the split's standing (`splitColoringOf`) and the holder verb both come through here, so the
+* predicate is not spelled a second time.
+*/
+function cycleWalkedIn(cycles, nodeId) {
+	return cycles.filter((record) => (record.path ?? []).some((step) => step.node === nodeId));
+}
+function splitColoringOf(ledger, nodeId) {
+	const ids = (records) => records.map((record) => String(record.id ?? ""));
+	return {
+		holding: ids(ledger.cycles.filter((record) => holdingIds(record).includes(nodeId))),
+		walked: ids(cycleWalkedIn(ledger.cycles, nodeId))
+	};
+}
+/**
+* Color a batch of freshly registered nodes into one line's subgraph — `dag add --from-file --cycle`'s
+* second write, and the same coloring `cycle add` performs. The line is the call's operand and not a
+* row's cell: one batch, one line, the way one `add` names one line.
+*
+* The caller holds the record lock across both documents (the graph write is its own), so this only
+* touches the line account in memory and does not write it. An unknown line id refuses here — through
+* the same `cycleRecordOrRefuse` every caller naming a line comes through — and the caller's graph write
+* has not happened yet, so the whole batch is refused with not one byte written.
+*/
+function colorNodesInto(paths, ledger, cycleId, nodeIds) {
+	const record = cycleRecordOrRefuse(paths, ledger, cycleId);
+	setNodes(record, [...cycleNodesOf(record), ...nodeIds]);
+	record.updated_at = nowSeconds();
+	return record;
+}
+/**
+* Swap one node id for the batch that replaced it, in the subgraph of every line that colored it in:
+* the batch lands where the old id stood (the order the line already had is kept), and nothing else
+* about the line moves. The graph write that puts the batch on the table is the caller's — the one
+* caller is the graph layer's split, and it holds the record lock across both writes.
+*
+* Hands back the ids of the lines it changed. The document is not written here: the caller hands the
+* ledger to `writeStateLedger` when the list is not empty, so the swap and the caller's own change are
+* one landing rather than two.
+*/
+function swapColoredNode(ledger, oldId, newIds) {
+	const changed = [];
+	for (const record of ledger.cycles) {
+		const colored = cycleNodesOf(record);
+		if (!colored.includes(oldId)) continue;
+		setNodes(record, colored.flatMap((id) => id === oldId ? [...newIds] : [id]));
+		record.updated_at = nowSeconds();
+		changed.push(String(record.id ?? ""));
+	}
+	return changed;
+}
+/**
+* Take one node id out of the line account: every subgraph that colored it loses it, every roster
+* holding it lays the claim down, and every `path` step naming it is dropped — the line side of
+* "this node is gone". The graph layer's `remove` calls it under the same lock as its own write, so
+* no line is left coloring, holding or citing an id the graph no longer has (the tidy-up `split`
+* performs through `swapColoredNode`, for a node that has no replacement).
+*
+* A path step is history, and a history entry that names a node the graph no longer holds is a
+* reference to nothing: it is dropped with the rest. A line whose only evidence of work was such a
+* step therefore reads as "nothing finished to archive" rather than as archived — what is gone is
+* gone from the account too.
+*
+* Hands back the ids of the lines it changed. The document is not written here: the caller hands the
+* ledger to `writeStateLedger` when the list is not empty.
+*/
+function dropNodeFromCycles(ledger, nodeId) {
+	const changed = [];
+	for (const record of ledger.cycles) {
+		const colored = cycleNodesOf(record);
+		const held = cycleHoldingOf(record);
+		const path = Array.isArray(record.path) ? record.path : [];
+		const keptColored = colored.filter((id) => id !== nodeId);
+		const keptHeld = held.filter((item) => item.id !== nodeId);
+		const keptPath = path.filter((step) => step.node !== nodeId);
+		const coloredChanged = keptColored.length !== colored.length;
+		const heldChanged = keptHeld.length !== held.length;
+		const pathChanged = keptPath.length !== path.length;
+		if (!coloredChanged && !heldChanged && !pathChanged) continue;
+		if (coloredChanged) setNodes(record, keptColored);
+		if (heldChanged) setHolding(record, keptHeld);
+		if (pathChanged) record.path = keptPath;
+		if (ledger.data["current"] === record.id && isEmptyCycle(record)) delete ledger.data["current"];
+		record.updated_at = nowSeconds();
+		changed.push(String(record.id ?? ""));
+	}
+	return changed;
+}
+/**
+* The refusal of "this node is not on this line's claim list": the criterion and the sentence in one
+* place. The code is the error table's `not_holding`; the settle's gate, the ticket's gate and the
+* closing verb all throw this one error, so the same absence presents the same (coded) face on every
+* caller. `tail` is the caller's own continuation after the shared sentence.
+*/
+function notHoldingError(paths, cycle, nodeId, tail) {
+	const cycleId = String(cycle.id ?? "");
+	const names = cycleHoldingIds(cycle).map((id) => short$1(id)).join(", ") || "nothing";
+	return new RecordError("not_holding", paths.stateJson, `cycle "${cycleId}" is not holding ${nodeId} (it is holding ${names})${tail}`);
+}
+/**
+* The refusal of a delivered node in the verbs that put work on a line (`start`'s opening pin,
+* `attach`'s coloring, `hold`'s claim): one sentence for the three, so the same impossible request
+* presents the same face whichever verb met it. `cycleId` is the line the work was headed for; the
+* wording is the fullest of the three this one sentence replaces.
+*/
+function deliveredNodeRefusal(cycleId, key) {
+	return /* @__PURE__ */ new Error(`node "${short$1(key)}" is already delivered; coloring is for work, and a delivered node cannot enter cycle "${cycleId}"'s subgraph.`);
+}
+/** Write the canonical shape back onto this line: `holding` has exactly one shape. */
+function setHolding(record, items) {
+	record.holding = items.map((item) => ({
+		id: item.id,
+		since: item.since ?? null
+	}));
+}
+/**
+* Write the subgraph back onto this line: `nodes` lands only when there is something in it — a line
+* that colors nothing keeps today's shape (no key at all). The canonical shape (trimmed, deduped,
+* order kept) comes from the same normalization the read side uses, so the write and the read of one
+* spelling cannot part ways.
+*/
+function setNodes(record, ids) {
+	const colored = normalizeWordList(ids);
+	if (colored.length === 0) delete record.nodes;
+	else record.nodes = colored;
+}
+/**
+* The canonical view of one line handed back by a verb: the claims and the subgraph both normalized
+* (the old bare-id holding shape reads as since null; the `nodes` key stays absent when the record
+* has none). The on-disk bytes are not touched by a read.
+*/
+function viewOf(record) {
+	const view = {
+		...record,
+		holding: cycleHoldingOf(record)
+	};
+	if (Array.isArray(record.nodes)) view.nodes = cycleNodesOf(record);
+	return view;
+}
+/** One line's canonical view (`viewOf`) read off an account the caller has already read — `show`'s reading without the re-read of state.json, refused the same way when the line is not on the account (`cycleRecordOrRefuse`). The dispatch preparation asks it once for its slots instead of re-opening the record per slot. */
+function cycleViewFromLedger(paths, ledger, cycleId) {
+	return viewOf(cycleRecordOrRefuse(paths, ledger, cycleId));
+}
+/** Both timestamp spellings parse into epoch microseconds, null when unrecognisable (comparisons are only made on these two shapes). */
+function momentToUs(value) {
+	const seconds = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$/.exec(value);
+	if (seconds !== null) {
+		const [, y, m, d, h, mi, s] = seconds;
+		return Date.UTC(Number(y), Number(m) - 1, Number(d), Number(h), Number(mi), Number(s)) * 1e3;
+	}
+	const micro = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/.exec(value);
+	if (micro !== null) {
+		const [, y, m, d, h, mi, s, frac] = micro;
+		return Date.UTC(Number(y), Number(m) - 1, Number(d), Number(h), Number(mi), Number(s)) * 1e3 + Number(frac);
+	}
+	return null;
+}
+/** Whether a person approved this batch of deliveries: the approval only counts when its timestamp is after the completion timestamp (one of the criteria for an approval holding). */
+function deliveryApproved(node) {
+	const { approved_at: approved, completed_at: completed } = node;
+	if (!approved || !completed) return false;
+	const approvedUs = momentToUs(approved);
+	const completedUs = momentToUs(completed);
+	if (approvedUs !== null && completedUs !== null) return approvedUs >= completedUs;
+	return approved >= completed;
+}
+// src/cycles/context.ts
+/** Build the per-root context the cycles verb groups are wired over. */
+function createCycleContext(root, options = {}) {
+	const paths = recordPaths(root);
+	async function policySetOf(record, id) {
+		const knobs = chainKnobsOf(await resolveConfig(root, {
+			homeDir: options.homeDir,
+			cycle: id
+		}));
+		return {
+			...cyclePolicy(record),
+			when_shelved: knobs.whenShelved,
+			parallel: knobs.parallel,
+			...knobs.model === null || knobs.model === void 0 ? {} : { model: knobs.model },
+			...knobs.host === void 0 ? {} : { host: knobs.host }
+		};
+	}
+	/** The record's one reading (see `readStateLedger`), on this tree's paths. */
+	async function readState() {
+		return readStateLedger(paths);
+	}
+	async function writeState(ledger) {
+		await writeStateLedger(paths, ledger);
+	}
+	/** The one gate the verbs that change the line account share: the init decision first (which creates no directory), then the lock and the read-change-write. */
+	function mutate(body) {
+		assertLedgerInitialized(paths);
+		return withLedgerLock(paths, async () => {
+			return body(await readState());
+		});
+	}
+	function createEntry(ledger, input, now) {
+		if (ledger.cycles.some((record) => record.id === input.id)) throw new Error(`cycle "${input.id}" already exists`);
+		const entry = {
+			id: input.id,
+			title: input.title !== void 0 && input.title !== null && input.title !== "" ? input.title : `Cycle ${now.slice(0, 10)}`,
+			holding: [],
+			path: [],
+			created_at: now,
+			updated_at: now
+		};
+		ledger.cycles.push(entry);
+		return entry;
+	}
+	function rankedReadyNodes(nodes, busyElsewhere, scope) {
+		const inScope = new Set(scope);
+		return eisenhowerOrder(Object.entries(nodes).filter(([uid]) => inScope.has(uid)).filter(([uid]) => nodeReady(uid, nodes)).filter(([uid]) => !busyElsewhere.has(uid)).map(([uid]) => uid), rankScores(nodes));
+	}
+	function nodesHeldElsewhere(ledger, exceptCycleId) {
+		const busy = /* @__PURE__ */ new Set();
+		for (const record of ledger.cycles) {
+			if (record.id === exceptCycleId) continue;
+			for (const id of holdingIds(record)) busy.add(id);
+		}
+		return busy;
+	}
+	function refuseColorConflict(ledger, selfId, nodeId) {
+		const coloredBy = ledger.cycles.find((other) => other.id !== selfId && cycleNodesOf(other).includes(nodeId));
+		if (coloredBy !== void 0) throw new Error(`node "${short$1(nodeId)}" is already colored into cycle "${String(coloredBy.id)}" -- one unfinished node belongs to one cycle at a time. Run it there, or take it in there first.`);
+		const heldBy = ledger.cycles.find((other) => other.id !== selfId && holdingIds(other).includes(nodeId));
+		if (heldBy !== void 0) throw new Error(`node "${short$1(nodeId)}" is already held by cycle "${String(heldBy.id)}" -- one node belongs to one cycle at a time. Close it there first, or pick another node.`);
+	}
+	/** Clear one old ticket: a file that is not there counts as cleared (the ordinary case on the re-run path), and a standoff backs off and retries at the foundation's cadence. */
+	async function dropSignal(cycleId, nodeId) {
+		await unlinkWithRetry(signalPath(paths, cycleId, nodeId));
+	}
+	return {
+		root,
+		paths,
+		options,
+		readState,
+		writeState,
+		mutate,
+		policySetOf,
+		createEntry,
+		rankedReadyNodes,
+		nodesHeldElsewhere,
+		refuseColorConflict,
+		dropSignal
+	};
+}
+// src/signals.ts
+/**
+* Handoff tickets (`signals/<line>/<node>.json`) — the record layer's one reader and one writer.
+*
+* A ticket has one reading with three states, and every consumer (the settle gate, the planner and
+* the line's standing reading) asks this module instead of judging the file again:
+*
+* - `absent` — no ticket on disk, or the file holds something that is not a JSON object: the cell
+*   has said nothing;
+* - `pending` — a ticket still stating `pending` (the marker a re-run leaves): no verdict yet;
+* - `present` — a ticket stating anything else: the verdict cell to settle.
+*
+* The write side is one construction and landing too: the six-key shape (cycle / node / status /
+* summary / outputs / timestamp, in that key order, a byte contract the record format fixes), atomic,
+* and a second ticket for the same (line, node) overwrites the whole file.
+*/
+/**
+* The one reading of one cell's handoff ticket: missing and non-object files read as `absent` alike,
+* `pending` is the re-run marker, and everything else is the verdict on disk. Unreadable bytes or
+* unparsable JSON refuse through `readJsonFile` (parse_failure / invalid_utf8), the same gate every
+* record read answers through.
+*/
+async function readHandoffTicket(paths, cycleId, nodeId) {
+	const read = await readJsonFile(signalPath(paths, cycleId, nodeId), `signals/${cycleId}/${nodeId}.json`);
+	if (read.kind !== "present" || !isJsonObject(read.value)) return { kind: "absent" };
+	const ticket = read.value;
+	return ticket.status === "pending" ? {
+		kind: "pending",
+		ticket
+	} : {
+		kind: "present",
+		ticket
+	};
+}
+/**
+* The one construction and landing of a handoff ticket's six-key shape (`HandoffRecord`): the ticket
+* a session files (`conductor.handoff`) and the `pending` marker a re-run leaves (`cycles.retry`) both
+* come through here, so the shape cannot be spelled twice. The write is atomic, and a second ticket
+* for the same (line, node) is legitimate and overwrites the whole file. `outputs` left out lands the
+* empty object — a ticket always states the key.
+*/
+async function writeHandoffTicket(paths, cycleId, nodeId, cells) {
+	const record = {
+		cycle: cycleId,
+		node: nodeId,
+		status: cells.status,
+		summary: cells.summary,
+		outputs: cells.outputs ?? {},
+		timestamp: nowSeconds()
+	};
+	await atomicWriteJson(signalPath(paths, cycleId, nodeId), record, jsonOptionsForRecord("signal"));
+	return record;
+}
+// src/cycles/verbs-read.ts
+/** The read-only line-account verbs: listing, the default line, one line's show, holder, policies and one node's standing. */
+function cycleReadVerbs(ctx) {
+	const { paths } = ctx;
+	return {
+		async list() {
+			const { cycles } = await ctx.readState();
+			return cycles.map((record) => viewOf(record));
+		},
+		async current() {
+			const pick = resolveDefaultCycle(await ctx.readState());
+			if (pick.kind === "several") throw new Error(severalRunningCyclesSentence(pick.ids));
+			if (pick.kind === "none") return null;
+			return viewOf(pick.cycle);
+		},
+		async show(id) {
+			return cycleViewFromLedger(paths, await ctx.readState(), id);
+		},
+		/**
+		* Which line holds one node now, and which lines have already walked it. One record judgement, in
+		* one place: the same reading the closing gate asks (`holding` / `path`), handed back to whoever
+		* has to say it in words. A read verb: no lock, no write.
+		*/
+		async holder(node) {
+			const { cycles } = await ctx.readState();
+			const lines = cycles.map((record) => viewOf(record));
+			return {
+				holders: lines.filter((line) => cycleHoldingOf(line).some((item) => item.id === node)),
+				closedOn: cycleWalkedIn(lines, node),
+				lines
+			};
+		},
+		/** One line's effective policy set: the folded defaults, then whatever this line states, with the width and the route the chain answers for. */
+		async policies(id) {
+			const ledger = await ctx.readState();
+			const record = cycleRecordOrRefuse(paths, ledger, id);
+			return ctx.policySetOf(record, id);
+		},
+		/**
+		* One node's standing in one line: whether this line holds it now (with the claim's moment), walked
+		* it before (the most recent step naming it), or knows nothing about it -- plus the ticket on disk
+		* for that (line, node), read as it is. A read verb: no lock, no init gate, not one byte written.
+		*/
+		async standing(id, node) {
+			const ledger = await ctx.readState();
+			const record = cycleRecordOrRefuse(paths, ledger, id);
+			const standing = {
+				cycle: id,
+				node,
+				standing: "nothing",
+				signal: null
+			};
+			const held = cycleHoldingOf(record).find((item) => item.id === node);
+			if (held !== void 0) {
+				standing.standing = "holding";
+				standing.since = held.since ?? null;
+			} else {
+				const step = [...record.path ?? []].reverse().find((item) => item.node === node);
+				if (step !== void 0) {
+					const raw = step;
+					standing.standing = "walked";
+					standing.step = {
+						result: step.result,
+						started_at: raw.started_at ?? null,
+						ended_at: raw.ended_at ?? null
+					};
+				}
+			}
+			const reading = await readHandoffTicket(paths, id, node);
+			if (reading.kind !== "absent") {
+				const ticket = reading.ticket;
+				const outputs = ticket.outputs;
+				standing.signal = {
+					status: String(ticket.status ?? ""),
+					summary: String(ticket.summary ?? ""),
+					outputs: isJsonObject(outputs) ? outputs : null
+				};
+			}
+			return standing;
+		}
+	};
+}
+// src/cycles/verbs-settle.ts
+/** The claim and settlement verbs: claiming one node or a batch onto a line, settling a walked step and re-running a step. */
+function cycleSettleVerbs(ctx) {
+	const { paths } = ctx;
+	return {
+		async hold(id, nodes) {
+			const wanted = normalizeWordList(typeof nodes === "string" ? [nodes] : nodes);
+			if (wanted.length === 0) throw new Error("hold needs at least one node id; nothing was changed.");
+			return ctx.mutate(async (ledger) => {
+				const record = cycleRecordOrRefuse(paths, ledger, id);
+				const holding = cycleHoldingOf(record);
+				const colored = cycleNodesOf(record);
+				const now = nowSeconds();
+				const { nodes: graph } = await readNodeTable(paths);
+				const keys = wanted.map((node) => resolveNodeId(node, graph));
+				for (const key of keys) {
+					if ((graph[key].status ?? "todo") === "completed") throw deliveredNodeRefusal(String(record.id), key);
+					ctx.refuseColorConflict(ledger, id, key);
+					if (!holding.some((item) => item.id === key)) holding.push({
+						id: key,
+						since: now
+					});
+					colored.push(key);
+				}
+				setHolding(record, holding);
+				setNodes(record, colored);
+				record.updated_at = now;
+				await ctx.writeState(ledger);
+				return viewOf(record);
+			});
+		},
+		async close(id, input) {
+			return ctx.mutate(async (ledger) => {
+				const record = cycleRecordOrRefuse(paths, ledger, id);
+				if (!VALID_NODE_RESULTS.includes(input.result)) throw new Error(`result must be one of ${JSON.stringify([...VALID_NODE_RESULTS].sort())}`);
+				const holding = cycleHoldingOf(record);
+				const item = holding.find((entry) => entry.id === input.node);
+				if (item === void 0) throw notHoldingError(paths, record, input.node, "; nothing was changed.");
+				const now = nowSeconds();
+				record.path = [...record.path ?? [], {
+					node: input.node,
+					started_at: item.since,
+					ended_at: now,
+					result: input.result
+				}];
+				setHolding(record, holding.filter((entry) => entry.id !== input.node));
+				record.updated_at = now;
+				await ctx.writeState(ledger);
+				return viewOf(record);
+			});
+		},
+		async retry(id, node, options) {
+			return ctx.mutate(async (ledger) => {
+				const record = cycleRecordOrRefuse(paths, ledger, id);
+				let target = node;
+				if (target === void 0 || target === null) {
+					const holding = holdingIds(record);
+					if (holding.length === 1) target = holding[0];
+					else {
+						const steps = record.path ?? [];
+						const last = steps[steps.length - 1];
+						if (last !== void 0 && last.node) target = last.node;
+					}
+				}
+				if (target === void 0 || target === null || target === "") throw new Error(`cycle "${id}" has no node to retry (nothing in hand, nothing walked)`);
+				await ctx.dropSignal(id, target);
+				if (options?.drop === true) {
+					await unlinkWithRetry(startedMarkerPath(paths, id, target));
+					return viewOf(record);
+				}
+				await writeHandoffTicket(paths, id, target, {
+					status: "pending",
+					summary: options?.summary !== void 0 && options.summary !== "" ? options.summary : "Node restarted (previous signal cleared)"
+				});
+				return viewOf(record);
+			});
+		}
+	};
+}
+// src/cycles/verbs-write.ts
+/** The line-account write verbs: setting up, starting, coloring, pause, removal, rename and policy writes. */
+function cycleWriteVerbs(ctx) {
+	const { paths } = ctx;
+	return {
+		async create(input) {
+			return ctx.mutate(async (ledger) => {
+				const entry = viewOf(ctx.createEntry(ledger, input, nowSeconds()));
+				await ctx.writeState(ledger);
+				return entry;
+			});
+		},
+		async start(input) {
+			return ctx.mutate(async (ledger) => {
+				const wanted = normalizeWordList(typeof input.nodes === "string" ? [input.nodes] : input.nodes ?? []);
+				if (wanted.length === 0) throw new Error("ledger.cycles.start colors and pins the opening nodes: pass `nodes` (the ids to color into this line, or refs resolved on the graph). To set a line up without pinning, use `create`, then color work in with `attach` / the graph's `cycle` cell.");
+				let stated = null;
+				if (input.parallel !== void 0 && input.parallel !== null) {
+					const parsed = policyValueForRecord("parallel", input.parallel);
+					stated = parsed === null ? null : parsed;
+				}
+				const cap = stated ?? await cycleParallel(ctx.root, { homeDir: ctx.options.homeDir });
+				const { nodes } = await readNodeTable(paths);
+				const keys = wanted.map((node) => resolveNodeId(node, nodes));
+				for (const key of keys) {
+					if ((nodes[key].status ?? "todo") === "completed") throw deliveredNodeRefusal(String(input.id), key);
+					ctx.refuseColorConflict(ledger, null, key);
+				}
+				const now = nowSeconds();
+				const entry = ctx.createEntry(ledger, input, now);
+				if (stated !== null) {
+					const policies = entry.policies ?? {};
+					policies.parallel = stated;
+					entry.policies = policies;
+				}
+				setNodes(entry, keys);
+				const busy = ctx.nodesHeldElsewhere(ledger, null);
+				const ranked = ctx.rankedReadyNodes(nodes, busy, keys).slice(0, cap);
+				if (ranked.length === 0) throw new Error(`cycle "${entry.id}": none of its opening nodes is ready yet (each must be todo with every dependency delivered, and held by no other line). Color in the nodes whose dependencies are delivered, or deliver the blockers first.`);
+				setHolding(entry, ranked.map((uid) => ({
+					id: uid,
+					since: entry.created_at
+				})));
+				ledger.data["current"] = entry.id;
+				await ctx.writeState(ledger);
+				return viewOf(entry);
+			});
+		},
+		/**
+		* Color nodes into one line's subgraph — the word `cycle add` answers to. Explicit ownership is
+		* the one path to scheduling: an unassigned node taken in here becomes this line's to run, and
+		* coloring unfinished work into an archived line is the explicit un-archive. The whole batch is
+		* one write: every id is resolved and judged first, and a refusal colors nothing.
+		*/
+		async attach(id, nodes) {
+			const wanted = normalizeWordList(typeof nodes === "string" ? [nodes] : nodes);
+			if (wanted.length === 0) throw new Error("attach needs at least one node id; nothing was changed.");
+			return ctx.mutate(async (ledger) => {
+				const record = cycleRecordOrRefuse(paths, ledger, id);
+				const { nodes: graph } = await readNodeTable(paths);
+				const keys = wanted.map((node) => resolveNodeId(node, graph));
+				for (const key of keys) {
+					if ((graph[key].status ?? "todo") === "completed") throw deliveredNodeRefusal(String(record.id), key);
+					ctx.refuseColorConflict(ledger, id, key);
+				}
+				setNodes(record, [...cycleNodesOf(record), ...keys]);
+				record.updated_at = nowSeconds();
+				await ctx.writeState(ledger);
+				return viewOf(record);
+			});
+		},
+		/** Put one line on pause: the explicit bit that stops it claiming and opening anything new (what it holds keeps settling). Idempotent. */
+		async pause(id) {
+			return ctx.mutate(async (ledger) => {
+				const record = cycleRecordOrRefuse(paths, ledger, id);
+				if (record.paused !== true) {
+					record.paused = true;
+					record.updated_at = nowSeconds();
+					await ctx.writeState(ledger);
+				}
+				return viewOf(record);
+			});
+		},
+		/** Take one line off pause: the bit comes off the record, and nothing else moves. Idempotent. */
+		async resume(id) {
+			return ctx.mutate(async (ledger) => {
+				const record = cycleRecordOrRefuse(paths, ledger, id);
+				if (record.paused === true) {
+					delete record.paused;
+					record.updated_at = nowSeconds();
+					await ctx.writeState(ledger);
+				}
+				return viewOf(record);
+			});
+		},
+		async remove(ids) {
+			const wanted = normalizeWordList(typeof ids === "string" ? [ids] : ids);
+			if (wanted.length === 0) throw new Error("remove needs at least one cycle id; nothing was changed.");
+			return ctx.mutate(async (ledger) => {
+				const { nodes: graph } = await readNodeTable(paths);
+				const targets = [];
+				for (const id of wanted) {
+					const record = cycleRecordOrRefuse(paths, ledger, id);
+					const held = cycleHoldingIds(record);
+					if (held.length > 0) throw new Error(`cycle "${id}" is currently holding ${held.map(short$1).join(", ")} -- close or drop its claims first; nothing was changed.`);
+					const path = Array.isArray(record.path) ? record.path : [];
+					if (path.length > 0) throw new Error(`cycle "${id}" has walked ${path.length} step(s) (history cannot be removed); nothing was changed.`);
+					if (cycleArchived(record, graph)) throw new Error(`cycle "${id}" is archived (a milestone cannot be removed); nothing was changed.`);
+					targets.push(record);
+				}
+				const removed = targets.map((record) => viewOf(record));
+				const targetSet = new Set(wanted);
+				for (let index = ledger.cycles.length - 1; index >= 0; index -= 1) {
+					const id = ledger.cycles[index]?.id;
+					if (typeof id === "string" && targetSet.has(id)) ledger.cycles.splice(index, 1);
+				}
+				if (typeof ledger.data["current"] === "string" && targetSet.has(ledger.data["current"])) delete ledger.data["current"];
+				await ctx.writeState(ledger);
+				for (const id of wanted) {
+					if (!isSafeCycleSegment(id)) continue;
+					await rmDirWithRetry(join(paths.signalsDir, id));
+					await rmDirWithRetry(launchDir(paths, id));
+					await unlinkWithRetry(routeSessionPath(paths, id));
+				}
+				return removed;
+			});
+		},
+		async rename(id, title) {
+			return ctx.mutate(async (ledger) => {
+				const record = cycleRecordOrRefuse(paths, ledger, id);
+				record.title = title;
+				record.updated_at = nowSeconds();
+				await ctx.writeState(ledger);
+				return viewOf(record);
+			});
+		},
+		async setPolicy(id, key, value) {
+			return ctx.mutate(async (ledger) => {
+				const record = cycleRecordOrRefuse(paths, ledger, id);
+				const stored = policyValueForRecord(key, value);
+				const policies = record.policies ?? {};
+				if (stored === null) delete policies[key];
+				else policies[key] = stored;
+				record.policies = policies;
+				record.updated_at = nowSeconds();
+				await ctx.writeState(ledger);
+				return ctx.policySetOf(record, id);
+			});
+		}
+	};
+}
+// src/cycles.ts
+/**
+* Assemble the cycles namespace: the line account's sixteen verbs are split into verb groups under
+* `cycles/` — the line writes (`cycles/verbs-write.ts`), the read-side queries (`cycles/verbs-read.ts`)
+* and the claim/settle verbs (`cycles/verbs-settle.ts`) — over the per-root context
+* (`cycles/context.ts`) and the record-level readings (`cycles/record.ts`). This entry only captures
+* the project root, builds the context and wires the verbs back together. Behaviour and on-disk bytes:
+*
+* - every verb that changes state.json holds the record tree's lock through the whole "read → change →
+*   write"; the init gate comes before the lock (the gate sits before the lock creates any directory, so a
+*   `.superworker` that was never initialised gets not one byte). Read-side verbs (list / current / show) hold no
+*   lock and ask no gate: writes are atomic, and a never-initialised line account reads as an empty one.
+* - state.json is read and rewritten as a whole document: the lines own only the `cycles` table, and every
+*   other top-level key is carried back as it was. The top-level `current` key (a line id, or absent) is the
+*   explicit default-line pointer: `cycle start` writes it, and every unnamed-line reading takes the line it
+*   names when it is on the record, falling back to "the single line holding nodes" when it is not. Key order
+*   lands in the writer's construction order (no sorting); the timestamps of line records are always the
+*   seconds shape.
+* - a line's subgraph is colored in explicitly (its `nodes` set): `cycle start --node`, `cycle add` and
+*   `dag add --cycle` write it, and only nodes in the set are ever scheduled, by DAG dependency order.
+*   Ownership is exclusive: an unfinished node is colored into at most one line at a time. Claiming
+*   (`hold`) colors the node in too, in the same write. The graph layer's `split` is the one write that
+*   takes a node back out: it swaps the old id for the batch that replaced it, in place, under the
+*   graph's own lock (`splitColoringOf` reads the standing, `swapColoredNode` swaps, this module writes).
+* - starting a line colors and pins its opening nodes (`--node`): ready = todo and every dependency
+*   delivered (absent counts as delivered); the ranking puts importance first and urgency after (the same
+*   ordering rule as `dag list`); the claim ceiling is the line's `parallel` read off the chain (a line
+*   that states none inherits the project layer, then the machine layer, then the factory 1), and a line
+*   whose opening nodes hold nothing ready refuses to start.
+* - claims are mutually exclusive across lines: one node is on only one line's roster at a time
+*   (re-claiming one's own is legitimate, the restart reading).
+* - settling writes only the line account: the verdict goes into path, the claim is laid down; the handoff
+*   ticket is a conductor-layer action and is not written here.
+* - the reading of a re-run: the old ticket of that step is cleared and rewritten as pending (the marker a
+*   re-run leaves), and the line account is not changed by one character; node defaults to the single step
+*   in hand, otherwise the step walked most recently.
+* - the pause bit is explicit (`cycle pause` / `cycle resume`); archived and every other state word are
+*   derived readings of the graph, the claims and the walked path — none of them is stored.
+*/
+/** Build the cycles namespace: one per project root; the machine layer's home is shut in by the caller (tests use a temporary directory). */
+function createCyclesNamespace(root, options = {}) {
+	const context = createCycleContext(root, options);
+	const write = cycleWriteVerbs(context);
+	const read = cycleReadVerbs(context);
+	const settle = cycleSettleVerbs(context);
+	return {
+		create: write.create,
+		start: write.start,
+		attach: write.attach,
+		pause: write.pause,
+		resume: write.resume,
+		remove: write.remove,
+		rename: write.rename,
+		setPolicy: write.setPolicy,
+		list: read.list,
+		current: read.current,
+		show: read.show,
+		holder: read.holder,
+		policies: read.policies,
+		standing: read.standing,
+		hold: settle.hold,
+		close: settle.close,
+		retry: settle.retry
+	};
+}
 // src/sessions.ts
 /** The version of the session file: a version other than this makes the record count as never written. */
 const NOTE_VERSION = 1;
@@ -3951,7 +4176,7 @@ function emptyNote() {
 * one host this engine opens sessions with, while the file may still carry an older word as data.
 */
 function cleanEntry(raw, hostPolicy) {
-	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+	if (!isJsonObject(raw)) return null;
 	const entry = raw;
 	const session = entry.session;
 	if (typeof session !== "string" || session === "") return null;
@@ -3998,7 +4223,7 @@ async function readRawNote(paths, nodeId) {
 	} catch {
 		return null;
 	}
-	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+	if (!isJsonObject(raw)) return null;
 	const record = raw;
 	if (record.v !== NOTE_VERSION) return null;
 	return record;
@@ -4080,7 +4305,7 @@ async function anchorSessionOf(path) {
 	}
 	if (read.kind !== "present") return null;
 	const record = read.value;
-	if (record === null || typeof record !== "object" || Array.isArray(record)) return null;
+	if (!isJsonObject(record)) return null;
 	const session = record.session;
 	return typeof session === "string" && session !== "" ? session : null;
 }
@@ -4152,54 +4377,22 @@ function createSessionsNamespace(root) {
 		}
 	};
 }
-// src/dag.ts
-/**
-* The real implementation of the graph namespace: the whole command surface for nodes and edges, the three
-* states and reviving, node directories and spec paths, whole-graph validation and ordering. Behaviour and
-* on-disk bytes read like this:
-*
-* - every verb that changes the graph holds the record tree's lock through the whole "read → change → write";
-*   the init gate comes before the lock (a `.superworker` that was never initialised gets not one byte — the lock's
-*   directory creation is the only trace that would be left, so the gate has to come before it).
-* - read-side verbs (get / info / context / search / list / specPath / validate) hold no lock and ask no
-*   gate: writes are atomic and what is read is one complete record; a graph that was never initialised
-*   reads as an empty graph.
-* - every rewrite touches `updated_at`; landing completed writes `completed_at` and leaving takes it off;
-*   `approved_at` only moves on an approval and is not taken off when the node leaves completed (whether an
-*   approval still counts is up to "the approval timestamp is not earlier than the completion timestamp", and
-*   the write side does not block it).
-* - ideas.json is read and rewritten as a whole document: the graph owns only the `nodes` table, and every
-*   other top-level key (manual merges, foreign sections) is carried back as it was, so one dag write never
-*   clears them.
-* - validate's isolated-node detection (no dependencies and no dependents) is an item the spec asks for
-*   explicitly: it only names them (the isolated field), and the verdict of ok still covers only cycles /
-*   dangling / duplicate edges.
-* - the node directory `<record>/nodes/<id>/` is set up by add and holds no artifact yet; add lays down no
-*   spec.md, so the file being absent is how "the requirements are not written yet" is expressed. rm takes
-*   the directory away as a whole.
-* - the verbs that change the graph and the line account at once — a batch born into a line
-*   (`addMany` with `cycle`), rm and split — land both records as one transaction
-*   (`jsonio.recordTransaction`): a second write that fails puts both back by byte, so no node is
-*   ever removed from one record and left standing in the other.
-* - split is the one verb that moves more than one node's edges: the batch lands with the old node's
-*   status, entries inherit its upstreams, exits take over its downstreams, the whole seam is checked for
-*   cycles before anything lands, and the graph and the line account's subgraph are written back under
-*   the one record lock (the graph first). A node that has started — delivered, held, or walked — is
-*   refused with `node_started`, not one byte written.
-*/
+// src/dag/shared.ts
+/** The three statuses a graph write may land (`setStatus`'s one gate). */
 const VALID_STATUSES = [
 	"todo",
 	"shelved",
 	"completed"
 ];
-const DEFAULT_MODE = "auto";
 /** A missing key (or an unrecognised word) always reads as standard: better to send one person too many than to let a node skip the standard path. */
 const DEFAULT_WEIGHT = "standard";
+/** The modes a record may carry (a batch row's gate and the read side's default share it). */
 const VALID_MODES = [
 	"auto",
 	"checkpoint",
 	"manual"
 ];
+/** The weights a record may carry. */
 const VALID_WEIGHTS = ["light", "standard"];
 /** The cells one batch row may carry; any other key is a typo the batch is refused for. */
 const BATCH_ROW_KEYS = [
@@ -4217,6 +4410,25 @@ function stringArrayCell(value, field, row) {
 /** The weight reading of a node: only light ever landed on disk; everything else is standard. */
 function weightOf(node) {
 	return node.weight === "light" ? "light" : DEFAULT_WEIGHT;
+}
+/**
+* The initial shape of a node record, one construction for the two write points that mint nodes —
+* `add` one at a time, `shapeBatchRows` one row at a time — so the on-disk bytes cannot drift
+* between the single and the batch: six keys in the record writer's order, both timestamps the one
+* `now` the write carries, and the weight rule in its one place (only light lands as a key; a
+* missing key is the one reading of standard, `weightOf`).
+*/
+function newNodeRecord(title, status, mode, weight, now) {
+	const node = {
+		title,
+		status,
+		mode,
+		dependencies: [],
+		created_at: now,
+		updated_at: now
+	};
+	if (weight === "light") node.weight = "light";
+	return node;
 }
 /** Add dep to uid's dependencies and look for a cycle; a self-edge is refused, a duplicate edge comes back as false as it was (no-op), and a cycle is rolled back and refused. */
 function tryAddDependency(nodes, uid, dep) {
@@ -4257,7 +4469,7 @@ function shapeBatchRows(nodes, rows, now, status) {
 	const byRef = /* @__PURE__ */ new Map();
 	for (const [index, raw] of rows.entries()) {
 		const at = index + 1;
-		if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`row ${at}: expected an object with a title`);
+		if (!isJsonObject(raw)) throw new Error(`row ${at}: expected an object with a title`);
 		const cells = raw;
 		for (const key of Object.keys(cells)) if (!BATCH_ROW_KEYS.includes(key)) throw new Error(`row ${at}: unknown field "${key}" (allowed: ${BATCH_ROW_KEYS.join(", ")})`);
 		if (typeof cells.title !== "string" || cells.title === "") throw new Error(`row ${at}: title cannot be empty`);
@@ -4271,15 +4483,7 @@ function shapeBatchRows(nodes, rows, now, status) {
 			if (ownsKey(nodes, ref)) throw new Error(`row ${at}: ref "${ref}" is already a node id on the graph`);
 		}
 		const uid = randomUUID();
-		const node = {
-			title: cells.title,
-			status,
-			mode: cells.mode ?? DEFAULT_MODE,
-			dependencies: [],
-			created_at: now,
-			updated_at: now
-		};
-		if (cells.weight === "light") node.weight = "light";
+		const node = newNodeRecord(cells.title, status, cells.mode ?? "auto", cells.weight, now);
 		if (ref !== void 0) byRef.set(ref, uid);
 		prepared.push({
 			at,
@@ -4301,14 +4505,62 @@ function specPathOf(paths, uid) {
 /**
 * The spec.md body of one node, or `null` when the file cannot be read — the file's absence is how
 * "the requirements are not written yet" is expressed, and a deep search skips such a candidate
-* instead of failing. The location always comes from paths; nothing here spells a second one.
+* instead of failing. The decoding is the record-IO foundation's one (`jsonio.utf8Text`), so bytes
+* that are not UTF-8 are unreadable the same way. The location always comes from paths; nothing
+* here spells a second one.
 */
 async function readSpecText(specPath) {
 	try {
-		return new TextDecoder("utf-8").decode(await readFile(specPath));
+		return utf8Text(await readFile(specPath));
 	} catch {
 		return null;
 	}
+}
+/**
+* The one `node_started` refusal of `split`: the code and the sentence frame are one, and each gate
+* hands in only its own fact (`why` — delivered, held, or walked), so a started node reads the same
+* way whichever gate met it first.
+*/
+function nodeStartedError(path, uid, title, why) {
+	return new RecordError("node_started", path, `node ${uid}${title ? ` (${title})` : ""} ${why}dag split replaces a node that has not started yet. Nothing was changed.`);
+}
+/**
+* The discard one transaction hands back: the node directory and the session note file of one node
+* id, both best effort (`force` reads an already-gone target as gone, not a failure). The one
+* construction is shared by every write point that can leave an orphan behind — `add`'s rollback,
+* the `recordTransaction` discard of `addMany` and `split`, and the settle's — so an artifact a node
+* carries is taken away in one place instead of one per caller.
+*/
+function discardNodeArtifacts(paths, id) {
+	rmSync(nodeDir(paths, id), {
+		recursive: true,
+		force: true
+	});
+	rmSync(sessionNotePath(paths, id), { force: true });
+}
+/**
+* The session these nodes were born in, noted per node, best effort: the id is read at this call,
+* never cached, and failing to write a note must not undo nodes that already landed — the error is
+* swallowed, the note being local corroboration that can be rebuilt from the session at hand. The
+* one construction behind `add`, `addMany` and `split`, so a note's spelling cannot drift apart
+* between the three write points.
+*/
+async function noteSessionBestEffort(root, ids) {
+	const session = envSessionId();
+	if (session === void 0) return;
+	for (const uid of ids) try {
+		await appendSessionNote(root, uid, "discussion", session);
+	} catch {}
+}
+/**
+* One node's record read off an already-read table: the same reading `get` answers (an absence
+* folds to `null`, a spelling naming several refuses), without re-reading ideas.json — a caller
+* holding the table (`prepareDispatch`'s one read for all its slots) asks here per id instead of
+* reopening the file once per slot.
+*/
+function nodeFromTable(nodes, id) {
+	const key = resolveNodeKey(id, nodes);
+	return key === null ? null : nodes[key];
 }
 /**
 * The excerpt a deep search hands back for a body hit: a short window around the first match,
@@ -4326,63 +4578,11 @@ function specSnippetOf(pattern, text) {
 	if (end < text.length) excerpt = `${excerpt}...`;
 	return excerpt;
 }
-/** Build the dag namespace: one per project root. */
-function createDagNamespace(root) {
-	const paths = recordPaths(root);
-	/** Write ideas.json: the whole document is written back as it was (only the nodes table is changed), in the ideas writer's key order (sorted deeply). */
-	async function writeIdeas(ledger) {
-		mkdirSync(paths.nodesDir, { recursive: true });
-		await atomicWriteJson(paths.ideasJson, ledger.data, jsonOptionsForRecord("ideas"));
-	}
-	/** The one gate the verbs that change the graph share: the init decision first (which creates no directory), then the lock and the read-change-write. */
-	function mutate(body) {
-		assertLedgerInitialized(paths);
-		return withLedgerLock(paths, async () => {
-			return body(await readNodeTable(paths));
-		});
-	}
+// src/dag/batch.ts
+/** The batch verbs: `addMany` (one graph write for a whole batch) and `split` (replace one unstarted node with a whole subgraph). */
+function dagBatchVerbs(core) {
+	const { paths } = core;
 	return {
-		async add(input) {
-			return mutate(async (ledger) => {
-				const { nodes } = ledger;
-				if (!input.title) throw new Error("title cannot be empty");
-				const uid = randomUUID();
-				const now = nowMicro();
-				const node = {
-					title: input.title,
-					status: "todo",
-					mode: input.mode ?? DEFAULT_MODE,
-					dependencies: [],
-					created_at: now,
-					updated_at: now
-				};
-				if (input.weight === "light") node.weight = "light";
-				if (input.inserted_by !== void 0 && input.inserted_by !== "") node.inserted_by = input.inserted_by;
-				nodes[uid] = node;
-				mkdirSync(nodeDir(paths, uid), { recursive: true });
-				for (const dep of normalizeWordList(input.depends_on ?? [])) {
-					if (!ownsKey(nodes, dep)) {
-						delete nodes[uid];
-						await writeIdeas(ledger);
-						rmSync(nodeDir(paths, uid), {
-							recursive: true,
-							force: true
-						});
-						throw new Error(`dependency ${dep} not found`);
-					}
-					tryAddDependency(nodes, uid, dep);
-				}
-				await writeIdeas(ledger);
-				const session = envSessionId();
-				if (session !== void 0) try {
-					await appendSessionNote(root, uid, "discussion", session);
-				} catch {}
-				return {
-					...node,
-					id: uid
-				};
-			});
-		},
 		/**
 		* Register a batch of nodes as one graph write. Every row is validated and every node is shaped in
 		* memory first, then the edges are wired (a `depends_on` naming a row's `ref` points at that row;
@@ -4399,7 +4599,7 @@ function createDagNamespace(root) {
 		* `dag split` land through.
 		*/
 		async addMany(rows, options = {}) {
-			return mutate(async (ledger) => {
+			return core.mutate(async (ledger) => {
 				const { nodes } = ledger;
 				const { prepared, byRef } = shapeBatchRows(nodes, rows, nowMicro(), "todo");
 				const state = options.cycle === void 0 ? null : await readStateLedger(paths);
@@ -4409,25 +4609,16 @@ function createDagNamespace(root) {
 				await recordTransaction({
 					files: [paths.ideasJson, paths.stateJson],
 					dirs: [paths.nodesDir],
-					discard: (id) => {
-						rmSync(nodeDir(paths, id), {
-							recursive: true,
-							force: true
-						});
-						rmSync(sessionNotePath(paths, id), { force: true });
-					}
+					discard: (id) => discardNodeArtifacts(paths, id)
 				}, async () => {
 					for (const row of prepared) mkdirSync(nodeDir(paths, row.uid), { recursive: true });
-					await writeIdeas(ledger);
+					await core.writeIdeas(ledger);
 					if (state !== null) {
 						colorNodesInto(paths, state, options.cycle, prepared.map((row) => row.uid));
 						await writeStateLedger(paths, state);
 					}
 				});
-				const session = envSessionId();
-				if (session !== void 0) for (const row of prepared) try {
-					await appendSessionNote(root, row.uid, "discussion", session);
-				} catch {}
+				await noteSessionBestEffort(core.root, prepared.map((row) => row.uid));
 				return prepared.map((row) => ({
 					...row.node,
 					id: row.uid,
@@ -4450,16 +4641,16 @@ function createDagNamespace(root) {
 		* directory and session file go with it, as `dag rm` takes them.
 		*/
 		async split(id, rows) {
-			return mutate(async (ledger) => {
+			return core.mutate(async (ledger) => {
 				const { nodes } = ledger;
 				const uid = resolveNodeId(id, nodes);
 				const old = nodes[uid];
 				const title = old.title ?? "";
 				const state = await readStateLedger(paths);
 				const coloring = splitColoringOf(state, uid);
-				if ((old.status ?? "todo") === "completed") throw new RecordError("node_started", paths.ideasJson, `node ${uid}${title ? ` (${title})` : ""} is already delivered (status=completed); dag split replaces a node that has not started yet. Nothing was changed.`);
-				if (coloring.holding.length > 0) throw new RecordError("node_started", paths.stateJson, `node ${uid}${title ? ` (${title})` : ""} is held by cycle ${JSON.stringify(coloring.holding)} right now: it is work in hand, and dag split replaces a node that has not started yet. Nothing was changed.`);
-				if (coloring.walked.length > 0) throw new RecordError("node_started", paths.stateJson, `node ${uid}${title ? ` (${title})` : ""} has already been walked in cycle ${JSON.stringify(coloring.walked)}'s path; dag split replaces a node that has not started yet. Nothing was changed.`);
+				if ((old.status ?? "todo") === "completed") throw nodeStartedError(paths.ideasJson, uid, title, "is already delivered (status=completed); ");
+				if (coloring.holding.length > 0) throw nodeStartedError(paths.stateJson, uid, title, `is held by cycle ${JSON.stringify(coloring.holding)} right now: it is work in hand, and `);
+				if (coloring.walked.length > 0) throw nodeStartedError(paths.stateJson, uid, title, `has already been walked in cycle ${JSON.stringify(coloring.walked)}'s path; `);
 				const status = (old.status ?? "todo") === "shelved" ? "shelved" : "todo";
 				const { prepared, byRef } = shapeBatchRows(nodes, rows, nowMicro(), status);
 				for (const row of prepared) for (const dep of normalizeWordList(row.dependsOn)) {
@@ -4467,7 +4658,7 @@ function createDagNamespace(root) {
 					if (resolveNodeKey(dep, nodes) === uid) throw new Error(`row ${row.at}: depends_on names the node being split (${uid}); its upstream dependencies pass to the subgraph's entry nodes`);
 				}
 				const upstream = [...old.dependencies ?? []].filter((dep) => ownsKey(nodes, dep));
-				const downstream = [...reverseAdjacency(adjacency(nodes))[uid] ?? []];
+				const downstream = [...graphTables(nodes).rev[uid] ?? []];
 				const namedByOther = /* @__PURE__ */ new Set();
 				for (const row of prepared) for (const dep of normalizeWordList(row.dependsOn)) {
 					const named = byRef.get(dep);
@@ -4491,25 +4682,16 @@ function createDagNamespace(root) {
 				await recordTransaction({
 					files: [paths.ideasJson, paths.stateJson],
 					dirs: [paths.nodesDir],
-					discard: (id) => {
-						rmSync(nodeDir(paths, id), {
-							recursive: true,
-							force: true
-						});
-						rmSync(sessionNotePath(paths, id), { force: true });
-					}
+					discard: (id) => discardNodeArtifacts(paths, id)
 				}, async () => {
 					for (const row of prepared) mkdirSync(nodeDir(paths, row.uid), { recursive: true });
-					await writeIdeas(ledger);
+					await core.writeIdeas(ledger);
 					cycles = swapColoredNode(state, uid, prepared.map((row) => row.uid));
 					if (cycles.length > 0) await writeStateLedger(paths, state);
 				});
 				await rmDirWithRetry(nodeDir(paths, uid));
 				await unlinkWithRetry(sessionNotePath(paths, uid));
-				const session = envSessionId();
-				if (session !== void 0) for (const row of prepared) try {
-					await appendSessionNote(root, row.uid, "discussion", session);
-				} catch {}
+				await noteSessionBestEffort(core.root, prepared.map((row) => row.uid));
 				return {
 					replaced: uid,
 					replaced_title: title,
@@ -4525,138 +4707,38 @@ function createDagNamespace(root) {
 					cycles
 				};
 			});
-		},
-		async remove(id, options = {}) {
-			return mutate(async (ledger) => {
-				const { nodes } = ledger;
-				const uid = resolveNodeId(id, nodes);
-				const dependents = (reverseAdjacency(adjacency(nodes))[uid] ?? []).map((nid) => [nid, nodes[nid]?.title ?? ""]);
-				if (dependents.length > 0 && options.force !== true) {
-					const lines = dependents.map(([nid, title]) => `  ${nid}  ${title}`);
-					throw new Error(`the following nodes depend on this node:
-${lines.join("\n")}\nUse --force to remove anyway.`);
-				}
-				const state = await readStateLedger(paths);
-				for (const node of Object.values(nodes)) {
-					const deps = node.dependencies ?? [];
-					const at = deps.indexOf(uid);
-					if (at >= 0) deps.splice(at, 1);
-				}
-				delete nodes[uid];
-				await recordTransaction({ files: [paths.ideasJson, paths.stateJson] }, async () => {
-					await writeIdeas(ledger);
-					if (dropNodeFromCycles(state, uid).length > 0) await writeStateLedger(paths, state);
-				});
-				await rmDirWithRetry(nodeDir(paths, uid));
-				await unlinkWithRetry(sessionNotePath(paths, uid));
-			});
-		},
-		async update(id, patch) {
-			return mutate(async (ledger) => {
-				const { nodes } = ledger;
-				const node = nodes[resolveNodeId(id, nodes)];
-				let changed = false;
-				if (patch.title !== void 0) {
-					node.title = patch.title;
-					changed = true;
-				}
-				if (patch.mode !== void 0) {
-					node.mode = patch.mode;
-					changed = true;
-				}
-				if (patch.weight !== void 0) {
-					if (patch.weight === "light") node.weight = "light";
-					else delete node.weight;
-					changed = true;
-				}
-				if (changed) {
-					node.updated_at = nowMicro();
-					await writeIdeas(ledger);
-				}
-				return node;
-			});
-		},
-		/**
-		* Add dependency edges. One graph write covers the whole call: every dependency is resolved first,
-		* so a spelling the graph does not hold refuses before an edge is touched, and an array lands all
-		* its edges or none of them. An existing edge is a no-op, but the timestamp is touched and the
-		* record is written just the same.
-		*/
-		async link(id, dependsOn) {
-			return mutate(async (ledger) => {
-				const { nodes } = ledger;
-				const uid = resolveNodeId(id, nodes);
-				const deps = (typeof dependsOn === "string" ? [dependsOn] : [...dependsOn]).map((spelling) => resolveNodeId(spelling, nodes));
-				for (const dep of deps) tryAddDependency(nodes, uid, dep);
-				nodes[uid].updated_at = nowMicro();
-				await writeIdeas(ledger);
-			});
-		},
-		async unlink(id, dependency) {
-			return mutate(async (ledger) => {
-				const { nodes } = ledger;
-				const node = nodes[resolveNodeId(id, nodes)];
-				const deps = node.dependencies ?? [];
-				let target = null;
-				if (deps.includes(dependency)) target = dependency;
-				else {
-					const named = deps.filter((dep) => String(dep).startsWith(dependency));
-					if (named.length > 1) throw new Error(`"${dependency}" matches multiple dependencies (${named.join(", ")})`);
-					if (named.length === 1) target = named[0];
-					else resolveNodeId(dependency, nodes);
-				}
-				if (target !== null) {
-					deps.splice(deps.indexOf(target), 1);
-					node.updated_at = nowMicro();
-					await writeIdeas(ledger);
-				}
-			});
-		},
-		async setStatus(id, status) {
-			return mutate(async (ledger) => {
-				const { nodes } = ledger;
-				const node = nodes[resolveNodeId(id, nodes)];
-				if (!VALID_STATUSES.includes(status)) throw new Error(`invalid status "${String(status)}". Valid: ${[...VALID_STATUSES].sort().join(", ")}`);
-				node.status = status;
-				node.updated_at = nowMicro();
-				if (status === "completed") node.completed_at = node.updated_at;
-				else delete node.completed_at;
-				await writeIdeas(ledger);
-				return node;
-			});
-		},
-		async approve(id, at) {
-			return mutate(async (ledger) => {
-				const { nodes } = ledger;
-				const uid = resolveNodeId(id, nodes);
-				const node = nodes[uid];
-				if (!(node.status === "completed" || node.completed_at !== void 0)) {
-					const title = node.title ?? "";
-					throw new Error(`node ${uid}${title ? ` (${title})` : ""} has not been delivered yet (status=${node.status ?? "todo"}, and no completion moment): there is nothing here to approve. What an approval is about is a delivery, and that is what closing out the round which delivered it writes down.`);
-				}
-				const moment = at ?? nowMicro();
-				node.approved_at = moment;
-				node.updated_at = moment;
-				await writeIdeas(ledger);
-				return node;
-			});
-		},
-		async revive(id) {
-			return mutate(async (ledger) => {
-				const { nodes } = ledger;
-				const node = nodes[resolveNodeId(id, nodes)];
-				const status = node.status;
-				if (status !== "shelved") throw new Error(`node is not shelved (status=${JSON.stringify(status ?? null)}); use "status <id> todo" to change it`);
-				node.status = "todo";
-				node.updated_at = nowMicro();
-				await writeIdeas(ledger);
-				return node;
-			});
-		},
+		}
+	};
+}
+// src/dag/core.ts
+/** Build the shared graph-verb core: one per project root. */
+function createDagCore(root) {
+	const paths = recordPaths(root);
+	async function writeIdeas(ledger) {
+		mkdirSync(paths.nodesDir, { recursive: true });
+		await atomicWriteJson(paths.ideasJson, ledger.data, jsonOptionsForRecord("ideas"));
+	}
+	function mutate(body) {
+		assertLedgerInitialized(paths);
+		return withLedgerLock(paths, async () => {
+			return body(await readNodeTable(paths));
+		});
+	}
+	return {
+		root,
+		paths,
+		writeIdeas,
+		mutate
+	};
+}
+// src/dag/read.ts
+/** The read-side graph verbs: one node's record and detail, its context, search, listing, spec paths and whole-graph validation. */
+function dagReadVerbs(core) {
+	const { paths } = core;
+	return {
 		async get(id) {
 			const { nodes } = await readNodeTable(paths);
-			const key = resolveNodeKey(id, nodes);
-			return key === null ? null : nodes[key];
+			return nodeFromTable(nodes, id);
 		},
 		/**
 		* One node's detail: the record plus what only the graph can answer. Read-only, like `get`: no lock,
@@ -4703,7 +4785,7 @@ ${lines.join("\n")}\nUse --force to remove anyway.`);
 				id: uid,
 				title: node.title ?? "",
 				status: node.status ?? "todo",
-				mode: node.mode ?? DEFAULT_MODE,
+				mode: node.mode ?? "auto",
 				depends_on: dependsOn,
 				depended_by: dependedBy,
 				ready: nodeReady(uid, nodes),
@@ -4715,7 +4797,7 @@ ${lines.join("\n")}\nUse --force to remove anyway.`);
 				info.created_at = node.created_at ?? "";
 				info.updated_at = node.updated_at ?? "";
 			}
-			const note = await readSessionNote(root, uid);
+			const note = await readSessionNote(core.root, uid);
 			if (note.discussion.length > 0 || note.run.length > 0) info.sessions = {
 				discussion: note.discussion,
 				run: note.run
@@ -4729,7 +4811,7 @@ ${lines.join("\n")}\nUse --force to remove anyway.`);
 			const { nodes } = await readNodeTable(paths);
 			const uid = resolveNodeId(id, nodes);
 			const node = nodes[uid];
-			const rev = reverseAdjacency(adjacency(nodes));
+			const { rev } = graphTables(nodes);
 			const upstream = [];
 			const visitedUp = /* @__PURE__ */ new Set([uid]);
 			const upQueue = (node.dependencies ?? []).map((dep) => [dep, 1]);
@@ -4821,7 +4903,7 @@ ${lines.join("\n")}\nUse --force to remove anyway.`);
 					id: uid,
 					title: node.title ?? "",
 					status,
-					mode: node.mode ?? DEFAULT_MODE,
+					mode: node.mode ?? "auto",
 					ready: nodeReady(uid, nodes)
 				};
 				if (unassignedNode(uid, node, assigned)) entry.unassigned = true;
@@ -4854,23 +4936,33 @@ ${lines.join("\n")}\nUse --force to remove anyway.`);
 		async validate() {
 			const { nodes } = await readNodeTable(paths);
 			const total = Object.keys(nodes).length;
+			const tables = graphTables(nodes);
 			const statusCounts = Object.create(null);
 			for (const node of Object.values(nodes)) {
 				const status = node.status ?? "unknown";
 				statusCounts[status] = (statusCounts[status] ?? 0) + 1;
 			}
 			const problems = [];
-			const [hasCycle, cyclePath] = detectCycle(adjacency(nodes));
-			if (hasCycle) problems.push(`FAIL  check=no_cycles  reason="cycle detected: ${cyclePath.join(" → ")}"  nodes=${total}`);
+			const [hasCycle, cyclePath] = detectCycle(tables.adj);
+			if (hasCycle) problems.push({
+				kind: "no_cycles",
+				text: `FAIL  check=no_cycles  reason="cycle detected: ${cyclePath.join(" → ")}"  nodes=${total}`
+			});
 			const seenEdges = /* @__PURE__ */ new Set();
 			for (const [uid, node] of Object.entries(nodes)) for (const dep of node.dependencies ?? []) {
-				if (!ownsKey(nodes, dep)) problems.push(`FAIL  check=no_dangling  node=${uid}  references=${dep}`);
+				if (!ownsKey(nodes, dep)) problems.push({
+					kind: "no_dangling",
+					text: `FAIL  check=no_dangling  node=${uid}  references=${dep}`
+				});
 				const edge = `${uid}->${dep}`;
-				if (seenEdges.has(edge)) problems.push(`FAIL  check=no_duplicate_edges  node=${uid}  references=${dep}`);
+				if (seenEdges.has(edge)) problems.push({
+					kind: "no_duplicate_edges",
+					text: `FAIL  check=no_duplicate_edges  node=${uid}  references=${dep}`
+				});
 				seenEdges.add(edge);
 			}
 			const isolated = [];
-			const dependentsOf = reverseAdjacency(adjacency(nodes));
+			const dependentsOf = tables.rev;
 			for (const [uid, node] of Object.entries(nodes)) {
 				if ((node.dependencies ?? []).length > 0) continue;
 				if ((dependentsOf[uid] ?? []).length === 0) isolated.push(uid);
@@ -4886,609 +4978,910 @@ ${lines.join("\n")}\nUse --force to remove anyway.`);
 		}
 	};
 }
-// src/legacy.ts
-/**
-* The one module that still knows the old record directory: a workspace that ran the pipeline before
-* the rename holds its records under `.pf`, and this module is the only place that spelling is
-* written — the three readers that must act on it ask here rather than spelling the directory
-* themselves:
-*
-* - the wake (`src/host/wake.ts`), because a workspace with only the old directory has to reach
-*   `migrate` and `doctor` before it can reach anything else;
-* - the panel's record read (`src/host/records.ts`), because "there is an old directory here" is a
-*   reading of its own and not a blank panel;
-* - `doctor` and `migrate` themselves, which are the only two words allowed to name it back to a
-*   person.
-*
-* Nothing here reads a record, and nothing here writes one. This module answers three questions
-* about a workspace root — is there one, can it be recognised, may it be moved — and carries the
-* sentence the panel's link hands to a person.
-*/
-/**
-* The record directory as it was spelled before the rename. This is the only copy of that literal
-* in the tree: a second copy is a second answer to "which directory is the old one".
-*/
-const LEGACY_DIR_NAME = ".pf";
-/** The old record directory of one workspace root. */
-function legacyRecordDir(root) {
-	return join(root, ".pf");
-}
-/**
-* Whether this root holds a directory under the old name at all. A path that cannot be stat-ed is
-* not one: a root that is not there answers as the workspace that never had a record (a directory
-* that is there but cannot be read is thrown — the foundation's one reading, `isDirectoryThere`).
-*/
-function hasLegacyRecord(root) {
-	return isDirectoryThere(legacyRecordDir(root));
-}
-/**
-* Whether the old directory is one `init` laid down: the same marks every record directory carries,
-* `.gitignore` and `.gitattributes`. A `.pf` that is not marked is somebody else's directory that
-* happens to share the name, and the pipeline treats it as absent every place but `migrate`, which
-* says so rather than guessing.
-*
-* The marks are asked by the layout's one reading (`carriesInitMarks`, over the table's `INIT_MARKERS`),
-* not restated here: the day a third mark lands, both readings learn it at once.
-*/
-function isRecognizableLegacyRecord(root) {
-	return hasLegacyRecord(root) && carriesInitMarks(legacyRecordDir(root));
-}
-/**
-* The one sentence per refusal, beside the type it is exhaustive over: `migrate` folds it into the
-* error a refused move throws, and `doctor`'s record-directory cell says the same fact — one table,
-* so a sixth refusal lands in both at once instead of falling quietly into two privately-written
-* fallback sentences. Each entry spells its fact with the two record directories of the workspace
-* it refused; the caller adds its own half (what to do next, what did not happen).
-*/
-const MIGRATION_REFUSAL_SENTENCES = {
-	absent: () => "there is nothing to move here",
-	"both-present": ({ oldDir, newDir }) => `both ${oldDir} and ${newDir} are here, and which records are the true ones is a judgement no word can make`,
-	unrecognizable: ({ oldDir }) => `${oldDir} is here but does not carry the marks an init lays down, so it may not be a record directory of this pipeline at all`,
-	"tracked-by-git": ({ oldDir }) => `${oldDir} is tracked by this project's git, and renaming it would half-remove it from the repository's history`,
-	locked: ({ oldDir }) => `${oldDir} holds the record lock, so a run is in flight and the records must not move under it`,
-	worktrees: ({ oldDir }) => `${oldDir} holds a parallel-mode worktree, and a worktree's git metadata carries absolute paths`
-};
-/** The sentence one refusal is said with, spelled with this workspace's two record directories. */
-function migrationRefusalSentence(refusal, dirs) {
-	return MIGRATION_REFUSAL_SENTENCES[refusal](dirs);
-}
-/**
-* Whether one record directory an `init` laid down holds a worktree of the parallel mode. The
-* directory is the record tree's own, not a repository's: an empty `worktrees/` is a worktree
-* reading of zero. The location comes from `paths.ts` (`worktreesIn`), the one module that spells it.
-*/
-function holdsWorktrees(recordDir) {
-	const dir = worktreesIn(recordDir);
-	return isDirectoryThere(dir) && readdirSync(dir, { withFileTypes: true }).length > 0;
-}
-/** Whether the cross-process lock is present: a run that holds it is a run that must not be moved. */
-function lockHeld(recordDir) {
-	return isFileThere(ledgerLockIn(recordDir));
-}
-/**
-* Whether the project's git tracks the old record directory. Asked through the injected runner and
-* nothing else: the engine starts no process, the argv and the reading of the answer come from the
-* one git-facts table (`initledger.trackedDirArgs` / `saysTracked`), and a git that cannot answer is
-* read as "not tracked" — the migration then proceeds and the tracked-directory check `init` performs
-* catches the mistake before a byte lands.
-*/
-async function trackedByProjectGit(root, git) {
-	if (git === void 0) return false;
-	try {
-		return saysTracked(await git.run(root, trackedDirArgs(".pf")));
-	} catch {
-		return false;
-	}
-}
-/**
-* The one reading of "may this workspace's records be moved", shared by `doctor` and `migrate`.
-*
-* The order is the order a person needs: what is here, whether it is ours, whether git or a running
-* process is holding it. A refusal says which of those it was and stops; there is no partial
-* readiness.
-*/
-async function migrationPreconditions(root, git) {
-	const legacyDir = legacyRecordDir(root);
-	const recordDir = join(root, RECORD_DIR_NAME);
-	if (!hasLegacyRecord(root)) return {
-		ready: false,
-		refusal: "absent"
-	};
-	if (!isRecognizableLegacyRecord(root)) return {
-		ready: false,
-		refusal: "unrecognizable"
-	};
-	if (isOccupied(recordDir)) return {
-		ready: false,
-		refusal: "both-present"
-	};
-	if (await trackedByProjectGit(root, git)) return {
-		ready: false,
-		refusal: "tracked-by-git"
-	};
-	if (lockHeld(legacyDir)) return {
-		ready: false,
-		refusal: "locked"
-	};
-	if (holdsWorktrees(legacyDir)) return {
-		ready: false,
-		refusal: "worktrees"
-	};
+// src/dag/write.ts
+/** The single-node graph write verbs: `add`, `remove`, `update`, edge writes, status, approval and reviving. */
+function dagWriteVerbs(core) {
+	const { paths } = core;
 	return {
-		ready: true,
-		legacyDir,
-		recordDir
-	};
-}
-/**
-* The first thing the panel's link sends into a new session: a person clicks "let an agent finish
-* this", and the agent arrives already knowing which directory moved and what it is being asked to
-* do with it. It is a fixed sentence rather than a composed one — a prompt assembled from the
-* workspace would be a second place that spells both directories.
-*/
-const CONSULT_PROMPT = "/sw-route 本工作区的记录目录已由 .pf 更名为 .superworker。请先解释这次变更的影响，再完成迁移。";
-/**
-* The standing corner's unassigned-classification sentence, spelled here beside the migration
-* consult's so the panel carries no copy of it: one fixed instruction the host hands a fresh
-* session when the overview's unassigned gate is pressed, naming the tool and the two reading
-* words it may run. It judges nothing here — proposing how each unassigned node is handled is the
-* session's own conversation with its reader.
-*/
-const UNASSIGNED_PROMPT = "Inspect the unassigned nodes in this workspace using the `superworker` tool (run `dag --help` / `cycle --help` if needed, then `dag list` and `cycle list`). Review their titles, dependencies, and existing cycles, and propose to the user how to handle each unassigned node — assign into an existing cycle, open a new cycle, or shelve/remove it — and wait for user confirmation before mutating the record.";
-// src/doctor.ts
-/**
-* The three-cell check-up of the record face: the records are complete, no reference dangles, nothing cycles.
-*
-* A project with no `.superworker/` does not count as red — a new project has not set up a record directory yet, and
-* this cell only says it should run `init` once. While the record directory is there, one missing file of
-* `init`'s layout is named (the names come from the one layout table, `LAYOUT_FILE_NAMES`, so the doctor
-* and `init` cannot disagree about what the layout is); the graph goes through the criteria of
-* `ledger.dag.validate` (cycles, dangling dependencies); and the nodes a line holds must still be on the
-* graph, with unrecognised ones named.
-*/
-async function recordChecks(paths, dag) {
-	const gaps = [];
-	const initialized = isDirectoryThere(paths.recordDir);
-	if (initialized) {
-		for (const name of LAYOUT_FILE_NAMES) if (!isFileThere(join(paths.recordDir, name))) gaps.push(`${RECORD_DIR_NAME}/${name} is missing`);
-	}
-	const graph = await dag.validate();
-	const snapshot = await readGraphSnapshot(paths);
-	const cycles = (await readStateLedger(paths)).cycles;
-	const dangling = [];
-	for (const cycle of cycles) {
-		for (const id of cycleHoldingIds(cycle)) if (!ownsKey(snapshot.nodes, id)) dangling.push(`cycle "${cycle.id}" holds ${id}, which is not on the graph`);
-		for (const id of cycleNodesOf(cycle)) if (!ownsKey(snapshot.nodes, id)) dangling.push(`cycle "${cycle.id}" colors ${id}, which is not on the graph`);
-	}
-	return [
-		{
-			name: "records",
-			ok: gaps.length === 0,
-			detail: !initialized ? `there is no ${RECORD_DIR_NAME} here yet (a new project runs ledger.init)` : gaps.length === 0 ? `the layout (${LAYOUT_FILE_NAMES.join(", ")}) is all in place` : gaps.join("\n")
+		async add(input) {
+			return core.mutate(async (ledger) => {
+				const { nodes } = ledger;
+				if (!input.title) throw new Error("title cannot be empty");
+				const uid = randomUUID();
+				const now = nowMicro();
+				const node = newNodeRecord(input.title, "todo", input.mode ?? "auto", input.weight, now);
+				if (input.inserted_by !== void 0 && input.inserted_by !== "") node.inserted_by = input.inserted_by;
+				nodes[uid] = node;
+				mkdirSync(nodeDir(paths, uid), { recursive: true });
+				for (const dep of normalizeWordList(input.depends_on ?? [])) {
+					if (!ownsKey(nodes, dep)) {
+						delete nodes[uid];
+						await core.writeIdeas(ledger);
+						discardNodeArtifacts(paths, uid);
+						throw new Error(`dependency ${dep} not found`);
+					}
+					tryAddDependency(nodes, uid, dep);
+				}
+				await core.writeIdeas(ledger);
+				await noteSessionBestEffort(core.root, [uid]);
+				return {
+					...node,
+					id: uid
+				};
+			});
 		},
-		{
-			name: "graph",
-			ok: graph.ok,
-			detail: graph.ok ? `${graph.total} node(s), no cycles and no dangling references` : graph.problems.join("\n")
+		async remove(id, options = {}) {
+			return core.mutate(async (ledger) => {
+				const { nodes } = ledger;
+				const uid = resolveNodeId(id, nodes);
+				const dependents = (graphTables(nodes).rev[uid] ?? []).map((nid) => [nid, nodes[nid]?.title ?? ""]);
+				if (dependents.length > 0 && options.force !== true) {
+					const lines = dependents.map(([nid, title]) => `  ${nid}  ${title}`);
+					throw new Error(`the following nodes depend on this node:
+${lines.join("\n")}\nUse --force to remove anyway.`);
+				}
+				const state = await readStateLedger(paths);
+				for (const node of Object.values(nodes)) {
+					const deps = node.dependencies ?? [];
+					const at = deps.indexOf(uid);
+					if (at >= 0) deps.splice(at, 1);
+				}
+				delete nodes[uid];
+				await recordTransaction({ files: [paths.ideasJson, paths.stateJson] }, async () => {
+					await core.writeIdeas(ledger);
+					if (dropNodeFromCycles(state, uid).length > 0) await writeStateLedger(paths, state);
+				});
+				await rmDirWithRetry(nodeDir(paths, uid));
+				await unlinkWithRetry(sessionNotePath(paths, uid));
+			});
 		},
-		{
-			name: "cycles",
-			ok: dangling.length === 0,
-			detail: dangling.length === 0 ? cycles.length === 0 ? "no cycles yet" : `${cycles.length} cycle(s), every held node is on the graph` : dangling.join("\n")
+		async update(id, patch) {
+			return core.mutate(async (ledger) => {
+				const { nodes } = ledger;
+				const node = nodes[resolveNodeId(id, nodes)];
+				let changed = false;
+				if (patch.title !== void 0) {
+					node.title = patch.title;
+					changed = true;
+				}
+				if (patch.mode !== void 0) {
+					node.mode = patch.mode;
+					changed = true;
+				}
+				if (patch.weight !== void 0) {
+					if (patch.weight === "light") node.weight = "light";
+					else delete node.weight;
+					changed = true;
+				}
+				if (changed) {
+					node.updated_at = nowMicro();
+					await core.writeIdeas(ledger);
+				}
+				return node;
+			});
+		},
+		/**
+		* Add dependency edges. One graph write covers the whole call: every dependency is resolved first,
+		* so a spelling the graph does not hold refuses before an edge is touched, and an array lands all
+		* its edges or none of them. An existing edge is a no-op, but the timestamp is touched and the
+		* record is written just the same.
+		*/
+		async link(id, dependsOn) {
+			return core.mutate(async (ledger) => {
+				const { nodes } = ledger;
+				const uid = resolveNodeId(id, nodes);
+				const deps = (typeof dependsOn === "string" ? [dependsOn] : [...dependsOn]).map((spelling) => resolveNodeId(spelling, nodes));
+				for (const dep of deps) tryAddDependency(nodes, uid, dep);
+				nodes[uid].updated_at = nowMicro();
+				await core.writeIdeas(ledger);
+			});
+		},
+		async unlink(id, dependency) {
+			return core.mutate(async (ledger) => {
+				const { nodes } = ledger;
+				const node = nodes[resolveNodeId(id, nodes)];
+				const deps = node.dependencies ?? [];
+				const target = uniqueKeyOf(dependency, deps, "dependencies");
+				if (target === null) resolveNodeId(dependency, nodes);
+				else {
+					deps.splice(deps.indexOf(target), 1);
+					node.updated_at = nowMicro();
+					await core.writeIdeas(ledger);
+				}
+			});
+		},
+		async setStatus(id, status) {
+			return core.mutate(async (ledger) => {
+				const { nodes } = ledger;
+				const node = nodes[resolveNodeId(id, nodes)];
+				if (!VALID_STATUSES.includes(status)) throw new Error(`invalid status "${String(status)}". Valid: ${[...VALID_STATUSES].sort().join(", ")}`);
+				node.status = status;
+				node.updated_at = nowMicro();
+				if (status === "completed") node.completed_at = node.updated_at;
+				else delete node.completed_at;
+				await core.writeIdeas(ledger);
+				return node;
+			});
+		},
+		async approve(id, at) {
+			return core.mutate(async (ledger) => {
+				const { nodes } = ledger;
+				const uid = resolveNodeId(id, nodes);
+				const node = nodes[uid];
+				if (!(node.status === "completed" || node.completed_at !== void 0)) {
+					const title = node.title ?? "";
+					throw new Error(`node ${uid}${title ? ` (${title})` : ""} has not been delivered yet (status=${node.status ?? "todo"}, and no completion moment): there is nothing here to approve. What an approval is about is a delivery, and that is what closing out the round which delivered it writes down.`);
+				}
+				const moment = at ?? nowMicro();
+				node.approved_at = moment;
+				node.updated_at = moment;
+				await core.writeIdeas(ledger);
+				return node;
+			});
+		},
+		async revive(id) {
+			return core.mutate(async (ledger) => {
+				const { nodes } = ledger;
+				const node = nodes[resolveNodeId(id, nodes)];
+				const status = node.status;
+				if (status !== "shelved") throw new Error(`node is not shelved (status=${JSON.stringify(status ?? null)}); use "status <id> todo" to change it`);
+				node.status = "todo";
+				node.updated_at = nowMicro();
+				await core.writeIdeas(ledger);
+				return node;
+			});
 		}
-	];
+	};
 }
+// src/dag.ts
 /**
-* One question put to git with a bound on the wait: the answer, or `null` when nothing came back in time.
+* Assemble the graph namespace: the whole command surface for nodes and edges is split into verb
+* groups under `dag/` — the single-node writes (`dag/write.ts`), the batch and split verbs
+* (`dag/batch.ts`) and the read-side queries (`dag/read.ts`) — over the shared core (`dag/core.ts`)
+* and record primitives (`dag/shared.ts`). This entry only captures the project root, builds the
+* core and wires the verbs back together. Behaviour and on-disk bytes:
 *
-* The bound cancels nothing — a git is left to run to its own end, this call merely stops waiting on it,
-* which is the whole point: the check-up must be able to come back even when a git does not. The
-* milliseconds really waited are handed back so the red cell can say how long it was.
+* - every verb that changes the graph holds the record tree's lock through the whole "read → change → write";
+*   the init gate comes before the lock (a `.superworker` that was never initialised gets not one byte — the lock's
+*   directory creation is the only trace that would be left, so the gate has to come before it).
+* - read-side verbs (get / info / context / search / list / specPath / validate) hold no lock and ask no
+*   gate: writes are atomic and what is read is one complete record; a graph that was never initialised
+*   reads as an empty graph.
+* - every rewrite touches `updated_at`; landing completed writes `completed_at` and leaving takes it off;
+*   `approved_at` only moves on an approval and is not taken off when the node leaves completed (whether an
+*   approval still counts is up to "the approval timestamp is not earlier than the completion timestamp", and
+*   the write side does not block it).
+* - ideas.json is read and rewritten as a whole document: the graph owns only the `nodes` table, and every
+*   other top-level key (manual merges, foreign sections) is carried back as it was, so one dag write never
+*   clears them.
+* - validate's isolated-node detection (no dependencies and no dependents) is an item the spec asks for
+*   explicitly: it only names them (the isolated field), and the verdict of ok still covers only cycles /
+*   dangling / duplicate edges.
+* - the node directory `<record>/nodes/<id>/` is set up by add and holds no artifact yet; add lays down no
+*   spec.md, so the file being absent is how "the requirements are not written yet" is expressed. rm takes
+*   the directory away as a whole.
+* - the verbs that change the graph and the line account at once — a batch born into a line
+*   (`addMany` with `cycle`), rm and split — land both records as one transaction
+*   (`jsonio.recordTransaction`): a second write that fails puts both back by byte, so no node is
+*   ever removed from one record and left standing in the other.
+* - split is the one verb that moves more than one node's edges: the batch lands with the old node's
+*   status, entries inherit its upstreams, exits take over its downstreams, the whole seam is checked for
+*   cycles before anything lands, and the graph and the line account's subgraph are written back under
+*   the one record lock (the graph first). A node that has started — delivered, held, or walked — is
+*   refused with `node_started`, not one byte written.
 */
-function boundedGitAnswer(git, root, args, timeoutMs) {
-	return new Promise((resolve, reject) => {
-		const startedAt = Date.now();
-		let settled = false;
-		const timer = setTimeout(() => {
-			if (settled) return;
-			settled = true;
-			resolve({
-				result: null,
-				waitedMs: Date.now() - startedAt
-			});
-		}, timeoutMs);
-		git.run(root, args).then((result) => {
-			clearTimeout(timer);
-			if (settled) return;
-			settled = true;
-			resolve({
-				result,
-				waitedMs: Date.now() - startedAt
-			});
-		}, (error) => {
-			clearTimeout(timer);
-			if (settled) return;
-			settled = true;
-			reject(error);
-		});
-	});
+/** Build the dag namespace: one per project root. */
+function createDagNamespace(root) {
+	const core = createDagCore(root);
+	const write = dagWriteVerbs(core);
+	const batch = dagBatchVerbs(core);
+	const read = dagReadVerbs(core);
+	return {
+		add: write.add,
+		addMany: batch.addMany,
+		split: batch.split,
+		remove: write.remove,
+		update: write.update,
+		link: write.link,
+		unlink: write.unlink,
+		setStatus: write.setStatus,
+		approve: write.approve,
+		revive: write.revive,
+		get: read.get,
+		info: read.info,
+		context: read.context,
+		search: read.search,
+		list: read.list,
+		specPath: read.specPath,
+		validate: read.validate
+	};
+}
+// src/planner.ts
+/**
+* The planner layer: read the graph, the lines and the dispatch pieces, and hand back "what
+* the next step is" — a plan, not one byte written.
+*
+* This module is the whole of planning, and its reading is:
+*
+* - **read-only**: it holds no lock, passes no init gate and writes not one byte. The write-side verbs
+*   (closing, claiming, landing the prompt) are not in this module; the plan only answers "who to dispatch /
+*   why it stopped / whether to ask a person".
+* - **derived values do not land**: `ready` = todo, every dependency delivered (a dangling dependency counts
+*   as delivered), and no other line holding it; `running` = a todo some line is holding right now. Both are
+*   labels computed when read; on disk there are only the three states (todo / shelved / completed) and the
+*   line's `holding`; the two things each keep a field of their own and neither explains the other.
+* - **ordering has one place**: the full ordering comes from the graph side (`dag.list`'s urgency ×
+*   importance and its tie order), and this module only deletes rows by readiness, by the line's picking range
+*   and by another line's holdings — it never rewrites the scoring.
+* - **stopping has one place**: the node's own `mode` speaks (`checkpoint` stops at the close, `manual`'s gate
+*   is inside the session, `auto` opens the next one at the close), and the line's own `when_shelved`
+*   decides whether the line goes on after "this node did not deliver". Those are the only two stop
+*   points there are, and both are laid down before the line runs: a count in the settings could only
+*   add a hidden third one.
+* - **the bytes of a plan are fixed byte for byte**: the action bag's key order is construction order (the
+*   corpus compares directly against the output of `plan --json`), and the preview keeps the "mechanical steps not
+*   run yet" outside the action, leaving only one `settling` note — that is the preview rule: **when the
+*   preview is in hand, the mechanical steps are still behind it**.
+*/
+/** The node table the planner works on: the graph's one reading of ideas.json (`readNodeTable`), with the mode cell normalized — a missing `mode` reads `auto`, the same default the graph side gives it. */
+async function loadNodes(paths) {
+	const { nodes } = await readNodeTable(paths);
+	for (const node of Object.values(nodes)) node.mode = normalizeMode(node.mode);
+	return nodes;
+}
+/** Read one cell's material and claim (`CellMaterial`): two presence questions (`fs-helpers.isFileThere`), no record read. */
+async function materialOf(root, cycleId, nodeId) {
+	const paths = recordPaths(root);
+	return {
+		prompt_on_disk: isFileThere(launchPromptPath(paths, cycleId, nodeId)),
+		started: isFileThere(startedMarkerPath(paths, cycleId, nodeId))
+	};
+}
+/** Read one cell's state (`CellState`): the material and the claim, plus the ticket. */
+async function cellState(root, cycleId, nodeId) {
+	return {
+		...await materialOf(root, cycleId, nodeId),
+		ticket: await readHandoffTicket(recordPaths(root), cycleId, nodeId)
+	};
 }
 /**
-* The red cell of a git question that stayed unanswered within the bound: which question it was and how
-* long was waited, why that reds this cell, and what to do about it. A registration that was never read
-* is not certified as there — certifying it would tell a person to keep a line nothing has confirmed.
+* The one gate of "is there a verdict to settle": a ticket that is absent, or one still stating
+* `pending` (the mark a re-run leaves), has said nothing — and this is also the one sentence that says
+* so. The write side folds it into its refusal (`nothing_to_settle`) and the plan folds it into a
+* `wait`; the criterion, the sentence and the reading of what an open gate carries are not written a
+* second time on either side.
 */
-function unansweredCell(args, waitedMs, timeoutMs) {
+function settleGate(cycleId, nodeId, ticket) {
+	if (ticket.kind === "present") return {
+		ok: true,
+		ticket: ticket.ticket
+	};
 	return {
-		name: "merge-driver",
 		ok: false,
-		detail: `git did not answer within ${timeoutMs} ms (waited ${waitedMs} ms) for \`git ${args.join(" ")}\`: the registration of the merge driver cannot be read here, and a registration that was never read is not certified as there, so this cell is red -- two branches that both changed a record may still come back as a plain git conflict; find out what git is waiting on in this project and run ledger.register`
+		reason: `${short$1(nodeId)} has not handed in a verdict yet (signals/${cycleId}/${short$1(nodeId)}….json is absent, or still pending) -- there is nothing to settle`
 	};
 }
-/**
-* The merge-driver cell of the check-up: git's `merge.superworker.driver` is registered, and the
-* registration is one this machine can actually answer.
-*
-* - not a git checkout, or no git handed in: **not red** — a project outside git has nowhere to
-*   register a driver, and a reading that cannot be taken is never read as zero.
-* - one of the questions put to git unanswered within `timeoutMs`: **red** — the registration is not
-*   certified on a reading that never came back, and the cell names the question and the wait.
-* - `merge.superworker.driver` absent: **red**, the same tier as an incomplete layout — merges of records
-*   come back as plain git conflicts until it is registered. The driver is the key git runs.
-* - `merge.superworker.driver` there but `merge.superworker.name` absent: **not red** — `merge.superworker.name` is only the
-*   label git shows for the driver, so a merge is driven all the same; the detail still says the
-*   pair `ledger.register` writes is incomplete.
-* - registered in the absolute form (the quoted node path plus the quoted built entry), and both
-*   those paths are files here: **not red**, but said out loud — the two paths it names are here,
-*   and a moved checkout or another machine breaks them, so it should be re-registered then.
-* - registered in that absolute form but pointing at paths that are not here (a moved checkout):
-*   **red**, and the sentence names the paths that are gone.
-* - registered as anything else — that is, a string this tree no longer writes at all, including the
-*   command forms an older release wrote: **red**, with the value named and the re-register advice,
-*   because nothing answers it and a merge of records still comes back as a plain git conflict.
-*/
-async function mergeDriverCheck(root, git, timeoutMs) {
-	if (git === void 0) return {
-		name: "merge-driver",
-		ok: true,
-		detail: "not asked: no git was handed in, so where the driver is registered cannot be read"
-	};
-	try {
-		const checkout = await boundedGitAnswer(git, root, CHECKOUT_PROBE_ARGS, timeoutMs);
-		if (checkout.result === null) return unansweredCell(CHECKOUT_PROBE_ARGS, checkout.waitedMs, timeoutMs);
-		if (!isCheckoutAnswer(checkout.result)) return {
-			name: "merge-driver",
-			ok: true,
-			detail: "not a git checkout: there is nowhere to register a merge driver, so nothing is missing"
-		};
-		const nameArgs = configKeyArgs("merge.superworker.name");
-		const nameRead = await boundedGitAnswer(git, root, nameArgs, timeoutMs);
-		if (nameRead.result === null) return unansweredCell(nameArgs, nameRead.waitedMs, timeoutMs);
-		const driverArgs = configKeyArgs("merge.superworker.driver");
-		const driverRead = await boundedGitAnswer(git, root, driverArgs, timeoutMs);
-		if (driverRead.result === null) return unansweredCell(driverArgs, driverRead.waitedMs, timeoutMs);
-		const name = configValueOf(nameRead.result);
-		const driver = configValueOf(driverRead.result);
-		if (driver === null) return {
-			name: "merge-driver",
-			ok: false,
-			detail: `the merge driver is not registered (${name === null ? "merge.superworker.driver and merge.superworker.name" : "merge.superworker.driver"} missing): two branches that both changed a record come back as a plain git conflict -- run ledger.register`
-		};
-		const incompletePair = name === null ? ". The pair ledger.register writes is incomplete: merge.superworker.name (the label git shows for the driver, not what drives a merge) is not set -- run ledger.register to write the pair" : "";
-		if (driverRunsHere(driver)) return {
-			name: "merge-driver",
-			ok: true,
-			detail: `registered in the absolute form (${driver}): both quoted paths are here, but a moved checkout or another machine breaks that, and then a merge of records comes back as a plain git conflict -- re-register with ledger.register after a move${incompletePair}`
-		};
-		const absolute = readAbsoluteForm(driver);
-		if (absolute.shaped) return {
-			name: "merge-driver",
-			ok: false,
-			detail: `registered as ${driver}: the absolute form points at ${absolute.missing.join(" and ")}, which ${absolute.missing.length === 1 ? "is" : "are"} not on this machine any more (a moved checkout leaves its paths behind), so nothing answers a merge of records -- re-register it with ledger.register`
-		};
-		return {
-			name: "merge-driver",
-			ok: false,
-			detail: `registered as ${driver}: that is not the absolute form this package writes (the quoted node path, the quoted built entry, then git's arguments), so nothing answers it and a merge of records comes back as a plain git conflict -- re-register it with ledger.register`
-		};
-	} catch {
-		return {
-			name: "merge-driver",
-			ok: true,
-			detail: "not asked: git answered nothing this time, so the registration is not judged"
-		};
-	}
+/** The node's own `mode`, a missing key meaning `auto`; an unrecognised word is read as it is (only the write side refuses it). */
+function normalizeMode(mode) {
+	return (typeof mode === "string" ? mode : "") || "auto";
 }
 /**
-* The cells about which directory holds this workspace's records, and whether a move is possible.
-*
-* A workspace that has not been
-* moved forward is not broken — its records are all there — but this plugin reads one directory only,
-* so the panel is blank and the agent's words answer about records that are not the ones on disk. The
-* cell says which of the two situations the workspace is in and what moves it forward.
-*
-* A move is a judgement, not a button, and the doctor is not the place that makes it: the refusals
-* come from the same reading `migrate` uses (`migrationPreconditions`), so the two words cannot
-* disagree about whether this workspace can be moved. A directory under the older name that this
-* pipeline never laid down is not ours to judge and gets no cell at all — the reading treats it as
-* absent everywhere.
-*
-* The second cell is red: a record directory tracked by the project's own git is a state `init`
-* refuses and no word can undo, because taking it back out of history is a person's decision.
+* The single running line by default: the explicit pointer first (`state.json`'s top-level
+* `current`), the single line holding nodes underneath it; a named line that is not on the account
+* hands back null.
 */
-async function migrationChecks(root, git, timeoutMs) {
-	const cells = [];
-	if (hasLegacyRecord(root) && isRecognizableLegacyRecord(root)) {
-		const reading = await migrationPreconditions(root, git);
-		if (!reading.ready) cells.push({
-			name: "record-directory",
-			ok: true,
-			detail: `${migrationRefusalSentence(reading.refusal, {
-				oldDir: legacyRecordDir(root),
-				newDir: join(root, RECORD_DIR_NAME)
-			})} — consult an agent`
-		});
-		else cells.push({
-			name: "record-directory",
-			ok: true,
-			detail: `the records are still under the older directory name, and this plugin reads ${RECORD_DIR_NAME}/ only: run \`migrate 0.1.0\` to move them forward`
-		});
-	}
-	if (git !== void 0 && isOccupied(join(root, ".superworker"))) {
-		const tracked = await boundedGitAnswer(git, root, trackedDirArgs(RECORD_DIR_NAME), timeoutMs);
-		if (tracked.result !== null && saysTracked(tracked.result)) cells.push({
-			name: "record-tracked",
-			ok: false,
-			detail: `this project's git tracks ${RECORD_DIR_NAME}/: the records belong to the machine that runs the pipeline and must not be in the repository -- consult an agent, since taking them back out of history is not this plugin's call`
-		});
-	}
-	return cells;
+function findCycle(ledger, cycleId) {
+	if (cycleId !== null) return ledger.cycles.find((cycle) => cycle.id === cycleId) ?? null;
+	const pick = resolveDefaultCycle(ledger);
+	return pick.kind === "one" ? pick.cycle : null;
+}
+/** {node: line}: one node appears on only one line's roster at a time (the first to register keeps it). */
+function nodeHolders(cycles) {
+	const holders = /* @__PURE__ */ new Map();
+	for (const cycle of cycles) for (const node of cycleHoldingIds(cycle)) if (!holders.has(node)) holders.set(node, String(cycle.id));
+	return holders;
+}
+/** The quoted spelling of one string: single quotes by default; when the string already has a single quote and no double one, double quotes are used instead. */
+function pyQuote(text) {
+	const quote = text.includes("'") && !text.includes("\"") ? "\"" : "'";
+	return `${quote}${text.split("\\").join("\\\\").split(quote).join(`\\${quote}`).split("\n").join("\\n").split("\r").join("\\r").split("	").join("\\t")}${quote}`;
+}
+/** The spelling of a list of words (or an empty table): `['a', 'b']` / `[]`. The one escaping rule for every list a sentence carries — the plan body, the run doc's holding list, and the word layer's lines (`words/out` cites this) print the same bytes. */
+function pyList(items) {
+	return `[${items.map(pyQuote).join(", ")}]`;
 }
 /**
-* The migration hint a line record carries when it still names the retired per-line kit kind. The
-* sentence is fixed (the one wording every reader of this state hands over); the cell is a hint, not
-* a red — an old record is read fine (unknown keys are skipped), it just says something the engine no
-* longer writes back.
-*/
-const LEGACY_CYCLE_KIND_HINT = "Legacy cycle field \"kind\" detected; cycle.kind has been retired — manage code-engineering plugins via the \"code\" knob.";
-/**
-* The migration hint for a project config that states no explicit `code` setting. Fixed sentence,
-* and again a hint: the chain answers from the factory cells until the project states its own.
-*/
-const MISSING_CODE_HINT = "Project config has no explicit \"code\" setting; set \"code\" (on/off) or apply a starter preset to decouple from global defaults.";
-/**
-* The two starter-preset migration cells, each present only when the state it names is here:
+* The ready set, ordered by the graph's ordering: the graph layer's one ready criterion (`nodeReady`)
+* with the closing moment's `assumeCompleted`, and — this is all this layer adds — the named
+* exclusions.
 *
-* - `cycle-kind` — a line record in `state.json` still carries a `kind` key (a field the engine
-*   retired). The record is read fine, so the cell is green and its detail is the fixed hint.
-* - `config-code` — the project config states no explicit `code` setting. Same shape: green, fixed
-*   hint, and the host's one-click apply is what moves it forward. A config this standing cannot
-*   take — a file that is there but reads no document — earns no such hint: "no explicit code" is
-*   then a guess over bytes nobody read, and the hint's advice names writes that cannot land while
-*   the file stays unparsable. The settings verbs are what name that state, not this cell.
-*
-* Both cells stay out of the report until the record directory is there at all: a project that never
-* ran `init` has no project config to speak of, and the `records` cell is the one that says to run
-* it. A `state.json` this reading cannot take is no cell here either — the cells that own those
-* files name them.
+* The holding and the subgraph deletions are left to the three readers below, each deleting its
+* own rows: one ordering serves three uses (what can be picked, what the subgraph keeps out, what
+* another line holds), and the ordering is computed once, from the node table already in hand.
 */
-async function presetChecks(root, options = {}) {
-	const cells = [];
-	const paths = recordPaths(root);
-	if (!isDirectoryThere(paths.recordDir)) return cells;
-	try {
-		if ((await readStateLedger(paths)).cycles.some((record) => Object.hasOwn(record, "kind"))) cells.push({
-			name: "cycle-kind",
-			ok: true,
-			detail: LEGACY_CYCLE_KIND_HINT
+function readyRows(nodes, options = {}) {
+	const assumed = new Set((options.assumeCompleted ?? []).filter((id) => id !== ""));
+	const scores = rankScores(nodes);
+	const drop = new Set(options.excludeMany ?? []);
+	if (options.exclude !== void 0 && options.exclude !== null) drop.add(options.exclude);
+	const rows = [];
+	for (const [uid, node] of Object.entries(nodes)) {
+		if (drop.has(uid)) continue;
+		if (!nodeReady(uid, nodes, { assumeCompleted: assumed })) continue;
+		rows.push({
+			id: uid,
+			title: node.title ?? "",
+			mode: normalizeMode(node.mode)
 		});
-	} catch {}
-	const standing = await starterPresetStanding(root, { homeDir: options.homeDir });
-	if (standing.missingCode && !standing.configUnreadable) cells.push({
-		name: "config-code",
-		ok: true,
-		detail: MISSING_CODE_HINT
+	}
+	const byId = new Map(rows.map((row) => [row.id, row]));
+	return eisenhowerOrder(rows.map((row) => row.id), scores).map((id) => byId.get(id));
+}
+/**
+* The ready set this line can pick right now, ordered by the graph's order.
+*
+* Four deletions, none of them touching the ordering: the readiness criteria (`nodeReady`), the named
+* exclusions, **nodes another line holds right now** (that line has it, so this one cannot pick it),
+* and everything outside this line's own subgraph (which only deletes rows, never reorders).
+* `limit` counts slots: it cuts a stretch as wide as the slots this line can occupy at once (the
+* line's own `parallel`), and the graph's order still runs from the top.
+*/
+function rankedReady(nodes, cycles, options = {}) {
+	const ready = readyRows(nodes, options);
+	if (ready.length === 0) return [];
+	const drop = new Set(options.excludeMany ?? []);
+	if (options.exclude !== void 0 && options.exclude !== null) drop.add(options.exclude);
+	const scope = new Set(options.scope ?? []);
+	const holders = nodeHolders(cycles);
+	const visible = ready.filter((row) => scope.has(row.id) && (drop.has(row.id) || !holders.has(row.id)));
+	return options.limit === void 0 ? visible : visible.slice(0, options.limit);
+}
+/**
+* How many cells this line may still pin: the width the chain answers for (`cycleParallel`) minus what it
+* holds right now. A line wider than that cap (a record edited by hand) answers 0 rather than a negative.
+*/
+async function freeSlots(root, cycle, options = {}) {
+	const cap = await cycleParallel(root, {
+		...options,
+		cycle: String(cycle.id)
 	});
-	return cells;
-}
-/** The hint a settings layer carries while its route is still stored in the one-word shape. */
-const LEGACY_MODEL_STRING_HINT = "A model route is stored as one bare word, from before routes were keyed by host. It is still read — as the route of the host reading it, and of no other — so this project keeps working. Rewrite it once with `config set model <route> --host <host>` (adding --cycle / --node / --global for that layer) to say whose word it is.";
-/** The hint a route stored under a host that will never read it earns. */
-const MODEL_HOST_MISMATCH_HINT = "A model route is stored under a host key this cell does not open on. Nothing fails — the host that really runs the work finds no route and opens on its own default — but the entry is doing no work. State it under the host that runs that work.";
-/** Read one layer file for this check-up: `null` when it is absent or unreadable (another cell owns that). */
-async function modelCellOfFile(path) {
-	try {
-		const read = await readJsonFile(path);
-		if (read.kind !== "present") return null;
-		const data = read.value;
-		return data !== null && typeof data === "object" && !Array.isArray(data) ? data : null;
-	} catch {
-		return null;
-	}
-}
-/** The host names one `model` map states, in the order the file lists them. */
-function routeHostsOf(value) {
-	if (value === null || typeof value !== "object" || Array.isArray(value)) return [];
-	return Object.entries(value).filter(([, route]) => typeof route === "string").map(([host]) => host);
+	return Math.max(cap - cycleHoldingIds(cycle).length, 0);
 }
 /**
-* The two model-shape cells, each present only when the state it names is here:
+* The nodes this line should pin right now, in the graph's ordering: as many as it has **free slots**,
+* one per slot — the same reading the plan's `open_node` carries, asked of a line that may already hold
+* cells (a close that freed one slot, a line that started on a sparse graph).
 *
-* - `model-legacy-string` — a settings layer still stores `model` as one bare word. The value is read
-*   fine (as the route of the host reading the record, and of no other — `routeForHostOf`), so the cell
-*   is green and its detail is the fixed hint. That reading *is* the whole compatibility promise: an old
-*   file never crashes and never hands one harness another's word, and the person is told how to move it on.
-* - `model-host-mismatch` — a `model` map names hosts, and none of them is a host its cells open on.
-*   This one is red, not because anything breaks (the real host opens on its own default, which is the
-*   designed answer) but because a route somebody wrote is silently doing no work — the one mistake the
-*   per-host shape makes possible, and therefore the one worth a red cell.
-*
-* Both criteria are local: a stored key against the host names this project's own records resolve to.
-* Neither asks any harness what a route means; a route is an opaque word here.
+* Read-only: the caller claims them (`ledger.cycles.hold`). The nodes a line already holds do not come
+* back here (the claim table drops them), and neither does a node another line holds, nor one outside
+* the line's picking range, nor one whose dependencies are not delivered.
 */
-async function modelChecks(root, options = {}) {
-	const cells = [];
-	const paths = recordPaths(root);
-	if (!isDirectoryThere(paths.recordDir)) return cells;
-	const found = [];
-	const take = async (where, cycle, path) => {
-		const data = await modelCellOfFile(path);
-		if (data === null || !Object.hasOwn(data, "model")) return;
-		found.push({
-			where,
-			cycle,
-			value: data["model"]
-		});
-	};
-	await take(`${RECORD_DIR_NAME}/config.json`, null, paths.configJson);
-	await take("~/.superworker/config.json", null, globalConfigPath(options.homeDir));
-	try {
-		const { nodes } = await readNodeTable(paths);
-		for (const id of Object.keys(nodes)) await take(`${RECORD_DIR_NAME}/nodes/${id}/config.json`, null, nodeConfigPath(paths, id));
-	} catch {}
-	/** The hosts one line's cells resolve to, read off the records: the line's own, and each held node's. */
-	const hostsOfCycle = async (record) => {
-		const hosts = /* @__PURE__ */ new Set();
-		const policies = record.policies;
-		if (policies !== null && typeof policies === "object") {
-			const stated = policies["host"];
-			if (typeof stated === "string" && stated !== "") hosts.add(stated);
-		}
-		try {
-			for (const nodeId of cycleHoldingIds(record)) {
-				const nodeHost = (await modelCellOfFile(nodeConfigPath(paths, nodeId)))?.["host"];
-				if (typeof nodeHost === "string" && nodeHost !== "") hosts.add(nodeHost);
-			}
-		} catch {}
-		return [...hosts];
-	};
-	const hostsByCycle = /* @__PURE__ */ new Map();
-	try {
-		const ledger = await readStateLedger(paths);
-		for (const record of ledger.cycles) {
-			const id = typeof record.id === "string" ? record.id : "";
-			const policies = record.policies;
-			if (policies !== void 0 && policies !== null && Object.hasOwn(policies, "model")) found.push({
-				where: `${RECORD_DIR_NAME}/state.json line ${JSON.stringify(id)}`,
-				cycle: id,
-				value: policies["model"]
-			});
-			hostsByCycle.set(id, await hostsOfCycle(record));
-		}
-	} catch {}
-	for (const cell of found) {
-		if (typeof cell.value === "string") {
-			if (cell.value.trim().length > 0) cells.push({
-				name: "model-legacy-string",
-				ok: true,
-				detail: `${LEGACY_MODEL_STRING_HINT}\n  at ${cell.where}`
-			});
-			continue;
-		}
-		const hosts = routeHostsOf(cell.value);
-		if (hosts.length === 0) continue;
-		const used = cell.cycle === null ? [...new Set([...hostsByCycle.values()].flat())] : hostsByCycle.get(cell.cycle) ?? [];
-		if (used.length === 0) continue;
-		if (hosts.some((host) => used.includes(host))) continue;
-		cells.push({
-			name: "model-host-mismatch",
-			ok: false,
-			detail: `${MODEL_HOST_MISMATCH_HINT}\n  at ${cell.where}: stores ${hosts.join(", ")}; the cells it governs open on ${used.join(", ")}`
-		});
-	}
-	return cells;
+async function pinSlots(root, cycle, options = {}) {
+	const slots = await freeSlots(root, cycle, options);
+	if (slots === 0) return [];
+	const view = await readLedger(recordPaths(root));
+	const line = view.cycles.find((row) => String(row.id) === String(cycle.id)) ?? cycle;
+	const whenShelved = await cycleWhenShelved(root, {
+		...options,
+		cycle: String(line.id)
+	});
+	if (lineStopGate(line, view.nodes, whenShelved) !== null) return [];
+	if (cycleScheduleBlock(line, view.nodes) !== null) return [];
+	return rankedReady(view.nodes, view.cycles, {
+		limit: slots,
+		scope: cycleNodesOf(line)
+	});
 }
-// src/preflight.ts
-function worstSeverity(severities) {
-	if (severities.includes("block")) return "block";
-	if (severities.includes("warn")) return "warn";
-	return "ok";
+/** The ready nodes another line holds right now: this one cannot pick them, whatever its own subgraph says. */
+function holdingReady(nodes, cycles, options = {}) {
+	const holders = nodeHolders(cycles);
+	return readyRows(nodes, options).filter((row) => holders.has(row.id));
+}
+/** The reading of one node's graph row (the row carries the id); when it is not on the graph, an empty row with only the id. */
+function nodeRow(nodes, nodeId) {
+	const row = nodes[nodeId];
+	return row === void 0 ? { id: nodeId } : {
+		...row,
+		id: nodeId
+	};
+}
+function lineStopGate(cycle, nodes, whenShelved) {
+	const path = Array.isArray(cycle.path) ? cycle.path : [];
+	const last = path[path.length - 1];
+	const effectiveWhenShelved = whenShelved ?? (cycle.policies?.when_shelved === "continue" ? "continue" : "stop");
+	if (last !== void 0 && typeof last.node === "string" && last.node !== "") {
+		const node = nodes[last.node];
+		if (last.result === "completed" && node !== void 0 && node.status === "completed" && normalizeMode(node.mode) === "checkpoint" && !deliveryApproved(node)) return {
+			kind: "checkpoint",
+			nodeId: last.node,
+			reason: `node mode=checkpoint (${short$1(last.node)}): this round is done, and the next node opens only once you approve it; to carry on: dag approve ${last.node}, then advance --cycle ${cycle.id}`
+		};
+		if (last.result !== "completed" && effectiveWhenShelved !== "continue" && node !== void 0 && node.status === "shelved") return {
+			kind: "shelved",
+			nodeId: last.node,
+			reason: `node ${short$1(last.node)} did not deliver (${last.result}) and is shelved; to carry on: dag revive ${last.node}, then advance --cycle ${cycle.id}`
+		};
+	}
+	return null;
 }
 /**
-* Read-only preflight over all unfinished nodes in a cycle, grouped by effective host.
-* Never mutates records or starts sessions; external host checks run only through the
-* caller-supplied `preflightHost` probe.
+* Derived state word of a cycle — on disk there is none of it. Checked in this order: the explicit
+* pause bit (`paused` dominates: a paused line claims nothing new, whatever else is true), the
+* derived archive (its subgraph is fully delivered and nothing is held), holding nodes (`running`),
+* a human gate (`waiting`), and `idle` underneath.
 */
-async function preflightCycle(root, cycle, options = {}) {
-	const paths = recordPaths(root);
-	const cycleId = String(cycle.id ?? "");
-	const graph = await readGraphSnapshot(paths);
-	const chainOpts = {
-		homeDir: options.homeDir,
-		cycle: cycleId
-	};
-	const fallbackHost = options.drivingHost ?? "default";
-	const groups = /* @__PURE__ */ new Map();
-	for (const nodeId of cycle.nodes ?? []) {
-		const node = graph.nodes[nodeId];
-		if (node === void 0) continue;
-		if (node.status === "completed" || node.status === "shelved") continue;
-		const host = await cycleHost(root, {
-			...chainOpts,
-			node: nodeId
-		}) ?? fallbackHost;
-		const model = await cycleModel(root, {
-			...chainOpts,
-			node: nodeId,
-			host,
-			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
-		});
-		let group = groups.get(host);
-		if (group === void 0) {
-			group = {
-				nodeIds: [],
-				models: /* @__PURE__ */ new Set()
-			};
-			groups.set(host, group);
-		}
-		group.nodeIds.push(nodeId);
-		if (model !== void 0 && model !== "") group.models.add(model);
-	}
-	const hosts = [];
-	for (const [host, group] of groups) {
-		const models = [...group.models];
-		const checks = [];
-		if (options.preflightHost !== void 0) try {
-			const probed = await options.preflightHost({
-				host,
-				workspaceRoot: root,
-				models,
-				nodeIds: group.nodeIds
-			});
-			checks.push(...probed);
-		} catch (error) {
-			checks.push({
-				check: "probe-error",
-				severity: "warn",
-				summary: `host preflight probe failed for "${host}": ${messageOf(error)}`
-			});
-		}
-		else if (host !== "default" && host !== options.drivingHost) checks.push({
-			check: "host-probe-unavailable",
-			severity: "warn",
-			summary: `no host probe is wired in this process for "${host}"`,
-			remediation: `Verify "${host}" is running and accepts this workspace before launching.`
-		});
-		else checks.push({
-			check: "host-static",
-			severity: "ok",
-			summary: `static check passed for "${host}" (${group.nodeIds.length} unfinished node(s))`
-		});
-		hosts.push({
-			host,
-			nodes: group.nodeIds,
-			models,
-			checks
-		});
-	}
-	const status = worstSeverity(hosts.flatMap((entry) => entry.checks.map((check) => check.severity)));
+function cycleDerivedState(cycle, nodes, whenShelved) {
+	if (cyclePaused(cycle)) return "paused";
+	if (cycleArchived(cycle, nodes)) return "archived";
+	if (cycleHoldingIds(cycle).length > 0) return "running";
+	if (lineStopGate(cycle, nodes, whenShelved) !== null) return "waiting";
+	return "idle";
+}
+/** Whether closing this node ends the round, and why: only the node's own `mode` speaks here. */
+function stopCriterion(node) {
+	if (normalizeMode(node?.mode) === "checkpoint") return [true, "node mode=checkpoint: this round is done, and the next node opens only once you say continue"];
+	return [false, ""];
+}
+/**
+* One cell read as a string, with "not there" reading as the empty string: a missing key and an empty
+* string mean the same thing on every read side. The one reader of such a cell — the planner's own
+* sentences and the closing reason both come through it.
+*/
+function stringCellOf(value) {
+	return typeof value === "string" ? value : "";
+}
+/** The "stop" action bag: the reason it stopped is for a reader, and `attention` is what a person should look at on this sheet. */
+function stopAction(nodes, cycle, reason, options = {}) {
+	const stopLine = options.stopLine ?? true;
 	return {
-		cycle: cycleId,
-		ok: status !== "block",
-		status,
-		workspaceRoot: root,
-		hosts
+		action: "stop_pipeline",
+		cycle: String(cycle.id),
+		node_id: options.nodeId ?? null,
+		reason,
+		note: stopLine ? "cycle parked; nothing more to do without a human" : "the line stays in service: the nodes still in hand carry it on when their own closes run",
+		attention: attentionItems(nodes, cycle, options.shelvedNodes ?? []),
+		settling: true
 	};
+}
+/**
+* The loose ends a person should look at: the nodes this action is about to shelve, plus the ones already
+* shelved on the graph.
+*
+* The node just closed is still todo on disk (the command that marks the graph has not run), so it is named in
+* by the caller — otherwise the one sheet that should explain this stop the most would be the only place not
+* mentioning it. Delivered nodes **deliberately stay off this sheet**: the sheet reads as "go look at these",
+* and naming a success would send the reader off to revive work that is already done.
+*/
+function attentionItems(nodes, cycle, shelvedNodes) {
+	const shelved = [];
+	for (const id of [...shelvedNodes, ...Object.keys(nodes).filter((uid) => nodes[uid].status === "shelved")]) {
+		if (id === "" || shelved.includes(id)) continue;
+		shelved.push(id);
+	}
+	return shelved.map((uid) => ({
+		kind: "node_shelved",
+		cycle: String(cycle.id),
+		node_id: uid,
+		node_title: nodes[uid]?.title ?? "",
+		hint: `dag revive ${uid} puts it back to todo (shelved → todo), or handle it by hand and restart the cycle`
+	}));
+}
+/** Ask a person: the state cannot explain itself, or there is no line to push at all. */
+function askAction(question, extra = {}) {
+	return {
+		action: "ask_user",
+		cycle: null,
+		question,
+		...extra
+	};
+}
+/** The two lines of "no line to push": none at all, and lines that exist but none is currently holding a node. */
+function noLineAction(cycles) {
+	const running = cycles.filter((cycle) => cycleHoldingIds(cycle).length > 0).map((cycle) => String(cycle.id));
+	if (running.length > 1) return askAction(severalRunningCyclesSentence(running), { candidates: running });
+	if (cycles.length === 0) return {
+		action: "no_cycle",
+		cycle: null,
+		note: "no cycle yet. Creating one needs human intent (which nodes, unattended or not); this planner will not invent it.",
+		known_cycles: []
+	};
+	const idle = cycles.map((cycle) => String(cycle.id));
+	if (idle.length === 1) {
+		const only = idle[0];
+		return askAction(`no cycle is currently running; name ${pyQuote(only)} with --cycle to continue it`, {
+			requested: only,
+			candidates: idle,
+			known_cycles: idle,
+			hint: `advance --cycle ${only}`
+		});
+	}
+	return askAction(`no cycle is currently running; known cycles: ${pyList(idle)}`, {
+		candidates: idle,
+		known_cycles: idle,
+		hint: "advance --cycle <cycle>"
+	});
+}
+/** The one line handed to the session at dispatch: `/sw-conduct <node id> [pipeline]`, with nothing after it. */
+function promptTextOf(nodeId) {
+	return `/sw-conduct ${nodeId} [pipeline]\n`;
+}
+/** One node's cell in one dispatch: id, title, mode, the prompt's location and its body. */
+function nodeEntry(paths, cycle, row) {
+	return {
+		node_id: row.id,
+		node_title: row.title,
+		mode: normalizeMode(row.mode),
+		prompt: launchPromptPath(paths, String(cycle.id), row.id),
+		prompt_text: promptTextOf(row.id)
+	};
+}
+/**
+* The answer when nodes are in hand and their sessions are not open yet: as many cells as the line is wide, one
+* node per cell.
+*
+* On a multi-node line every cell has its own prompt file, its own session and its own close; a single-node line
+* gets the same shape, with only one cell in `nodes`.
+*/
+function dispatchAction(paths, cycle, nodeIds, nodes) {
+	const entries = nodeIds.map((nodeId) => nodeEntry(paths, cycle, {
+		id: nodeId,
+		title: nodes[nodeId]?.title ?? "",
+		mode: normalizeMode(nodes[nodeId]?.mode)
+	}));
+	const head = entries[0];
+	return {
+		action: "dispatch",
+		cycle: String(cycle.id),
+		node_id: head.node_id,
+		node_title: head.node_title,
+		nodes: entries,
+		mode: head.mode,
+		prompt: entries.length === 1 ? head.prompt : "",
+		prompt_text: entries.length === 1 ? head.prompt_text : "",
+		steps: [`write each node's prompt text to its own prompt.txt under ${launchDir(paths, String(cycle.id))}`, "DSH: spawn one session per node (`dispatch <cycle>` does all of them; `advance --cycle <cycle>` is the one-shot spelling: pin the free slots, then dispatch)"]
+	};
+}
+/**
+* Pinning: when the line holds no node, the first few nodes the ordering picked (as many as the line is wide)
+* are handed to `apply` to pin down.
+*
+* Several ready rows are arbitrated by the ordering directly: the ordering decides unattended at every close (it
+* takes the first row), and the first pick when a line opens uses the same ordering. The line fills the slots
+* `parallel` allows — one pin per slot, in ordering order.
+*/
+function openAction(cycle, chosen) {
+	const head = chosen[0];
+	const titles = chosen.map((row) => row.title || row.id).join(", ");
+	return {
+		action: "open_node",
+		cycle: String(cycle.id),
+		node_id: head.id,
+		node_title: head.title ?? "",
+		nodes: chosen.map((row) => row.id),
+		note: `the next pick is ${titles}`,
+		settling: true
+	};
+}
+/**
+* The tail a wait sentence or a stop reason ends with when the line still has other nodes in hand:
+* `closed` says whether those nodes' own closes are what will collect their notes (the ticket is on disk
+* and the node is being closed) or whether their sessions simply keep running. One wording, one pair of
+* brackets, one home.
+*/
+function holdingTail(others, closed) {
+	if (others.length === 0) return "";
+	const state = closed ? "their notes are collected as they arrive" : "they keep running";
+	return ` (still holding ${others.map(short$1).join(", ")}, ${state})`;
+}
+/**
+* The one sentence for "these nodes of the subgraph are ready, but another line holds them": one line per
+* row, naming the line holding it. The plan's stop reason (`pickNext`) and the close's answer
+* (`settleAnswers`) both read it, so one situation reads one way.
+*/
+function blockedByOtherCycles(rows, holders) {
+	return "These nodes of this line's subgraph are ready, but another cycle already occupies them, so this line cannot pick them:\n" + rows.map((row) => `  - ${row.title || "(untitled)"} (${row.id}): cycle ${holders.get(row.id) ?? "?"} is holding it`).join("\n") + "\nTo get them, wait for that line to run them out (another line being busy is not a fault of this line).";
+}
+/**
+* The one sentence for "these nodes of the subgraph are still waiting on their dependencies": the
+* count and the ids, and then whatever tail the caller's own situation adds — the plan names what
+* unblocks the pick (`pickNext`), the close just stops at the sentence (`settleAnswers`). One body,
+* one home: the plan's stop reason and the close's answer cannot drift into two wordings.
+*/
+function unfinishedReason(ids, tail = "") {
+	const body = `this cycle's subgraph still has ${ids.length} unfinished node(s) waiting on their dependencies: ${ids.map(short$1).join(", ")}.`;
+	return tail === "" ? body : `${body} ${tail}`;
+}
+/**
+* The node's work is handed back and the close has not run — that stable state.
+*
+* It always has to be a path with an exit: whoever lands here takes the closing command from `note` (and
+* `close_with`), and asking any number of times answers the same line. The step that opens the next session is
+* deliberately left outside `close_with`: closing the node and opening the next session are two steps, and the
+* session doing the work still has to commit and push first — only after the push does the next session start
+* on the same tree.
+*/
+function ticketWait(cycle, nodeId, holding) {
+	const settleCommand = `settle ${nodeId}`;
+	const tail = holdingTail(holding.filter((id) => id !== nodeId), true);
+	return {
+		action: "wait",
+		cycle: String(cycle.id),
+		node_id: nodeId,
+		close_with: settleCommand,
+		note: `The note for ${short$1(nodeId)} is already on disk, but this node has not been closed out yet -- do not poll, and do not move the state yourself. Closing it out is one command: ${settleCommand} (the tool reads this node's note, records it in the line and on the graph, and runs the close-time plugin seam; it pins nothing and opens nothing).${tail} The next session comes after this run's commit and push: \`advance --cycle ${cycle.id}\` pins the free slots and dispatches them (the host does that by itself when it runs this line).`
+	};
+}
+/** Every cell in hand already has its session open: there is nothing to dispatch, so wait for their tickets — never poll. */
+function sessionsWait(cycle, nodeIds, holding) {
+	const tail = holdingTail(holding.filter((id) => !nodeIds.includes(id)), false);
+	const names = nodeIds.map(short$1).join(", ");
+	return {
+		action: "wait",
+		cycle: String(cycle.id),
+		node_id: nodeIds[0],
+		note: `${names}: their sessions are already open (the \`started\` stamp is on disk) -- there is nothing to dispatch, so wait for their notes and never poll. Their own closes: settle <node id>.${tail}`
+	};
+}
+/** A ticket still `pending` is a blocker: wait, and name the commands that unwind it. */
+function retryWait(cycle, nodeId, holding) {
+	const tail = holdingTail(holding.filter((id) => id !== nodeId), false);
+	return {
+		action: "wait",
+		cycle: String(cycle.id),
+		node_id: nodeId,
+		note: `The note for ${short$1(nodeId)} is still pending (no verdict yet, or somebody cleared the note to retry); do not poll. Three commands unwind it: cycle retry ${cycle.id} ${nodeId} --drop --summary "retry", then hold ${nodeId} --cycle ${cycle.id}, then dispatch ${cycle.id}.${tail}`
+	};
+}
+/** Read the two records on disk in one go (graph, lines; tickets are read per node when needed). */
+async function readLedger(paths) {
+	const ledger = await readStateLedger(paths);
+	return {
+		nodes: await loadNodes(paths),
+		cycles: ledger.cycles,
+		ledger
+	};
+}
+/**
+* When the line holds no node: name the next one (or several), or stop at a place whose reason can be read.
+*
+* The ordering decides unattended at every close, so a line's first pick and its slot-filling use the same rows.
+* The reading answers only within the line's own subgraph: the pause and archive bits stop first with their own
+* sentence, then whatever is ready inside the subgraph, then — nothing ready — the two honest reasons left:
+* another line holds the ready ones, or the unfinished ones still wait on their dependencies.
+*/
+async function pickNext(cycle, view, parallel, whenShelved) {
+	const blocked = cycleScheduleBlock(cycle, view.nodes);
+	if (blocked !== null) return stopAction(view.nodes, cycle, blocked);
+	const gate = lineStopGate(cycle, view.nodes, whenShelved);
+	if (gate !== null) return stopAction(view.nodes, cycle, gate.reason, { nodeId: gate.nodeId });
+	const scope = cycleNodesOf(cycle);
+	if (scope.length === 0) return stopAction(view.nodes, cycle, cycleEmptySubgraphReason(cycle));
+	const slots = parallel;
+	const ready = rankedReady(view.nodes, view.cycles, {
+		limit: slots,
+		scope
+	});
+	if (ready.length > 0) return openAction(cycle, ready);
+	const holders = nodeHolders(view.cycles);
+	const holding = holdingReady(view.nodes, view.cycles).filter((row) => scope.includes(row.id));
+	if (holding.length > 0) return stopAction(view.nodes, cycle, blockedByOtherCycles(holding, holders));
+	const unfinished = cycleUnfinished(cycle, view.nodes).filter((id) => !holders.has(id));
+	if (unfinished.length > 0) return stopAction(view.nodes, cycle, unfinishedReason(unfinished, "Deliver the blockers (on this line or another) and it picks again."));
+	return stopAction(view.nodes, cycle, "the DAG has no ready node left");
+}
+async function settleClose(root, cycle, nodeId, signal, options = {}) {
+	return settleAnswers(cycle, nodeId, signal, await readLedger(recordPaths(root)), await cycleParallel(root, {
+		...options,
+		cycle: String(cycle.id)
+	}), await cycleWhenShelved(root, {
+		...options,
+		cycle: String(cycle.id)
+	}));
+}
+/**
+* The body of the settlement criteria: the deciding block exists only here — `closeOwnNode` folds it into an
+* action bag (the closing rehearsal of the plan), `conductor.settle` folds it into mechanical steps on the
+* records, and neither side copies a second one.
+*/
+async function settleAnswers(cycle, nodeId, signal, view, parallel, whenShelved) {
+	const nodes = view.nodes;
+	const delivered = signal.status === "completed";
+	const policyCarries = whenShelved === "continue";
+	const carryOn = delivered || policyCarries;
+	const others = cycleHoldingIds(cycle).filter((id) => id !== nodeId);
+	let decision = carryOn ? "continue" : "stop";
+	const scope = cycleNodesOf(cycle);
+	const slots = Math.max(parallel - others.length, 0);
+	const several = parallel > 1;
+	const assumed = delivered ? [nodeId] : [];
+	let filled = [];
+	if (carryOn && decision === "continue" && slots > 0) filled = rankedReady(nodes, view.cycles, {
+		limit: slots,
+		exclude: nodeId,
+		excludeMany: others,
+		assumeCompleted: assumed,
+		scope
+	});
+	let stopWhy = "";
+	if (carryOn) {
+		const [mustStop, why] = stopCriterion(nodeRow(nodes, nodeId));
+		if (mustStop) {
+			decision = "stop";
+			stopWhy = why;
+			filled = [];
+		}
+	}
+	const outcome = delivered ? "completed" : String(signal.status ?? "failed");
+	if (decision === "stop" || filled.length === 0) {
+		const openNotes = decision === "stop" ? holdingTail(others, true) : "";
+		let reason;
+		if (!delivered && !policyCarries) reason = `this node did not deliver (${outcome}): ${stringCellOf(signal.summary) || "(no reason written)"}`;
+		else if (stopWhy !== "") {
+			reason = stopWhy;
+			if (normalizeMode(nodes[nodeId]?.mode) === "checkpoint") reason += `; to carry on: dag approve ${nodeId}, then advance --cycle ${cycle.id}`;
+		} else if (filled.length === 0 && carryOn) {
+			if (others.length > 0) reason = `${short$1(nodeId)} is closed; still holding ${others.map(short$1).join(", ")}, their notes are collected as they arrive (settle <node id>) -- the remaining held nodes carry this line on when their own closes run.`;
+			else {
+				const assumedForBlocked = several ? [] : assumed;
+				const holding = holdingReady(nodes, view.cycles, {
+					exclude: nodeId,
+					excludeMany: others,
+					assumeCompleted: assumedForBlocked
+				}).filter((row) => scope.includes(row.id));
+				if (holding.length > 0) reason = blockedByOtherCycles(holding, nodeHolders(view.cycles));
+				else {
+					const unfinished = cycleUnfinished(cycle, nodes, delivered ? nodeId : void 0);
+					reason = unfinished.length > 0 ? unfinishedReason(unfinished) : "the graph has no ready node left";
+				}
+			}
+		} else reason = "stopping at the close";
+		if (openNotes !== "") reason += openNotes;
+		return {
+			cycleId: String(cycle.id),
+			nodeId,
+			outcome,
+			delivered,
+			decision: "stop",
+			filled: [],
+			reason
+		};
+	}
+	return {
+		cycleId: String(cycle.id),
+		nodeId,
+		outcome,
+		delivered,
+		decision: "continue",
+		filled: filled.map((row) => ({
+			id: row.id,
+			title: row.title
+		})),
+		reason: ""
+	};
+}
+async function closeOwnNode(cycle, nodeId, signal, view, parallel, whenShelved) {
+	const settle = await settleAnswers(cycle, nodeId, signal, view, parallel, whenShelved);
+	const nodes = view.nodes;
+	const several = parallel > 1;
+	const others = cycleHoldingIds(cycle).filter((id) => id !== nodeId);
+	if (settle.decision === "stop" || settle.filled.length === 0) return stopAction(nodes, cycle, settle.reason, {
+		nodeId,
+		shelvedNodes: settle.delivered ? [] : [nodeId],
+		stopLine: others.length === 0
+	});
+	const head = settle.filled[0];
+	const opening = several ? settle.filled.map((row) => row.title || row.id).join(", ") : head.title ?? "";
+	return {
+		action: "open_node",
+		cycle: String(cycle.id),
+		node_id: head.id,
+		node_title: head.title ?? "",
+		...several ? { nodes: settle.filled.map((row) => row.id) } : {},
+		note: `${short$1(nodeId)} closed; opening ${opening}`,
+		follow: {
+			action: "dispatch",
+			cycle: String(cycle.id),
+			node_id: head.id,
+			node_title: head.title ?? ""
+		},
+		settling: true
+	};
+}
+/**
+* The one entry of planning: read the records and hand back "what the next step is", writing not one byte.
+*
+* Two entries, two things:
+* - without `after`: the reading that drives the next step — with a node in hand, dispatch it / wait for its
+*   ticket; with an empty hand, pick the next one off the graph, and if nothing can be picked, say clearly why it
+*   stopped.
+* - with `after`: **the closing rehearsal** — that node's work is already handed back (its ticket is on disk), and
+*   settling on it, where would this line go. This is only computation; settling and dispatching still belong to
+*   the write side (`conductor.close` / `conductor.dispatch`).
+*
+* Both paths answer with the same action bag (the closing rehearsal goes through another read-only pure function,
+* and the caller is the one hooking it onto the closing action).
+*/
+async function planNext(root, query = {}, options = {}) {
+	const paths = recordPaths(root);
+	const view = await readLedger(paths);
+	const requested = query.cycle ?? null;
+	const cycle = findCycle(view.ledger, requested);
+	if (cycle === null) {
+		if (requested !== null) return askAction(`no cycle named ${pyQuote(requested)}; known cycles: ${pyList(view.cycles.map((row) => String(row.id)))}`, { requested });
+		return noLineAction(view.cycles);
+	}
+	const selfVerified = query.after !== void 0 && query.after !== null;
+	const holding = cycleHoldingIds(cycle);
+	if (cyclePaused(cycle) && !selfVerified) return stopAction(view.nodes, cycle, cycleScheduleBlock(cycle, view.nodes) ?? "");
+	const parallel = options.parallel ?? await cycleParallel(root, {
+		homeDir: options.homeDir,
+		cycle: String(cycle.id)
+	});
+	const whenShelved = options.whenShelved ?? await cycleWhenShelved(root, {
+		homeDir: options.homeDir,
+		cycle: String(cycle.id)
+	});
+	if (holding.length === 0) return pickNext(cycle, view, parallel, whenShelved);
+	if (selfVerified) {
+		const closing = query.after ?? (holding.length === 1 ? holding[0] : null);
+		if (closing === null || !holding.includes(closing)) return {
+			action: "wait",
+			cycle: String(cycle.id),
+			note: `${closing === null ? "(unnamed)" : short$1(closing)} is not in the hand of ${cycle.id} (it is holding ${holding.map(short$1).join(", ")}) -- there is nothing to settle.`
+		};
+		const cell = await cellState(root, String(cycle.id), closing);
+		const gate = settleGate(String(cycle.id), closing, cell.ticket);
+		if (!gate.ok) return {
+			action: "wait",
+			cycle: String(cycle.id),
+			node_id: closing,
+			note: `${gate.reason}.`
+		};
+		return closeOwnNode(cycle, closing, gate.ticket, view, parallel, whenShelved);
+	}
+	const cells = /* @__PURE__ */ new Map();
+	for (const nodeId of holding) cells.set(nodeId, await cellState(root, String(cycle.id), nodeId));
+	const terminal = holding.filter((nodeId) => {
+		const ticket = cells.get(nodeId).ticket;
+		if (ticket.kind !== "present") return false;
+		const status = ticket.ticket.status;
+		return status !== void 0 && status !== null && status !== "pending";
+	});
+	if (terminal.length > 0) return ticketWait(cycle, terminal[0], holding);
+	const fresh = holding.filter((nodeId) => cells.get(nodeId).ticket.kind === "absent");
+	const waiting = fresh.filter((nodeId) => !cells.get(nodeId).started);
+	if (waiting.length > 0) return dispatchAction(paths, cycle, waiting, view.nodes);
+	if (fresh.length > 0) return sessionsWait(cycle, fresh, holding);
+	return retryWait(cycle, holding[0], holding);
+}
+// src/listing.ts
+/**
+* The one shape a listing of records takes: a status group's header with its count, and the rows
+* under it, each row a few cells joined by two spaces. The rule lives here rather than in each word
+* because two records (`dag list`, `issue list`) answer the same question — "what is in here" — and
+* a reader should not have to learn two shapes; what a row's cells are stays the record's own.
+*/
+/** The two-space gap between one row's cells, and the indent that puts a row under its header. */
+const CELL_GAP = "  ";
+const ROW_INDENT = "  ";
+/**
+* One listing as text: each non-empty group's header with its count, then its rows. A group with no
+* rows leaves nothing at all — an empty heading would say a status exists here when nothing carries
+* it. Nothing to print answers the empty string, so the word that called this decides what a caller
+* reads instead of being handed a heading it did not ask for.
+*/
+function renderListing(groups) {
+	const lines = [];
+	for (const group of groups) {
+		if (group.rows.length === 0) continue;
+		if (group.header !== "") lines.push(`${group.header} (${group.rows.length})`);
+		for (const row of group.rows) {
+			const cells = row.filter((cell) => cell !== "");
+			if (cells.length === 0) continue;
+			lines.push(`${ROW_INDENT}${cells.join(CELL_GAP)}`);
+		}
+	}
+	return lines.length === 0 ? "" : `${lines.join(EOL)}${EOL}`;
 }
 // src/plugins/types.ts
 /** The (timing, action) cells the core really serves; a declaration outside this table is a declaration problem. */
@@ -5588,11 +5981,11 @@ function enableKnobOf(decl) {
 /** One name group of a declaration, tidied into a mapping (an absent or malformed one counts as an empty table). */
 function group(decl, key) {
 	const value = decl[key];
-	return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+	return isJsonObject(value) ? value : {};
 }
 /** One cell of a declaration group, or null when the entry is not an object at all. */
 function cellOf(raw) {
-	return raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+	return isJsonObject(raw) ? raw : null;
 }
 /** Whether a declared value counts as one word: non-empty, no whitespace, not opening with a dash (a leading dash is how an option is spelled, and neither table talks about options). */
 function isOneWord(value) {
@@ -5679,251 +6072,6 @@ function defaultFits(kind, stated, values) {
 	if (stated === void 0) return false;
 	return parseConfigValue(kind, stated, values) !== null;
 }
-// src/plugins/tables.ts
-/**
-* The merged tables: the declarations read the same way by every reader — command words, metric method
-* names, knobs, readings, and the listing. The merged settings list and the listing walk the same
-* `knobSpecOf` gate, so the two never disagree about which cells are really knobs.
-*/
-/** The command words one plugin declares, with both shape and description in place, in declaration order. */
-function commandsOf(folder) {
-	const decl = declOf(folder);
-	if (decl === null) return [];
-	const out = [];
-	for (const [key, raw] of Object.entries(group(decl, "commands"))) {
-		const cell = cellOf(raw);
-		if (cell === null) continue;
-		const summary = cell.summary;
-		if (isOneWord(key) && typeof summary === "string" && summary.trim() !== "" && !out.includes(key)) out.push(key);
-	}
-	return out;
-}
-/** The skill method names the metrics of a declaration name, in declaration order. */
-function methodsOf(folder) {
-	const decl = declOf(folder);
-	if (decl === null) return [];
-	const out = [];
-	for (const raw of Object.values(group(decl, "metrics"))) {
-		const method = cellOf(raw)?.method;
-		if (typeof method === "string" && method.trim() !== "" && !out.includes(method)) out.push(method);
-	}
-	return out;
-}
-/**
-* One declared knob cell folded into a settings cell, or null when it cannot be honoured — kind outside
-* the known kinds, or a default not of its own kind or under its own floor. The one gate both the merged
-* table and the listing go through.
-*/
-function knobSpecOf(raw) {
-	const cell = cellOf(raw);
-	if (cell === null) return null;
-	const kind = cell.kind;
-	if (!isKnownKind(kind)) return null;
-	const values = wordsCell(cell.values);
-	if (!defaultFits(kind, cell.default, values)) return null;
-	const floor = kind === "count" ? floorCell(cell.floor) : void 0;
-	if (floor !== void 0 && typeof cell.default === "number" && cell.default < floor) return null;
-	const spec = {
-		kind,
-		default: cell.default,
-		summary: typeof cell.summary === "string" ? cell.summary : "",
-		...floor !== void 0 ? { floor } : {}
-	};
-	if (values !== void 0) spec.values = values;
-	const layers = layerCell(cell.layers);
-	if (layers !== null) spec.layers = layers;
-	return spec;
-}
-/**
-* The declared knobs, merged into one table in folder order: on a name collision the first one is kept,
-* and a broken cell does not enter. A broken cell is a declaration problem, so the plugin it belongs to
-* is not usable and takes no part at all; doctor says which cell and why.
-*/
-function declaredKnobSpecs(folders) {
-	const out = {};
-	for (const folder of folders) {
-		const decl = declOf(folder);
-		if (decl === null) continue;
-		for (const [key, raw] of Object.entries(group(decl, "knobs"))) {
-			if (Object.hasOwn(out, key)) continue;
-			const spec = knobSpecOf(raw);
-			if (spec === null) continue;
-			out[key] = spec;
-		}
-	}
-	return out;
-}
-function knobOwnerOf(folders, knob) {
-	for (const folder of folders) if (Object.hasOwn(group(declOf(folder) ?? {}, "knobs"), knob)) return folder.name;
-	return "?";
-}
-/** A declared knob colliding with a built-in setting name: the built-in cell stays in place and the declared one can never be read — doctor says this out loud. */
-function shadowedKnobs(folders) {
-	const out = [];
-	for (const name of Object.keys(declaredKnobSpecs(folders))) if (Object.hasOwn(BUILTIN_KNOBS, name)) {
-		const owner = knobOwnerOf(folders, name);
-		out.push(`plugin ${JSON.stringify(owner)} declares the knob ${JSON.stringify(name)}, which is already a built-in setting: the built-in cell stays in force, so the declared one can never be read -- give it a name of its own`);
-	}
-	return out;
-}
-/**
-* The reading sources one declaration claims, as the name plus the implementation function that computes
-* it, in declaration order. The usable claims only (the same table `readingsOf` draws on): the doctor names
-* the rest, and a claim it names is not a source here either.
-*/
-function sourcesOf(folder) {
-	const decl = declOf(folder);
-	if (decl === null) return [];
-	return Object.entries(sourceCells(decl)).map(([name, cell]) => ({
-		name,
-		by: cell.by
-	}));
-}
-function knobLine(name, spec) {
-	const details = [];
-	if (spec.values !== void 0 && spec.values.length > 0) details.push(`one of ${spec.values.join(" / ")}`);
-	if (spec.kind === "count" && (spec.floor ?? 0) > 0) details.push(`${spec.floor} and up`);
-	const stated = spec.default;
-	if (stated !== null && stated !== void 0 && stated !== "" && typeof stated !== "function") details.push(`default ${String(stated)}`);
-	return `${name} (${`${spec.kind}${details.length > 0 ? `: ${details.join(", ")}` : ""}`})${spec.summary === "" ? "" : ` — ${spec.summary}`}`;
-}
-/**
-* The listing of the installed plugins, one block per folder in folder order. A knob whose cell cannot be
-* honoured never enters (the one `knobSpecOf` gate, as in the merged settings list), and a name an earlier
-* folder already holds is not printed twice. Everything shown is data the declaration owns, which is why a
-* listing answers "how does this plugin work" without running any of it.
-*/
-function pluginListing(folders, skillsOf) {
-	const out = [];
-	const held = /* @__PURE__ */ new Set();
-	for (const folder of folders) {
-		const decl = declOf(folder);
-		const summary = typeof decl?.summary === "string" ? decl.summary.trim() : "";
-		out.push(`  · ${folder.name}${summary === "" ? "" : ` — ${summary}`}`);
-		if (decl !== null) {
-			let lead = "      knobs: ";
-			for (const [key, raw] of Object.entries(group(decl, "knobs"))) {
-				if (held.has(key)) continue;
-				const spec = knobSpecOf(raw);
-				if (spec === null) continue;
-				held.add(key);
-				out.push(lead + knobLine(key, spec));
-				lead = "             ";
-			}
-		}
-		const requires = decl?.requires;
-		if (Array.isArray(requires) && requires.length > 0) out.push(`      requires: ${requires.filter((word) => typeof word === "string").join(", ")}`);
-		const methods = methodsOf(folder);
-		if (methods.length > 0) out.push(`      methods: ${methods.join(", ")}`);
-		const sources = sourcesOf(folder);
-		if (sources.length > 0) out.push(`      sources: ${sources.map((cell) => `${cell.name} (computed by ${cell.by}())`).join(", ")}`);
-		const commands = commandsOf(folder);
-		if (commands.length > 0) out.push(`      commands: ${commands.join(", ")}`);
-		const skills = skillsOf(folder);
-		if (skills.length > 0) out.push(`      skills: ${skills.join(", ")}`);
-	}
-	return out;
-}
-/**
-* Every reading key some declaration names, served or not — the raw side of `readingsOf`, which keeps only
-* the usable ones. The ticket fallback needs both sides: an undeclared key is the ticket's own number, while
-* a declared key whose source nobody serves is no number at all (`doctor` reports the claim).
-*/
-function declaredReadingKeys(folders) {
-	const out = /* @__PURE__ */ new Set();
-	for (const folder of folders) {
-		const decl = declOf(folder);
-		if (decl === null) continue;
-		for (const key of Object.keys(group(decl, "readings"))) out.add(key);
-	}
-	return out;
-}
-/** The merged reading table: declaration order, folder order; a reading whose source is neither the core's nor one it claims is taken off (doctor reports it). */
-function readingsOf(folders) {
-	const out = [];
-	for (const folder of folders) {
-		const decl = declOf(folder);
-		if (decl === null) continue;
-		const claims = sourceCells(decl);
-		const served = servedSources(decl);
-		for (const [key, raw] of Object.entries(group(decl, "readings"))) {
-			const cell = cellOf(raw);
-			if (cell === null) continue;
-			const source = cell.source;
-			if (typeof source !== "string" || !served.includes(source)) continue;
-			out.push({
-				plugin: folder.name,
-				key,
-				source,
-				by: claims[source]?.by ?? "",
-				ask: typeof cell.ask === "string" ? cell.ask : "",
-				whenKnob: typeof cell.when_knob === "string" ? cell.when_knob : ""
-			});
-		}
-	}
-	return out;
-}
-/**
-* The declared guides of one folder, usable paths only (the same `usableFiles` gate `files` goes through):
-* a path that leaves the folder is the declaration's problem to name, and no reader of this table sees it.
-* `whenKnob` keeps its word as written, because the gate that judges it lives with the resolved settings chain.
-*/
-function guidesOf(folder) {
-	const decl = declOf(folder);
-	if (decl === null) return [];
-	const out = [];
-	for (const [key, raw] of Object.entries(group(decl, "guides"))) {
-		const cell = cellOf(raw);
-		if (cell === null) continue;
-		const path = cell.path;
-		if (typeof path !== "string" || !usableFiles([path]).includes(path)) continue;
-		out.push({
-			plugin: folder.name,
-			key,
-			path,
-			whenKnob: typeof cell.when_knob === "string" ? cell.when_knob : "",
-			reader: guideReaderOf(cell),
-			summary: typeof cell.summary === "string" ? cell.summary : ""
-		});
-	}
-	return out;
-}
-// src/plugins/guides.ts
-/**
-* A declared guide's one resolution: the `{lang}` placeholder in a declaration's path cell, the two
-* shipped fallback languages underneath, and the first language whose file is really on disk. The
-* wanted language comes first when a caller states one (the host hands its own default), then the
-* fallbacks in their own order — so a guide declared `docs/{lang}/code.md` resolves to the wanted
-* language's copy when it exists, and to the fallbacks' otherwise; a path without the placeholder is
-* one file, there or not. Every reader of a declared guide asks here, so the missing-file sentence
-* (`folderProblems`, which doctor reports) and the words layer's resolved paths cannot disagree
-* about what `{lang}` means.
-*/
-/** The languages a `{lang}` path falls back through, in the order they are tried. */
-const GUIDE_LANGUAGES = ["zh", "en"];
-/** The languages one resolution tries: the caller's wanted language first when it states one, then the fallbacks, without a repeat. */
-function guideLanguages(wanted) {
-	const order = [...wanted === void 0 || wanted === "" ? [] : [wanted], ...GUIDE_LANGUAGES];
-	return [...new Set(order)];
-}
-/** The relative paths one declaration path names, every fallback spelled: what the doctor's sentence lists when none is on disk. */
-function guideRelativeCandidates(path) {
-	const segments = path.split(/[\\/]/);
-	if (!segments.includes("{lang}")) return [segments.join("/")];
-	return GUIDE_LANGUAGES.map((lang) => segments.map((segment) => segment === "{lang}" ? lang : segment).join("/"));
-}
-/** The absolute path of one declared guide, wanted language first; undefined when no language of it is on disk. */
-function resolveGuidePath(folder, path, wanted) {
-	const segments = path.split(/[\\/]/);
-	if (!segments.includes("{lang}")) {
-		const candidate = join(folder, ...segments);
-		return isFileThere(candidate) ? candidate : void 0;
-	}
-	for (const lang of guideLanguages(wanted)) {
-		const candidate = join(folder, ...segments.map((segment) => segment === "{lang}" ? lang : segment));
-		if (isFileThere(candidate)) return candidate;
-	}
-}
 // src/plugins/scan.ts
 /**
 * The load scan: reading the plugin directory, and loading an implementation entry into this process.
@@ -5996,7 +6144,7 @@ async function loadPlugins(dir, disabledPlugins) {
 		try {
 			const read = await readJsonFile(declarationPath, `${name}/${PLUGIN_DECLARATION_NAME}`);
 			if (read.kind === "missing") problems.push(`plugin ${JSON.stringify(name)}: no ${PLUGIN_DECLARATION_NAME} (a plugin is a folder with a declaration in it)`);
-			else if (read.value === null || typeof read.value !== "object" || Array.isArray(read.value)) problems.push(`plugin ${JSON.stringify(name)}: ${PLUGIN_DECLARATION_NAME} must be a JSON object (one declaration per plugin)`);
+			else if (!isJsonObject(read.value)) problems.push(`plugin ${JSON.stringify(name)}: ${PLUGIN_DECLARATION_NAME} must be a JSON object (one declaration per plugin)`);
 			else decl = read.value;
 		} catch (error) {
 			problems.push(`plugin ${JSON.stringify(name)}: ${PLUGIN_DECLARATION_NAME} could not be read: ${messageOf(error)}`);
@@ -6052,2135 +6200,6 @@ async function implOf(folder) {
 /** The load failures recorded so far, keyed by implementation entry path: what doctor reads, narrowed to its own batch. */
 function runtimeProblemsSeen() {
 	return runtimeProblems;
-}
-// src/ledgermerge/generic.ts
-/**
-* The shared foundation of the three-way merge: the three-way decision, the field-by-field walk of one record, the
-* entry-by-entry walk of one table, the union rules of append-style records, and the two questions "which record is
-* this" and "how does a decision get said out loud".
-*
-* Nothing here knows the fields of any one record; the engines beside it are the ones that recognise fields.
-* The one table of every record the driver handles (`RECORD_KINDS`) lives here, so "which record is this", "what is
-* it called" and "where does it land" are read from one row each, not spelled out again in every arm that asks.
-*
-* The decision reading (fixed point by point):
-*
-*   ours == theirs          both sides agree, take it, not a problem
-*   ours == base            only the other side changed it, take the other side
-*   theirs == base          only this side changed it, take this side
-*   both changed, differently  `UNDECIDED`, the engine sets the rule, and with no rule it records a conflict for a
-*                              person to judge
-*
-* A record becomes a problem only when both sides changed the same field to two different values: a field only one
-* side touched is asked about by nobody.
-*/
-/**
-* The file name of the one record the driver merges that this engine no longer owns: the standing user
-* instruction account belongs to its own plugin folder (`plugins/instruction/`), which writes it and keeps
-* its lock, so the engine's own layout module does not name it. The driver still has to recognise the file
-* it is called on, and that spelling lives here, beside the kind table that reads it.
-*/
-const INSTRUCTIONS_FILE_NAME = "instructions.json";
-/** The kind words of a record: graph (nodes) / lines / instructions / handoff ticket. */
-const KIND_IDEAS = "ideas";
-const KIND_STATE = "state";
-const KIND_INSTRUCTIONS = "instructions";
-const KIND_SIGNAL = "signal";
-/**
-* The fifth kind, and the one rule it carries: a record nobody named, recognised by the one shape the driver
-* can merge without knowing whose record it is — one collection key, every entry carrying its own `id` — joined
-* on that id.
-*
-* The word is also the merge strategy a plugin may state in its declaration (`plugins/types.ts`): the two are
-* one rule seen from two sides, so the declaration vocabulary reads this constant instead of spelling it again.
-*/
-const KIND_BY_ENTRY = "by-entry";
-/**
-* The merge strategies this driver implements, in the order they are named to a person. A plugin declaration
-* may name one of these and nothing else; a strategy that is not here is one the driver has no rule for.
-*/
-const MERGE_STRATEGIES = [KIND_BY_ENTRY];
-const RECORD_KINDS = [
-	{
-		kind: KIND_IDEAS,
-		fileName: IDEAS_FILE_NAME,
-		collectionKey: "nodes",
-		entryLabel: (key) => `Node ${key.slice(0, 8)}`,
-		shapedLike: (data) => "nodes" in data
-	},
-	{
-		kind: KIND_STATE,
-		fileName: STATE_FILE_NAME,
-		collectionKey: "cycles",
-		entryLabel: (key) => `cycle '${key}'`,
-		shapedLike: (data) => "cycles" in data
-	},
-	{
-		kind: KIND_INSTRUCTIONS,
-		fileName: INSTRUCTIONS_FILE_NAME,
-		collectionKey: "instructions",
-		entryLabel: (key) => `instruction ${key}`,
-		shapedLike: (data) => "instructions" in data
-	},
-	{
-		kind: KIND_SIGNAL,
-		fileName: null,
-		collectionKey: null,
-		entryLabel: () => "note",
-		shapedLike: (data) => Boolean(data["status"]) && ("timestamp" in data || "outputs" in data)
-	},
-	{
-		kind: KIND_BY_ENTRY,
-		fileName: null,
-		collectionKey: null,
-		entryLabel: (key) => `entry ${key}`,
-		shapedLike: (data) => entryTableKey(data) !== null
-	}
-];
-/** The row of one kind; every `MergeKind` has one (a missing row is a programming error, not a record a person wrote). */
-function kindRow(kind) {
-	const row = RECORD_KINDS.find((each) => each.kind === kind);
-	if (row === void 0) throw new Error(`merge-ledger: no table row for ${String(kind)}`);
-	return row;
-}
-/** This key is not in the record at all. JSON's null is a legitimate value (`cycle` and `resolved_at` are null most of the time). */
-const MISSING = Symbol("superworker.merge.missing");
-/** One side deleted this entry: it only appears as a value on a conflict line. */
-const DELETED = Symbol("superworker.merge.deleted");
-/** The "cannot tell" the three-way decision hands back. It, too, must not be mixed up with null. */
-const UNDECIDED = Symbol("superworker.merge.undecided");
-/**
-* Which record a path is, recognised by file name.
-*
-* `name` is git's `%P` (the path in the repository, carried as the fourth argument by the driver configuration) or
-* the real path when a person runs it by hand. Handoff tickets are kept in `signals/<line>/<node>.json`, recognised
-* by directory name.
-*/
-function kindOf(name) {
-	if (name === null || name === void 0 || name === "") return null;
-	const parts = splitPosixSlashes(String(name));
-	const base = parts[parts.length - 1] ?? "";
-	for (const row of RECORD_KINDS) if (row.fileName !== null && base === row.fileName) return row.kind;
-	if (base.endsWith(".json") && parts.slice(0, -1).includes("signals")) return KIND_SIGNAL;
-	return null;
-}
-/**
-* The record's own shape, for the occasions when there is no file name to recognise.
-*
-* Under git there often is no name: `%O`/`%A`/`%B` are its temporary files. The three collection files each carry
-* that collection key, so they cannot be mistaken; a handoff ticket is the record that "has a status and no
-* collection underneath"; and the last row is the shape the driver can merge without knowing whose record it is
-* (one collection key of `id`-carrying entries, see `entryTableKey`). Everything else is refused, not guessed.
-*
-* The tables are asked first: a collection key is a stronger signature than a ticket's own shape, so a ticket-shaped
-* side does not name a record that another side says is a table. The fallback is asked last of all: a shape somebody
-* else's own row recognises is never merged as an anonymous table.
-*/
-function kindFromShape(...sides) {
-	for (const data of sides) {
-		if (!isRecord(data)) continue;
-		for (const row of RECORD_KINDS) if (row.collectionKey !== null && row.shapedLike(data)) return row.kind;
-	}
-	for (const data of sides) {
-		if (!isRecord(data)) continue;
-		for (const row of RECORD_KINDS) if (row.collectionKey === null && row.shapedLike(data)) return row.kind;
-	}
-	return null;
-}
-/**
-* The one collection key of a record the four named kinds do not recognise, or null when its shape is not the one
-* this driver merges anonymously.
-*
-* The shape: a JSON object with one key holding a **collection of entries, and every entry carrying its own `id`**
-* (a non-empty string). Either spelling of a collection is this shape — a list of entries, or a table keyed by the
-* id that each entry repeats under it (the issue pool is laid down as a table). That is as far as the driver can
-* see: which table it is, what an entry means and whether a missing entry was deleted are all things only the
-* record's owner knows, and this rule asks about none of them (see `entries.ts`).
-*
-* One collection does not read as this shape when its table key is not the `id` the entry carries: the file then
-* names one row twice and differently, and the driver cannot tell which of the two its owner addresses rows by.
-*
-* Two collections do not read as this shape either (which table would the record be?), and neither does an empty
-* one (nothing in the file says what it is): the driver refuses those, it does not guess.
-*/
-function entryTableKey(data) {
-	if (!isRecord(data)) return null;
-	let found = null;
-	for (const [key, value] of Object.entries(data)) {
-		if (!isEntryTable(value)) continue;
-		if (found !== null) return null;
-		found = key;
-	}
-	return found;
-}
-function entryShapeOf(base, ours, theirs) {
-	const reading = {
-		key: null,
-		base: entryTableKey(base),
-		ours: entryTableKey(ours),
-		theirs: entryTableKey(theirs)
-	};
-	const named = [.../* @__PURE__ */ new Set([
-		reading.base,
-		reading.ours,
-		reading.theirs
-	])].filter((key) => key !== null);
-	return {
-		...reading,
-		key: named.length === 1 ? named[0] : null
-	};
-}
-/** The `id` one entry carries (a non-empty string), or null when it carries none this driver could join on. */
-function entryIdOf(entry) {
-	if (!isRecord(entry)) return null;
-	const id = entry["id"];
-	return typeof id === "string" && id !== "" ? id : null;
-}
-/**
-* Whether one field is a collection of entries that each carry their own `id`: a list, or a table keyed by that id.
-*
-* A table key repeats the entry's own `id`, so the two are one identity said twice. When they disagree the file
-* states two identities for one row; keying the merged result by the entry's `id` would then rename a row of a
-* record the driver does not own, so that shape is not this one at all and is refused with the rest.
-*/
-function isEntryTable(value) {
-	if (Array.isArray(value)) return value.length > 0 && value.every((entry) => entryIdOf(entry) !== null);
-	if (!isRecord(value)) return false;
-	const rows = Object.entries(value);
-	return rows.length > 0 && rows.every(([key, entry]) => entryIdOf(entry) === key);
-}
-/** The verdict of one merge: the decisions said to a person (the ones `--dry-run` prints) and the conflict lines (which always go to stderr). */
-var MergeReport = class {
-	kind;
-	path;
-	decisions = [];
-	conflicts = [];
-	constructor(kind, path) {
-		this.kind = kind;
-		this.path = displayPath(path);
-	}
-	/**
-	* The record's own file name, taken off the path git gave. The named records answer with the name the kind
-	* table holds; a record recognised by its shape alone has none, and a conflict line still has to say which file
-	* a person should open.
-	*/
-	get name() {
-		const parts = this.path.split("/");
-		return parts[parts.length - 1] ?? "?";
-	}
-	decide(what) {
-		this.decisions.push(`  ${what}`);
-	}
-	conflict(entry, field, ours, theirs, note = "") {
-		const tail = note ? ` (${note})` : "";
-		this.conflicts.push(`merge-ledger: conflict [${this.path}] ${entry} field ${field}: ours=${fmt(ours)} theirs=${fmt(theirs)}${tail}`);
-	}
-};
-/** How a path is spelled in the verdict: forward slashes, a question mark by default. */
-function displayPath(path) {
-	return path ? toPosixSlashes(String(path)) : "?";
-}
-/** How a value is said on a conflict line: a missing key, a deletion, or its JSON. */
-function fmt(value) {
-	if (value === MISSING) return "<no such field>";
-	if (value === DELETED) return "<deleted on this side>";
-	const text = JSON.stringify(value) ?? String(value);
-	return text.length <= 120 ? text : `${text.slice(0, 117)}...`;
-}
-/** The name of one record on a conflict line. */
-function entryLabel(kind, key) {
-	return kindRow(kind).entryLabel(key);
-}
-/** A JSON object: records and entries both look like this (arrays and null are counted separately). */
-function isRecord(value) {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-/** Use a record as a dictionary: hand back an empty record when there is no object in hand. */
-function asRecord(value) {
-	return isRecord(value) ? value : {};
-}
-/** Take one field; when the key is not there it is `MISSING` (an explicit null is a legitimate value). */
-function get(obj, key) {
-	if (!isRecord(obj)) return MISSING;
-	return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : MISSING;
-}
-/** Whether two on-disk values are equal: objects and arrays are compared by content, and key order is not a difference. */
-function sameValue(a, b) {
-	if (a === b) return true;
-	if (a === MISSING || b === MISSING || a === DELETED || b === DELETED) return false;
-	if (Array.isArray(a) || Array.isArray(b)) {
-		if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-		return a.every((item, index) => sameValue(item, b[index]));
-	}
-	if (isRecord(a) && isRecord(b)) {
-		const aKeys = Object.keys(a);
-		if (aKeys.length !== Object.keys(b).length) return false;
-		return aKeys.every((key) => Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]));
-	}
-	return false;
-}
-/**
-* The first half every engine shares: `UNDECIDED` means the two sides really did change the same field to two
-* values. A field only one side changed is asked about by nobody.
-*/
-function threeWay(baseValue, oursValue, theirsValue) {
-	if (sameValue(oursValue, theirsValue)) return oursValue;
-	if (sameValue(oursValue, baseValue)) return theirsValue;
-	if (sameValue(theirsValue, baseValue)) return oursValue;
-	return UNDECIDED;
-}
-/** Text comparison: timestamps and ids are ASCII, so comparing by code point is comparing as strings. */
-function compareText(left, right) {
-	if (left === right) return 0;
-	return left < right ? -1 : 1;
-}
-/** The merged key order: this side's order, followed by the keys only the other side has. */
-function keyOrder(...objs) {
-	const out = [];
-	for (const obj of objs) {
-		if (!isRecord(obj)) continue;
-		for (const key of Object.keys(obj)) if (!out.includes(key)) out.push(key);
-	}
-	return out;
-}
-/**
-* The union of two list-shaped cells: ours kept whole and in order, then every entry of theirs that
-* ours does not already hold. `same` is the one judgement of "already holds" the caller states — a
-* set of ids compares by identity, a list of arbitrary values compares by value (`sameValue`) — so
-* the rule "ours all stay, theirs appends what is new" is written once instead of once per record.
-*/
-function unionList(ours, theirs, same) {
-	const out = [...ours];
-	for (const entry of theirs) if (!out.some((kept) => same(kept, entry))) out.push(entry);
-	return out;
-}
-/**
-* One record, field by field.
-*
-* `resolve` judges one ordinary field; a field it answers `MISSING` for is absent by design: either one side
-* deleted the key, or the rule declined to judge it.
-*/
-function mergeMapping(base, ours, theirs, resolve) {
-	const out = Object.create(null);
-	for (const key of keyOrder(ours, theirs)) {
-		const value = resolve(key, get(base, key), get(ours, key), get(theirs, key));
-		if (value !== MISSING) out[key] = value;
-	}
-	return out;
-}
-/**
-* One table read as "identity → entry".
-*
-* `identity` says how one entry's own identity is taken — the one cell each record fills in (lines and instructions
-* read `id`, the graph also accepts a hand-written `uuid`). An entry with no identity (`undefined`, `null` or the
-* empty string) is left out: an identity that addresses nothing must not land in the merged result as a row keyed by
-* nothing. A hand-written mapping is taken as it is, its own keys being the identities.
-*/
-function indexBy(items, identity) {
-	const out = /* @__PURE__ */ new Map();
-	if (isRecord(items)) {
-		for (const [key, entry] of Object.entries(items)) out.set(key, entry);
-		return out;
-	}
-	if (Array.isArray(items)) for (const entry of items) {
-		if (!isRecord(entry)) continue;
-		const id = identity(entry);
-		if (id === void 0 || id === null || id === "") continue;
-		out.set(String(id), entry);
-	}
-	return out;
-}
-/**
-* One table, three-way merged entry by entry: the union of keys, keeping this side's order.
-*
-* A key only one side has is taken whole from that side — there is no field on the other side to compare.
-*
-* `propagateDelete` decides **what an absence means**. With it off (the anonymous `by-entry` fallback) an
-* absence is "this side never had it": the entry comes back, because the generic driver cannot know whether
-* the record's owner has a delete command, so reviving it costs nothing. With it on (the graph, lines, and
-* instructions: `dag rm`, `cycle rm`, `instruction rm`) base decides:
-*
-*   base has it, one side deleted it, the other left it alone   -> deleted (not in the result)
-*   base has it, one side deleted it, the other edited it       -> a conflict (delete vs edit)
-*   base never had it                                           -> the side that has it added it
-*   both sides deleted it                                       -> deleted
-*/
-function mergeEntries(base, ours, theirs, report, resolveEntry, indexOf, propagateDelete = false) {
-	const baseIndex = indexOf(base);
-	const oursIndex = indexOf(ours);
-	const theirsIndex = indexOf(theirs);
-	const merged = /* @__PURE__ */ new Map();
-	const keys = [...oursIndex.keys()];
-	for (const key of theirsIndex.keys()) if (!oursIndex.has(key)) keys.push(key);
-	for (const key of keys) {
-		const label = entryLabel(report.kind, key);
-		if (oursIndex.has(key) && theirsIndex.has(key)) merged.set(key, resolveEntry(label, baseIndex.get(key), oursIndex.get(key), theirsIndex.get(key), report));
-		else if (oursIndex.has(key)) keepOrDelete(merged, key, label, baseIndex, oursIndex.get(key), report, propagateDelete, true);
-		else keepOrDelete(merged, key, label, baseIndex, theirsIndex.get(key), report, propagateDelete, false);
-	}
-	if (propagateDelete) {
-		for (const key of baseIndex.keys()) if (!oursIndex.has(key) && !theirsIndex.has(key)) report.decide(`${entryLabel(report.kind, key)}: both sides deleted it -> drop it from the result`);
-	}
-	return merged;
-}
-/** An entry only one side has: either an addition, or a deletion the other side has to answer. */
-function keepOrDelete(merged, key, label, baseIndex, survivor, report, propagateDelete, oursSide) {
-	const side = oursSide ? "ours" : "theirs";
-	const other = oursSide ? "theirs" : "ours";
-	const fromBase = baseIndex.get(key);
-	if (!propagateDelete || fromBase === void 0) {
-		report.decide(`${label}: only ${side} has it -> take ${side}`);
-		merged.set(key, survivor);
-		return;
-	}
-	if (sameValue(survivor, fromBase)) {
-		report.decide(`${label}: ${other} deleted it, ${side} left it alone -> deleted (drop it from the result)`);
-		return;
-	}
-	report.conflict(label, "(the whole record)", survivor, DELETED, `${other} deleted it, ${side} edited it: delete vs edit collided`);
-	merged.set(key, survivor);
-}
-function mergeCollection(base, ours, theirs, report, options) {
-	const label = kindRow(report.kind).fileName ?? report.name;
-	const out = Object.create(null);
-	for (const field of keyOrder(ours, theirs)) {
-		const slot = options.slots.find((each) => each.key === field);
-		if (slot !== void 0) {
-			const entries = mergeEntries(get(base, field), get(ours, field), get(theirs, field), report, slot.resolveEntry, slot.indexOf, slot.propagateDelete === true);
-			out[field] = slot.asList === true ? [...entries.values()] : Object.fromEntries(entries);
-		} else out[field] = plainField(label, field, get(base, field), get(ours, field), get(theirs, field), report);
-	}
-	const merged = Object.create(null);
-	for (const [key, value] of Object.entries(out)) if (value !== MISSING) merged[key] = value;
-	options.after?.(merged, ours, theirs, report);
-	return merged;
-}
-/** A field the rule table gives no rule for: only one side changed it, take that side; both changed it, and a person has to judge. */
-function plainField(label, key, baseValue, oursValue, theirsValue, report) {
-	const got = threeWay(baseValue, oursValue, theirsValue);
-	if (got !== UNDECIDED) return got;
-	const note = baseValue === MISSING ? "both sides added this entry, with different content" : "both sides changed this field and the rule table has no basis for trimming it";
-	report.conflict(label, key, oursValue, theirsValue, note);
-	return MISSING;
-}
-/** A metadata timestamp (`updated_at` / `created_at`): the other side's value must not be lost, so the later or the earlier one is taken. */
-function stampField(label, key, baseValue, oursValue, theirsValue, report, pick) {
-	const got = threeWay(baseValue, oursValue, theirsValue);
-	if (got !== UNDECIDED) return got;
-	if (typeof oursValue !== "string" || typeof theirsValue !== "string") {
-		report.conflict(label, key, oursValue, theirsValue, "the timestamp is not a string; cannot pick one");
-		return MISSING;
-	}
-	return (pick === "max" ? oursValue >= theirsValue : oursValue <= theirsValue) ? oursValue : theirsValue;
-}
-/** One moment read off a record: a non-empty string is a moment, anything else means that side carries none. */
-function stampOf(value) {
-	return typeof value === "string" && value !== "" ? value : null;
-}
-function newerSideWins(label, key, baseValue, oursValue, theirsValue, entries, report, options) {
-	const got = threeWay(baseValue, oursValue, theirsValue);
-	if (got !== UNDECIDED) return got;
-	const moments = {
-		ours: options.stampOf(entries.ours),
-		theirs: options.stampOf(entries.theirs)
-	};
-	const oursStamp = typeof moments.ours === "string" ? moments.ours : null;
-	const theirsStamp = typeof moments.theirs === "string" ? moments.theirs : null;
-	if (oursStamp !== null && theirsStamp !== null && oursStamp !== theirsStamp) {
-		const side = oursStamp > theirsStamp ? "ours" : "theirs";
-		const winner = {
-			side,
-			later: side === "ours" ? oursStamp : theirsStamp,
-			moments
-		};
-		report.decide(options.winnerNote(label, key, winner));
-		return side === "ours" ? oursValue : theirsValue;
-	}
-	const at = oursStamp !== null && theirsStamp !== null ? "same" : moments.ours === null && moments.theirs === null ? "none" : moments.ours === null ? "ours" : moments.theirs === null ? "theirs" : "other";
-	report.conflict(label, key, oursValue, theirsValue, options.cannotOrderNote(label, key, at, moments));
-	return MISSING;
-}
-function extendOrUnion(label, key, baseValue, oursValue, theirsValue, report, options) {
-	const got = threeWay(baseValue, oursValue, theirsValue);
-	if (got !== UNDECIDED) return got;
-	if (!Array.isArray(oursValue) || !Array.isArray(theirsValue)) {
-		report.conflict(label, key, oursValue, theirsValue, "not a list, cannot trim");
-		return MISSING;
-	}
-	const ours = oursValue;
-	const theirs = theirsValue;
-	let shared = 0;
-	while (shared < ours.length && shared < theirs.length && sameValue(ours[shared], theirs[shared])) shared += 1;
-	if (shared === ours.length || shared === theirs.length) {
-		const longer = ours.length >= theirs.length ? ours : theirs;
-		report.decide(`${label}: ${key} one side is a prefix of the other -> take the longer one (${longer.length} items)`);
-		return longer;
-	}
-	const seen = /* @__PURE__ */ new Map();
-	for (const mark of [...ours.slice(shared), ...theirs.slice(shared)]) {
-		if (!isRecord(mark)) {
-			report.conflict(label, key, oursValue, theirsValue, `an item in ${key} is not an object; cannot trim`);
-			return MISSING;
-		}
-		const tag = String(options.identity(mark));
-		const previous = seen.get(tag);
-		if (previous !== void 0 && !options.sameAct(previous, mark)) {
-			report.conflict(label, key, previous, mark, options.sameNote ? options.sameNote(tag, previous, mark) : "the same item has different content on the two sides");
-			return MISSING;
-		}
-		if (previous === void 0) seen.set(tag, mark);
-	}
-	const tail = [...seen.values()].sort((left, right) => compareText(options.orderBy(left), options.orderBy(right)));
-	report.decide(`${label}: ${key} both sides appended after the common prefix -> union ordered by stamp (${tail.length} items)`);
-	return [...ours.slice(0, shared), ...tail];
-}
-// src/plugins/declare.ts
-/**
-* The closed-set validation of one declaration, and the names across plugins: what a declaration may
-* say (every cell's keys go through their own closed set, an unknown key is one declaration problem),
-* which folders may act at all (`folderProblems` / `usable`), and which names two plugins may not
-* share (`conflicts`).
-*
-* A declaration is a pure data file: this reader asks no disk except in `folderProblems`, which asks
-* whether the implementation entry, the listed files and the declared guides are really there.
-*/
-/**
-* The problems of one declaration itself: the shape of each cell and the references between cells. Whether the
-* implementation entry is there is not asked here — words belong to the declaration, so a folder with no code
-* still lists and still routes the words it claims; a missing file belongs to `folderProblems` (both doctor and
-* runtime usability look there).
-*/
-function declarationProblems(folder) {
-	const name = folder.name;
-	const out = [...folder.problems];
-	const decl = declOf(folder);
-	if (decl === null) return out;
-	const record = decl;
-	for (const key of Object.keys(record)) if (!DECLARATION_KEYS.includes(key)) out.push(`plugin ${JSON.stringify(name)}: unknown key ${JSON.stringify(key)} in ${PLUGIN_DECLARATION_NAME} (known: ${DECLARATION_KEYS.join(", ")})`);
-	const declaredName = record.name;
-	if (declaredName !== void 0 && declaredName !== name) out.push(`plugin ${JSON.stringify(name)} declares the name ${JSON.stringify(declaredName)}: the folder is its identity, so the two have to agree`);
-	const timing = record.timing;
-	const action = record.action;
-	const spared = Object.keys(group(decl, "commands")).length > 0 || timing === void 0 && action === void 0;
-	if (spared && timing === void 0 !== (action === void 0)) out.push(`plugin ${JSON.stringify(name)}: timing and action travel together -- ${JSON.stringify(timing ?? null)} and ${JSON.stringify(action ?? null)} state only one of the two (state both, or neither)`);
-	if (!isKnownTiming(timing) && !(spared && timing === void 0)) out.push(`plugin ${JSON.stringify(name)}: timing ${JSON.stringify(timing ?? null)} is not one of [${PLUGIN_TIMINGS.join(", ")}]`);
-	if (!isKnownAction(action) && !(spared && action === void 0)) out.push(`plugin ${JSON.stringify(name)}: action ${JSON.stringify(action ?? null)} is not one of [${PLUGIN_ACTIONS.join(", ")}]`);
-	if (typeof timing === "string" && typeof action === "string" && PLUGIN_TIMINGS.includes(timing) && PLUGIN_ACTIONS.includes(action) && !TIMING_ACTION_CELLS.some(([t, a]) => t === timing && a === action)) {
-		const served = TIMING_ACTION_CELLS.map(([t, a]) => `${a} at ${t}`).join(", ");
-		out.push(`plugin ${JSON.stringify(name)}: ${JSON.stringify(action)} at ${JSON.stringify(timing)} is not a cell this core serves (${served})`);
-	}
-	const files = record.files;
-	if (files !== void 0) {
-		if (!Array.isArray(files)) out.push(`plugin ${JSON.stringify(name)}: files must be a list of paths relative to its own folder, got ${typeof files}`);
-		else for (const entry of files) if (typeof entry !== "string" || entry.trim() === "") out.push(`plugin ${JSON.stringify(name)}: files holds ${JSON.stringify(entry ?? null)}, which is not a path`);
-		else if (!usableFiles([entry]).includes(entry)) out.push(`plugin ${JSON.stringify(name)}: files holds ${JSON.stringify(entry)}, which is not inside its own folder`);
-	}
-	const requires = record.requires;
-	if (requires !== void 0 && requires !== null) {
-		if (!Array.isArray(requires) || requires.some((word) => typeof word !== "string" || word.trim() === "")) out.push(`plugin ${JSON.stringify(name)}: requires must be a non-empty list of plugin names, got ${JSON.stringify(requires ?? null)}`);
-		else {
-			if (requires.length === 0) out.push(`plugin ${JSON.stringify(name)}: requires is an empty list: a plugin that depends on nothing is never asked about a dependency -- drop the cell`);
-			if (requires.filter((word) => word === name).length > 0) out.push(`plugin ${JSON.stringify(name)}: requires names itself: the gate asks this plugin before any parent could be on, so the dependency could never hold -- name the other plugin`);
-		}
-	}
-	const knobs = group(decl, "knobs");
-	const readings = group(decl, "readings");
-	const metrics = group(decl, "metrics");
-	const commands = group(decl, "commands");
-	const sources = group(decl, "sources");
-	const served = servedSources(decl);
-	for (const [key, raw] of Object.entries(knobs)) {
-		const cell = cellOf(raw);
-		if (cell === null) {
-			out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} must be an object (${KNOB_CELL_KEYS.join(", ")})`);
-			continue;
-		}
-		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)}`, cell, KNOB_CELL_KEYS));
-		const kind = cell.kind;
-		if (cell.default === void 0) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} states no default: every knob cell carries one -- write the factory value, or null for "no factory value at all"; until the cell states one the whole plugin takes no part (its close-time work is skipped)`);
-		if (!isKnownKind(kind)) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} has kind ${JSON.stringify(kind ?? null)}, which is not one of [number, integer, count, word, switch]`);
-		else if (cell.default !== void 0 && !defaultFits(kind, cell.default, wordsCell(cell.values))) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} has a default that is not a ${kind}: ${JSON.stringify(cell.default)} -- the knob stays out of the settings list and the whole plugin takes no part (its close-time work is skipped) until the cell is fixed, so state a default of its own kind, or null for "no factory value at all"`);
-		const floor = isKnownKind(kind) && kind === "count" ? floorCell(cell.floor) : void 0;
-		if (isKnownKind(kind) && cell.floor !== void 0 && cell.floor !== null) {
-			if (kind !== "count") out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} takes \`floor\` on a count knob only, and its kind is ${kind}`);
-			else if (floor === void 0) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} takes \`floor\` as a whole number 1 and up (absent keeps the kind's own floor of 0)`);
-		}
-		if (floor !== void 0 && typeof cell.default === "number" && cell.default < floor) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} has a default ${JSON.stringify(cell.default)} below its floor of ${floor} -- the knob stays out of the settings list and the whole plugin takes no part (its close-time work is skipped) until the cell is fixed, so state a default at or above the floor`);
-		if (kind === "word" && cell.values !== void 0 && cell.values !== null) {
-			if (wordsCell(cell.values) === void 0) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} takes \`values\` as a non-empty list of words`);
-		}
-		const layers = cell.layers;
-		if (layers !== void 0 && layers !== null && layerCell(layers) === null) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} takes \`layers\` as a non-empty list of layer names (${CHAIN_LAYERS.join(", ")})`);
-	}
-	for (const [key, raw] of Object.entries(readings)) {
-		const cell = cellOf(raw);
-		if (cell === null) {
-			out.push(`plugin ${JSON.stringify(name)}: reading ${JSON.stringify(key)} must be an object (${READING_CELL_KEYS.join(", ")})`);
-			continue;
-		}
-		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: reading ${JSON.stringify(key)}`, cell, READING_CELL_KEYS));
-		const source = cell.source;
-		if (typeof source !== "string" || !served.includes(source)) out.push(`plugin ${JSON.stringify(name)}: reading ${JSON.stringify(key)} has source ${JSON.stringify(source ?? null)}, which is neither one of the core's ([${CORE_READING_SOURCES.join(", ")}]) nor a source this plugin claims (its sources: [${Object.keys(sourceCells(decl)).join(", ")}])`);
-		const when = cell.when_knob;
-		if (typeof when === "string" && when !== "" && !(when in knobs)) out.push(`plugin ${JSON.stringify(name)}: reading ${JSON.stringify(key)} is narrowed by ${JSON.stringify(when)}, which the plugin does not declare as a knob`);
-	}
-	for (const [key, raw] of Object.entries(metrics)) {
-		const cell = cellOf(raw);
-		if (cell === null) {
-			out.push(`plugin ${JSON.stringify(name)}: metric ${JSON.stringify(key)} must be an object (${METRIC_CELL_KEYS.join(", ")})`);
-			continue;
-		}
-		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: metric ${JSON.stringify(key)}`, cell, METRIC_CELL_KEYS));
-		if (!(key in readings)) out.push(`plugin ${JSON.stringify(name)}: metric ${JSON.stringify(key)} names a reading the plugin does not declare`);
-		const line = cell.line;
-		if (!(typeof line === "string" && line in knobs)) out.push(`plugin ${JSON.stringify(name)}: metric ${JSON.stringify(key)} is judged against ${JSON.stringify(line ?? null)}, which the plugin does not declare as a knob`);
-		const method = cell.method;
-		if (typeof method !== "string" || method.trim() === "") out.push(`plugin ${JSON.stringify(name)}: metric ${JSON.stringify(key)} needs a method (the name of the skill that does this pass; it is also the node's dedupe identity)`);
-	}
-	for (const [key, raw] of Object.entries(sources)) {
-		const cell = cellOf(raw);
-		if (cell === null) {
-			out.push(`plugin ${JSON.stringify(name)}: source ${JSON.stringify(key)} must be an object (${SOURCE_CELL_KEYS.join(", ")})`);
-			continue;
-		}
-		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: source ${JSON.stringify(key)}`, cell, SOURCE_CELL_KEYS));
-		if (!isOneWord(key)) out.push(`plugin ${JSON.stringify(name)}: source ${JSON.stringify(key)} is not a name (one word, no blanks, not opening with a dash)`);
-		if (CORE_READING_SOURCES.includes(key)) out.push(`plugin ${JSON.stringify(name)}: source ${JSON.stringify(key)} is one of the core's own ([${CORE_READING_SOURCES.join(", ")}]) and cannot be claimed: a second home for that meaning is what this cell exists to avoid`);
-		const by = cell.by;
-		if (!isOneWord(by)) out.push(`plugin ${JSON.stringify(name)}: source ${JSON.stringify(key)} needs a by (the implementation function that computes the number, named in ${PLUGIN_IMPL_NAME})`);
-	}
-	for (const [key, raw] of Object.entries(commands)) {
-		const cell = cellOf(raw);
-		if (cell === null) {
-			out.push(`plugin ${JSON.stringify(name)}: command ${JSON.stringify(key)} must be an object (${COMMAND_CELL_KEYS.join(", ")})`);
-			continue;
-		}
-		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: command ${JSON.stringify(key)}`, cell, COMMAND_CELL_KEYS));
-		if (!isOneWord(key)) out.push(`plugin ${JSON.stringify(name)}: command ${JSON.stringify(key)} is not a word the core could be given (one word, no blanks, not opening with a dash)`);
-		const summary = cell.summary;
-		if (typeof summary !== "string" || summary.trim() === "") out.push(`plugin ${JSON.stringify(name)}: command ${JSON.stringify(key)} needs a summary (the one line printed beside the word)`);
-		const keep = cell.keep_name;
-		if (keep !== void 0 && keep !== null && typeof keep !== "boolean") out.push(`plugin ${JSON.stringify(name)}: command ${JSON.stringify(key)} takes keep_name as true or false (whether the word goes along in the argv)`);
-	}
-	const guides = record.guides;
-	if (guides !== void 0 && guides !== null && (typeof guides !== "object" || Array.isArray(guides))) out.push(`plugin ${JSON.stringify(name)}: guides must be a table of guide cells, got ${typeof guides}`);
-	for (const [key, raw] of Object.entries(group(decl, "guides"))) {
-		const cell = cellOf(raw);
-		if (cell === null) {
-			out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} must be an object (${GUIDE_CELL_KEYS.join(", ")})`);
-			continue;
-		}
-		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)}`, cell, GUIDE_CELL_KEYS));
-		if (!isOneWord(key)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} is not a name (one word, no blanks, not opening with a dash)`);
-		const path = cell.path;
-		if (typeof path !== "string" || path.trim() === "") out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} needs a path (where the document sits inside its own folder; \`{lang}\` is the one placeholder the words layer resolves)`);
-		else if (!usableFiles([path]).includes(path)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes its path inside its own folder, got ${JSON.stringify(path)}`);
-		const when = cell.when_knob;
-		if (when !== void 0 && when !== null && !isOneWord(when)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes when_knob as the name of one knob, whose value in force gates the guide`);
-		const reader = cell.reader;
-		if (reader !== void 0 && reader !== null && !GUIDE_READERS.includes(reader)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes reader as ${GUIDE_READERS.join(" or ")} (who the document is for; absent reads as ${GUIDE_READERS[0]})`);
-		const summary = cell.summary;
-		if (summary !== void 0 && summary !== null && (typeof summary !== "string" || summary.trim() === "")) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes summary as one line of description (drop the cell when the path alone says enough)`);
-	}
-	const enable = record.enable_knob;
-	if (enable !== void 0 && enable !== null && enable !== "") {
-		const cell = cellOf(knobs[enable]);
-		if (cell === null) out.push(`plugin ${JSON.stringify(name)}: switches on ${JSON.stringify(enable)}, which the plugin does not declare as a knob`);
-		else if (cell.kind !== "switch") out.push(`plugin ${JSON.stringify(name)}: switches on ${JSON.stringify(enable)}, whose kind is ${JSON.stringify(cell.kind ?? null)}; only a switch names on/off`);
-	}
-	const merge = record.merge;
-	if (merge !== void 0 && merge !== null) {
-		const cell = cellOf(merge);
-		if (cell === null) out.push(`plugin ${JSON.stringify(name)}: merge must be an object (${MERGE_CELL_KEYS.join(", ")}) naming a strategy, one of [${MERGE_STRATEGIES.join(", ")}]`);
-		else {
-			out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: merge`, cell, MERGE_CELL_KEYS));
-			const strategy = cell.strategy;
-			if (strategy === void 0 || strategy === null || strategy === "") out.push(`plugin ${JSON.stringify(name)}: merge names no strategy -- this core implements [${MERGE_STRATEGIES.join(", ")}]`);
-			else if (typeof strategy !== "string" || !MERGE_STRATEGIES.includes(strategy)) out.push(`plugin ${JSON.stringify(name)}: merge strategy ${JSON.stringify(strategy)}: the driver does not implement that rule yet -- it implements [${MERGE_STRATEGIES.join(", ")}], and a merge is one process call with no plugin loaded, so no declaration can add one`);
-		}
-	}
-	return out;
-}
-/** The complete problems of one folder: the declaration's problems, plus whether the implementation entry, the files and the guides the declaration names are there (this one asks the disk). */
-function folderProblems(folder) {
-	const out = declarationProblems(folder);
-	if (declOf(folder) === null) return out;
-	if (!isFileThere(join(folder.folder, PLUGIN_IMPL_NAME))) out.push(`plugin ${JSON.stringify(folder.name)}: no ${PLUGIN_IMPL_NAME} in ${folder.folder}`);
-	for (const entry of usableFiles(declOf(folder).files)) if (!isFileThere(join(folder.folder, ...entry.split(/[\\/]/)))) out.push(`plugin ${JSON.stringify(folder.name)}: ${entry} is not in its folder, and its declaration lists it under "files"`);
-	for (const guide of guidesOf(folder)) {
-		if (resolveGuidePath(folder.folder, guide.path) !== void 0) continue;
-		const looked = guideRelativeCandidates(guide.path).join(", ");
-		out.push(`plugin ${JSON.stringify(folder.name)}: guide ${JSON.stringify(guide.key)} names ${guide.path}, and no language of it is in its folder (looked for ${looked})`);
-	}
-	return out;
-}
-/** Whether this plugin may act: the declaration reads and it has no problems of its own. A broken one is skipped at runtime and reported by doctor. */
-function usable(folder) {
-	return declOf(folder) !== null && folderProblems(folder).length === 0;
-}
-/**
-* The parent plugin names a declaration's `requires` cell states, as words: an absent or misshapen cell
-* names none (the shape is `declarationProblems`' to name, and the gates stay tolerant of it), an empty
-* word inside the list is dropped the same way. One reader, because the host's door walks this cell
-* transitively and the ticket template asks the same question of a reading's declaring plugin.
-*/
-function requiresOf(folder) {
-	const requires = folder.decl?.requires;
-	return Array.isArray(requires) ? requires.filter((word) => typeof word === "string" && word !== "") : [];
-}
-/**
-* Whether a plugin's gate reads on with one switch reading: the literal word `off` reads off, every
-* other reading — `0`, `null`, an unstated one — reads on. The one named reading both gate walks share
-* (the runtime door in `host.ts` and the ticket walk in `prepare.ts` `mayAsk`), so "is the plugin
-* switched on" has exactly one spelling.
-*
-* Not `config.ts`'s `knobInForce`: that one asks whether a slot is in force *now* (`off`, `0`, and an
-* unstated value all sleep it — the `when_knob`/guides/describe reading); this one asks only whether
-* the plugin is on. Two different questions, and neither may stand in for the other.
-*/
-function pluginGateOn(value) {
-	return value !== "off";
-}
-function claimedNames(folders, groupKey, field) {
-	const out = [];
-	for (const folder of folders) {
-		const decl = declOf(folder);
-		if (decl === null) continue;
-		for (const [key, raw] of Object.entries(group(decl, groupKey))) {
-			const cell = cellOf(raw);
-			const value = field === void 0 ? key : cell === null ? void 0 : cell[field];
-			if (typeof value === "string" && value.trim() !== "") out.push([value, folder.name]);
-		}
-	}
-	return out;
-}
-function firstClaims(label, values) {
-	const out = [];
-	const seen = /* @__PURE__ */ new Map();
-	for (const [value, owner] of values) {
-		const first = seen.get(value);
-		if (first !== void 0 && first !== owner) out.push(`${label} ${JSON.stringify(value)} is claimed by both ${JSON.stringify(first)} and ${JSON.stringify(owner)}: two plugins may not share it`);
-		else if (first === void 0) seen.set(value, owner);
-	}
-	return out;
-}
-/** Name conflicts across plugins: knobs, readings, sources, dedupe methods, commands. A plugin name is the folder's own name (`readdir`), so it is unique before any of this runs and is not judged here. */
-function conflicts(folders) {
-	return [
-		...firstClaims("knob", claimedNames(folders, "knobs")),
-		...firstClaims("reading", claimedNames(folders, "readings")),
-		...firstClaims("source", claimedNames(folders, "sources")),
-		...firstClaims("method", claimedNames(folders, "metrics", "method")),
-		...firstClaims("command", claimedNames(folders, "commands"))
-	];
-}
-// src/plugins/commands.ts
-/**
-* The guard on a caller that forgot the core's own words: an empty set would let every plugin word
-* shadow a core one — `plan`, `cycle list` — with nothing said about it, so the omission is refused
-* here, by name, at the point the routing table is built. A caller that really answers no words of
-* its own says so with `NO_CORE_WORDS`, which is a decision rather than a default.
-*/
-function requiredCoreWords(caller, coreWords) {
-	if (coreWords === void 0) throw new TypeError(`${caller}: the core's own words are not in hand — a plugin routing table built without them would let an installed plugin shadow a word the core answers, silently. Hand the set in (\`NO_CORE_WORDS\` when this caller answers no words of its own).`);
-	return coreWords;
-}
-/**
-* The commands every plugin declares with a sound declaration surface, in folder order (the first to claim one
-* keeps it). Words belong to the declaration: whether code exists does not shake this cell (listing is never
-* executing).
-*/
-function commandTable(folders) {
-	const out = [];
-	const seen = /* @__PURE__ */ new Set();
-	for (const folder of folders) {
-		const decl = folder.decl;
-		if (decl === null || declarationProblems(folder).length > 0) continue;
-		const commands = decl.commands;
-		const cells = commands !== null && typeof commands === "object" && !Array.isArray(commands) ? commands : {};
-		for (const key of commandsOf(folder)) {
-			if (seen.has(key)) continue;
-			seen.add(key);
-			const cell = cells[key];
-			const keep = cell.keep_name;
-			out.push({
-				name: key,
-				plugin: folder.name,
-				keepName: keep === void 0 || keep === null ? true : keep === true,
-				summary: typeof cell.summary === "string" ? cell.summary.trim() : ""
-			});
-		}
-	}
-	return out;
-}
-/** The commands that collide with a core word: the core wins, the plugin's word does not route, and doctor says one line. */
-function commandClashes(folders, coreWords) {
-	return commandTable(folders).filter((entry) => coreWords.has(entry.name)).map((entry) => `plugin ${JSON.stringify(entry.plugin)}: command ${JSON.stringify(entry.name)} is a word this core already answers, so the core keeps it and this one never routes`);
-}
-/** The routing table: commands colliding with a core word are taken off (the core wins), and when two plugins collide the first one keeps the word. */
-function routableCommands(folders, coreWords) {
-	return commandTable(folders).filter((entry) => !coreWords.has(entry.name));
-}
-/**
-* The entry one word routes to: the routing table's one lookup. "Is this word a plugin's at all" (the
-* router's question, which decides between running the word and answering the listing) and "which
-* plugin answers it" (`context.routeCommand`, inside the run) are the same question asked of the same
-* table, so the table answers it here once and both readers take that answer.
-*/
-function commandEntryOf(routable, word) {
-	return routable.find((entry) => entry.name === word);
-}
-// src/plugins/assembly.ts
-/** Assemble the plugin directory of one project (or of one named plugin directory) for one use. */
-function pluginAssemblyOf(root, pluginsDir, coreWords, disabledPlugins) {
-	let scan = null;
-	const scanned = () => {
-		if (scan === null) scan = loadPlugins(pluginsDirOf(root, pluginsDir), disabledPlugins);
-		return scan;
-	};
-	const memo = (read) => {
-		let held = null;
-		return () => {
-			if (held === null) held = scanned().then((loaded) => read(loaded.folders));
-			return held;
-		};
-	};
-	return {
-		async folders() {
-			return (await scanned()).folders;
-		},
-		async scanProblems() {
-			return (await scanned()).problems;
-		},
-		knobs: memo((folders) => declaredKnobSpecs(folders)),
-		readings: memo((folders) => readingsOf(folders)),
-		declaredReadings: memo((folders) => declaredReadingKeys(folders)),
-		routable: memo((folders) => routableCommands(folders, requiredCoreWords("pluginAssemblyOf", coreWords))),
-		available: memo((folders) => folders.filter((folder) => usable(folder)))
-	};
-}
-// src/words/table.ts
-/**
-* The words table: one row per word, and every cell states that word's shape -- the usage line's
-* required / repeated / exclusive shapes, the two section listings, each option's invocation and its
-* help. The parser, the help printer and the router all read this one table, so a word cannot be
-* routable and unprintable at the same time.
-*
-* Frozen: edit a row only together with the surface it describes. This is the one copy: the
-* transport layer in front of the engine reads it from here.
-*/
-const TOP = {
-	"prog": "superworker",
-	"verbs": [
-		"init",
-		"register",
-		"migrate",
-		"plan",
-		"hold",
-		"settle",
-		"advance",
-		"dispatch",
-		"clean-temp",
-		"handoff",
-		"hosts",
-		"merge-ledger"
-	],
-	"groups": [
-		"cycle",
-		"dag",
-		"config",
-		"session"
-	]
-};
-const COMMANDS = {
-	"init": {
-		"word": "init",
-		"prog": "init",
-		"summary": "put the ledger in place (run once per project)",
-		"description": "Write `.superworker/.gitignore`, `.superworker/.gitattributes`, `.superworker/AGENTS.md` and `.superworker/config.json` (the last only when absent), and write one line into the repository's `info/exclude` -- a per-clone file, so no teammate ever sees a line about a directory that does not exist for them -- so the records never enter the project repository. A `config.json` this run lays down carries the workspace's starter preset fields explicitly (`--preset code|general`; default: the machine's `starter_preset` setting, factory `general`), so the project is decoupled from the global starter preset from birth and later switching it never reaches back into this project. `--no-own-repo` leaves `.superworker/` as plain ignored files; otherwise it gets a repository of its own. A record directory the project's git tracks is an error, not a mode: taking records back out of a repository's history is a person's decision, and the error says to consult an agent. Idempotent: re-running it never does anything twice, and an existing `config.json` is never overwritten.",
-		"positionals": [],
-		"options": [
-			{
-				"flags": ["--project"],
-				"metavar": "PROJECT",
-				"help": "Project root (default: current directory)"
-			},
-			{
-				"flags": ["--own-repo"],
-				"help": "Give `.superworker/` a repository of its own (the default)"
-			},
-			{
-				"flags": ["--no-own-repo"],
-				"help": "Leave `.superworker/` as plain ignored files"
-			},
-			{
-				"flags": ["--preset"],
-				"metavar": "PRESET",
-				"choices": [...STARTER_PRESET_NAMES],
-				"help": "Which starter preset a fresh config.json carries: the code-engineering starter (`code`) or the general one (`general`). Default: the machine's `starter_preset` setting (factory `general`); an existing config.json is never overwritten"
-			}
-		]
-	},
-	"register": {
-		"word": "register",
-		"prog": "register",
-		"summary": "write the ledger's git merge driver into this project",
-		"description": "Set `merge.superworker.name` and `merge.superworker.driver` in the project's git config. `init` already does this as part of its one setup act; the verb is here so a project can be brought forward, or a moved checkout re-pointed, without re-running setup. `register` calls exactly this.",
-		"positionals": [],
-		"options": [{
-			"flags": ["--project"],
-			"metavar": "PROJECT",
-			"help": "Project root (default: current directory)"
-		}]
-	},
-	"migrate": {
-		"word": "migrate",
-		"prog": "migrate",
-		"summary": "move a 0.1.x workspace's records into `.superworker/`",
-		"description": "Move this workspace's records from the old record directory into `.superworker/`, and nothing else: the directory is renamed, the repository's ignore line switches to the new name, the record directory's `.gitattributes` is brought to the current driver, the driver is re-registered in git's config, the machine layer's settings are copied to the new home (never moved; a file already there is kept), and the issue pool's `plan_path` values follow the directory -- handed to the pool's own writer, which repoints them under the pool's lock (the engine reads no byte of the pool; the report says how many were still naming the old directory and how many were repointed). A workspace that cannot be moved is refused with the reason and nothing is written -- the refusals read the same preconditions `doctor` grades its cells by, and each one says to consult an agent rather than edit anything by hand. With no generation named, the known generations are printed and nothing happens; with an unknown one, the call is refused and the known ones listed. Idempotent: a workspace that has already been migrated is empty work.",
-		"positionals": [{
-			"name": "generation",
-			"metavar": "GENERATION",
-			"required": false,
-			"help": "Which generation of records this workspace holds: `0.1.0` labels the records 0.1.x wrote. With none named, the known generations are printed and nothing is done"
-		}],
-		"options": [{
-			"flags": ["--project"],
-			"metavar": "PROJECT",
-			"help": "Project root (default: current directory)"
-		}, {
-			"flags": ["--json"],
-			"help": "Print raw JSON"
-		}]
-	},
-	"plan": {
-		"word": "plan",
-		"prog": "plan",
-		"summary": "read what the next step is, and write nothing",
-		"description": "Read-only: what the next step is, writing not one byte. The answer is one action -- `dispatch` (a node is claimed: send it out, and it lands the cell's material when the claim left none), `open_node` (the line holds no node: the head of the ranking is what a claim would pick -- `hold` names it), `stop_pipeline` (nothing left, or the line was stopped), `wait` (a ticket is owed or a session is already out: read `note` / `close_with`, never poll), `ask_user`, `no_cycle` -- plus the cells a reader acts on. `--after <node>` asks the closing question instead: that node's ticket is on disk, and settling it, where would the line go. Carrying any of it out is `dispatch` (the single op) or `advance` (claim, material and session in one word).",
-		"positionals": [],
-		"options": [
-			{
-				"flags": ["-h", "--help"],
-				"help": "Print `plan`'s help (the tail carries the full set of actions)"
-			},
-			{
-				"flags": ["--cycle"],
-				"metavar": "CYCLE",
-				"help": "Cycle id (default: the single running cycle)"
-			},
-			{
-				"flags": ["--project"],
-				"metavar": "PROJECT",
-				"help": "Project root (default: current directory)"
-			},
-			{
-				"flags": ["--after"],
-				"metavar": "NODE_ID",
-				"help": "The closing rehearsal: this node has handed in its ticket, and settling it, where would the line go. Read-only all the same -- the writing half is `settle`"
-			},
-			{
-				"flags": ["--json"],
-				"help": "Print raw JSON"
-			}
-		],
-		"epilog": "the full set of actions `plan` returns (the discriminant is the `action` field):\n  dispatch        a node is claimed -- `dispatch <cycle>` lands its material if the claim left none and opens its session\n  open_node       the line holds no node and the ranking's head is what a claim would pick -- `hold <node>` claims it, then `dispatch <cycle>` opens it\n  stop_pipeline   nothing left to do, the line was stopped, or nothing is left in its picking range -- read `reason`\n  wait            it is not yet time to act -- read `note` / `close_with`, never poll\n  ask_user        the state cannot explain itself -- ask a human\n  no_cycle        there is no line yet -- opening one takes a human's intent\n\nthe standard flow is one word per operation: `plan` reads, `hold` claims, `dispatch` opens; a node's end is `handoff` then `settle`. `advance` is those three moves as one word (claim, material, session) for the host that drives the line by itself.\n\nInvariant: the action is a reading of the records. The words that write are `settle`, `hold`, `dispatch` and `advance`."
-	},
-	"hold": {
-		"word": "hold",
-		"prog": "hold",
-		"summary": "put the named nodes in this line's hand (the claim)",
-		"description": "Put nodes into this line's hand: the claim that makes `dispatch` send them out. One node belongs to one line at a time -- a node another line holds stops the whole call before one byte is written. It writes the line's `holding` and nothing else: no material, no session, no path step. The line is named with `--cycle`; without it the single running line is taken.",
-		"positionals": [{
-			"name": "node",
-			"metavar": "node",
-			"required": true,
-			"nargs": "+"
-		}],
-		"options": [
-			{
-				"flags": ["-h", "--help"],
-				"help": "Print `hold`'s help"
-			},
-			{
-				"flags": ["--cycle"],
-				"metavar": "CYCLE",
-				"help": "Cycle id (default: the single running cycle)"
-			},
-			{
-				"flags": ["--project"],
-				"metavar": "PROJECT",
-				"help": "Project root (default: current directory)"
-			}
-		],
-		"epilog": "the claim step of the standard flow: `plan` names the head of the ranking, `hold <node>` puts it in the line's hand, `dispatch <cycle>` lands its material and opens its session. Several ids in one line are one write, all or none. An id already in that hand is not an error (nothing is written twice); an id another line holds is refused with nothing written."
-	},
-	"settle": {
-		"word": "settle",
-		"prog": "settle",
-		"summary": "record one node's end: the verdict, the graph mark, the close-time seam",
-		"description": "Record one node's end: read its handoff ticket, put the verdict into the line's `path`, lay the claim down, mark the graph node `completed` / `shelved`, and run the close-time plugin seam (an offer may put a node into the graph, wired in front of the node this close would have opened next). It claims nothing, lands no prompt, opens no session and stops no line -- the next claim is `hold`'s, the session is `dispatch`'s, and the plan printed underneath says who they touch. A missing ticket, or one still `pending`, is refused with nothing written. `--dry-run` is the same gates and criteria with the effect shaped away: it reports the step, the graph mark and what the seam would insert, and writes not one byte (a plugin that ships no close preview is skipped, with one WARNING line).",
-		"positionals": [{
-			"name": "node",
-			"metavar": "NODE",
-			"required": true,
-			"help": "The node whose ticket is on disk. The line holding it is read off the claim table unless --cycle names one"
-		}],
-		"options": [
-			{
-				"flags": ["--cycle"],
-				"metavar": "CYCLE",
-				"help": "Cycle id (default: the line holding the node)"
-			},
-			{
-				"flags": ["--project"],
-				"metavar": "PROJECT",
-				"help": "Project root (default: current directory)"
-			},
-			{
-				"flags": ["--dry-run"],
-				"help": "Rehearse it: the path step, the graph mark and the close-time seam, with not one byte written"
-			},
-			{
-				"flags": ["--json"],
-				"help": "Print raw JSON"
-			}
-		],
-		"epilog": "settle is the write half of a worker's close, and the whole of it: the line's hand does not move. To name the next node: `hold <node> --cycle <cycle>`. To read what happens next without doing it: `plan --after <node>`; to read what this settle itself would write, `--dry-run`."
-	},
-	"advance": {
-		"word": "advance",
-		"prog": "advance",
-		"summary": "carry the line one step: claim the free slots and open their sessions",
-		"description": "The composed word, and nothing new: claim the nodes the line has free slots for (the head of the graph's ranking, as many as `parallel` allows), land each one's prompt and run doc, then open one session per cell in hand. Every move in it is a word of its own (`hold`, `dispatch`), so the same work can always be done one reading at a time. It settles nothing -- a node whose work ended is recorded by `settle` -- and it never moves a node's status.",
-		"positionals": [],
-		"options": [
-			{
-				"flags": ["--cycle"],
-				"metavar": "CYCLE",
-				"help": "Cycle id (default: the single running cycle)"
-			},
-			{
-				"flags": ["--project"],
-				"metavar": "PROJECT",
-				"help": "Project root (default: current directory)"
-			},
-			{
-				"flags": ["--model"],
-				"metavar": "ROUTE",
-				"help": "The model route these sessions open with (`provider/model`). Default: the line's own `model` policy, then the machine's `DSH_CONDUCT_MODEL`, then the host's default."
-			},
-			{
-				"flags": ["--json"],
-				"help": "Print raw JSON"
-			}
-		],
-		"epilog": "the composed step: claim (`hold`), material (the dispatch preparation) and session (`dispatch`), in that order, for whatever the plan says. It is never required -- `plan` -> `hold` -> `dispatch` is the same work with a reading between the moves -- and it is what the host runs when it drives a line with nobody in between."
-	},
-	"dispatch": {
-		"word": "dispatch",
-		"prog": "dispatch",
-		"summary": "start the session for the nodes the cycle holds",
-		"description": "Open the sessions of the nodes this cycle holds, and nothing else: land each cell's material when it is not on disk yet (the prompt at .superworker/meta/launch/<cycle>/<node>/prompt.txt, the run doc), hand it to the executor, and stamp the cell `started`. It never claims a node -- that is `hold` -- and it never settles one; that makes \"commit and push first, then open the next session\" expressible as two commands. `--dry-run` is the same gates with the effect shaped away: it reports the cells it would hand over, where each material stands, the model route, and the lines a dispatch-time gate would refuse with -- writing nothing, claiming nothing and opening nothing (so a process without an opener can rehearse too). DSH_CONDUCT_SPAWN_DRY_RUN=1 is the machine-wide drill of the same call: it goes through the executor, which answers it without opening a session.",
-		"positionals": [{
-			"name": "id",
-			"metavar": "id",
-			"required": true,
-			"help": "Cycle id"
-		}],
-		"options": [
-			{
-				"flags": ["--project"],
-				"metavar": "PROJECT",
-				"help": "Project root (default: current directory)"
-			},
-			{
-				"flags": ["--json"],
-				"help": "Print raw JSON"
-			},
-			{
-				"flags": ["--dry-run"],
-				"help": "Rehearse it: the cells, their material and route, and the lines a dispatch-time gate would refuse with -- nothing written, nothing claimed, no session opened"
-			},
-			{
-				"flags": ["--model"],
-				"metavar": "ROUTE",
-				"help": "The model route this session opens with (`provider/model`). Default: the line's own `model` policy, then the machine's `DSH_CONDUCT_MODEL`, then the host's default."
-			}
-		]
-	},
-	"clean-temp": {
-		"word": "clean-temp",
-		"prog": "clean-temp",
-		"summary": "list (or remove) every node's temp/ directory",
-		"description": null,
-		"positionals": [],
-		"options": [
-			{
-				"flags": ["--project"],
-				"metavar": "PROJECT",
-				"help": "Project root (default: current directory)"
-			},
-			{
-				"flags": ["--node"],
-				"metavar": "NODE",
-				"help": "Only this node id (prefix is enough)"
-			},
-			{
-				"flags": ["--yes"],
-				"help": "Actually delete; without it, only list"
-			},
-			{
-				"flags": ["--force"],
-				"help": "Also clear a node a cycle is holding right now (its session is gone and the claim was never released)"
-			}
-		]
-	},
-	"handoff": {
-		"word": "handoff",
-		"prog": "handoff",
-		"summary": "a worker's own closing call for the line it just ran",
-		"description": "Write one node's signal and hand the baton on (one command for a worker).",
-		"positionals": [
-			{
-				"name": "cycle",
-				"metavar": "cycle",
-				"required": true
-			},
-			{
-				"name": "node",
-				"metavar": "node",
-				"required": false,
-				"help": "The DAG node this session was working on"
-			},
-			{
-				"name": "{completed,failed,stopped}",
-				"dest": "status",
-				"metavar": "{completed,failed,stopped}",
-				"required": false,
-				"help": "",
-				"choices": [
-					"completed",
-					"failed",
-					"stopped"
-				]
-			}
-		],
-		"options": [
-			{
-				"flags": ["-s", "--summary"],
-				"metavar": "SUMMARY",
-				"help": "One line: what this run did, in the worker's own words"
-			},
-			{
-				"flags": ["-o", "--outputs"],
-				"metavar": "OUTPUTS",
-				"help": "JSON object of key outputs. `@path` reads it from a file and `-` from the caller's own input source: an inline object keeps its quotes only where the shell leaves them alone, and the Windows `.cmd` shim does not"
-			},
-			{
-				"flags": ["--form"],
-				"help": "Print the ticket shape this line asks for, and stop (writes nothing)"
-			},
-			{
-				"flags": ["--project"],
-				"metavar": "PROJECT",
-				"help": "Project root (default: cwd)"
-			}
-		]
-	},
-	"doctor": {
-		"word": "doctor",
-		"prog": "doctor",
-		"description": "Read the health of this tree and this project, cell by cell.",
-		"options": [{
-			"flags": ["--fix"],
-			"help": "run `init` once afterwards, to fill in the layout files a red cell named"
-		}]
-	},
-	"version": {
-		"word": "version",
-		"prog": "version",
-		"description": "Print which package this is, its version, and the directory it was read from.",
-		"options": []
-	},
-	"hosts": {
-		"word": "hosts",
-		"prog": "hosts",
-		"summary": "list online local hosts and their model format",
-		"description": "Probe live local superworker host doors through /health and report each host's name, model format, current default model, capabilities and explicit-model requirement. --models <host> sends GET /models to that one host only and lists its live model routes (degrading to the /health default and format hint when the host lacks /models). Use this before configuring per-node or per-cycle host and model settings.",
-		"positionals": [],
-		"options": [{
-			"flags": ["--json"],
-			"help": "Print raw JSON"
-		}, {
-			"flags": ["--models"],
-			"metavar": "HOST",
-			"help": "Fetch the live model list of one named host (targeted GET /models)"
-		}]
-	},
-	"merge-ledger": {
-		"word": "merge-ledger",
-		"prog": "merge-ledger",
-		"summary": "the three-way merge driver git calls",
-		"description": "Three-way merge of one superworker ledger file (a git merge driver: %O %A %B [%P]).",
-		"positionals": [
-			{
-				"name": "base",
-				"metavar": "base",
-				"required": true,
-				"help": "git's %O -- the common ancestor"
-			},
-			{
-				"name": "ours",
-				"metavar": "ours",
-				"required": true,
-				"help": "git's %A -- the merged result is written HERE"
-			},
-			{
-				"name": "theirs",
-				"metavar": "theirs",
-				"required": true,
-				"help": "git's %B -- the other branch"
-			},
-			{
-				"name": "path",
-				"metavar": "path",
-				"required": false,
-				"help": "git's %P -- the ledger's path in the repo, which is what names it (under git, %O/%A/%B are temp files)"
-			}
-		],
-		"options": [{
-			"flags": ["--dry-run"],
-			"help": "Print the decisions and write nothing"
-		}]
-	}
-};
-const GROUPS = {
-	"cycle": {
-		"word": "cycle",
-		"prog": "cycle",
-		"summary": "one line of work",
-		"description": "A cycle is one line of work over an explicitly colored subgraph: the nodes it owns live in its `nodes` set, it schedules only inside that set by DAG dependency order, and it records each step it walks. This group owns the line itself -- its identity, its policies, and the path it has walked. Which nodes it holds is the `hold` word's business; which nodes it owns is `cycle add` and `dag add --cycle`.",
-		"dest": "cycle_command",
-		"commands": [
-			{
-				"word": "create",
-				"prog": "cycle create",
-				"description": null,
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": true
-				}],
-				"options": [{
-					"flags": ["--title"],
-					"metavar": "TITLE",
-					"help": "Cycle title (auto-generated if omitted)"
-				}],
-				"group": "cycle",
-				"summary": "Create a new cycle (an empty subgraph; color work in with cycle add / dag add --cycle)"
-			},
-			{
-				"word": "start",
-				"prog": "cycle start",
-				"description": null,
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": true
-				}],
-				"options": [
-					{
-						"flags": ["--title"],
-						"metavar": "TITLE",
-						"help": "The user's words, verbatim"
-					},
-					{
-						"flags": ["--nodes"],
-						"metavar": "NODES",
-						"help": "Comma-separated node ids to color into this line at birth (the line's first subgraph); the ready ones are pinned as the opening cells. Required -- a start pins, and nothing to pin refuses"
-					},
-					{
-						"flags": ["--parallel"],
-						"metavar": "PARALLEL",
-						"help": "How many nodes this line holds and runs at once: pin that many of the ready set right here, and write it down as the line's `parallel` knob (the line layer; `config set parallel <n> --cycle <id>` writes the same slot). A positive integer, or `off` to leave the slot unset -- then the chain answers: the project layer, the machine layer, and the factory 1 underneath"
-					}
-				],
-				"group": "cycle",
-				"summary": "Create a cycle, color its opening nodes in, and pin the ready ones (one command for the launcher). Also writes the default-line pointer"
-			},
-			{
-				"word": "add",
-				"prog": "cycle add",
-				"description": null,
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": true,
-					"help": "Cycle id"
-				}, {
-					"name": "node",
-					"metavar": "node",
-					"required": true,
-					"nargs": "+",
-					"help": "Node id(s) to color into this line's subgraph"
-				}],
-				"options": [],
-				"group": "cycle",
-				"summary": "Color nodes into a cycle's subgraph (the way an `unassigned` node is taken in; coloring into an archived cycle is the explicit un-archive)"
-			},
-			{
-				"word": "pause",
-				"prog": "cycle pause",
-				"description": null,
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": true
-				}],
-				"options": [],
-				"group": "cycle",
-				"summary": "Pause a line: it claims and opens nothing new until cycle resume (what it holds keeps settling)"
-			},
-			{
-				"word": "resume",
-				"prog": "cycle resume",
-				"description": null,
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": true
-				}],
-				"options": [],
-				"group": "cycle",
-				"summary": "Take a paused line off its pause bit"
-			},
-			{
-				"word": "rename",
-				"prog": "cycle rename",
-				"description": null,
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": true
-				}],
-				"options": [{
-					"flags": ["--title"],
-					"metavar": "TITLE",
-					"required": true,
-					"help": "New title"
-				}],
-				"group": "cycle",
-				"summary": "Rename an existing cycle"
-			},
-			{
-				"word": "list",
-				"prog": "cycle list",
-				"description": null,
-				"positionals": [],
-				"options": [],
-				"group": "cycle",
-				"summary": "Show all cycles (state.json)"
-			},
-			{
-				"word": "current",
-				"prog": "cycle current",
-				"description": null,
-				"positionals": [],
-				"options": [],
-				"group": "cycle",
-				"summary": "Show cycles currently running or waiting on a human gate"
-			},
-			{
-				"word": "show",
-				"prog": "cycle show",
-				"description": null,
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": true
-				}, {
-					"name": "node",
-					"metavar": "node",
-					"required": true
-				}],
-				"options": [],
-				"group": "cycle",
-				"summary": "One node's standing in a cycle: signal + path step"
-			},
-			{
-				"word": "close",
-				"prog": "cycle close",
-				"description": null,
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": true
-				}, {
-					"name": "node",
-					"metavar": "node",
-					"required": true
-				}],
-				"options": [{
-					"flags": ["--result"],
-					"metavar": "{completed,failed,stopped}",
-					"required": true,
-					"choices": [
-						"completed",
-						"failed",
-						"stopped"
-					],
-					"help": "completed | failed | stopped (what the worker reported)"
-				}],
-				"group": "cycle",
-				"summary": "Record the step on the cycle's path and let the node go"
-			},
-			{
-				"word": "retry",
-				"prog": "cycle retry",
-				"description": null,
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": true
-				}, {
-					"name": "node",
-					"metavar": "node",
-					"required": true
-				}],
-				"options": [{
-					"flags": ["--summary"],
-					"metavar": "SUMMARY",
-					"help": "Why the node was restarted"
-				}, {
-					"flags": ["--drop"],
-					"help": "Leave no ticket at all. A `pending` ticket is a red light: `next` waits on it forever, so dropping it is what lets the retry be dispatched"
-				}],
-				"group": "cycle",
-				"summary": "Take a node signal out of the way (retries): rewrite it as pending, or --drop to leave no ticket at all"
-			},
-			{
-				"word": "rm",
-				"prog": "cycle rm",
-				"description": "Remove one or more unstarted cycles from `state.json` (all-or-nothing batch). Refuses any cycle holding nodes, carrying walked `path` history, or already `archived`. Colored-but-unstarted nodes return to `unassigned`, `current` is cleared if pointed at a removed cycle, and removed ids may be reused.",
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": true,
-					"nargs": "+",
-					"help": "Cycle id(s) to remove"
-				}],
-				"options": [],
-				"group": "cycle",
-				"summary": "Remove unstarted cycle(s) from state.json"
-			},
-			{
-				"word": "preflight",
-				"prog": "cycle preflight",
-				"description": "Read-only preflight over all unfinished nodes in a cycle, grouped by effective host. Checks host reachability, workspace registration, execution policy, and obvious config mismatches without starting any session or background probe.",
-				"positionals": [{
-					"name": "id",
-					"metavar": "id",
-					"required": false,
-					"help": "Cycle id (default: the single running cycle)"
-				}],
-				"options": [{
-					"flags": ["--json"],
-					"help": "Print raw JSON"
-				}],
-				"group": "cycle",
-				"summary": "Read-only preflight over unfinished cycle nodes by effective host"
-			}
-		]
-	},
-	"dag": {
-		"word": "dag",
-		"prog": "dag",
-		"summary": "the graph",
-		"description": "Manage a dependency graph (DAG) of project ideas/plugins. Prefer targeted queries (`dag search <regex>`, `dag info <id>`, `dag context <id>`) over full `dag list` when the graph is large.",
-		"dest": "dag_command",
-		"commands": [
-			{
-				"word": "add",
-				"prog": "dag add",
-				"description": null,
-				"positionals": [{
-					"name": "title",
-					"metavar": "title",
-					"required": false,
-					"help": "Node title"
-				}],
-				"options": [
-					{
-						"flags": ["--depends-on"],
-						"metavar": "DEPENDS_ON",
-						"help": "Comma-separated dependency UUIDs"
-					},
-					{
-						"flags": ["--mode"],
-						"metavar": "{manual,auto,checkpoint}",
-						"choices": [
-							"manual",
-							"auto",
-							"checkpoint"
-						],
-						"help": "Node execution mode: manual/checkpoint/auto (default: auto). manual = a discussion node, no execute-review- fix loop; checkpoint = the loop runs, then stops for your go-ahead; auto = the loop runs and the line carries on by itself"
-					},
-					{
-						"flags": ["--weight"],
-						"metavar": "{light,standard}",
-						"choices": ["light", "standard"],
-						"help": "Node weight: light/standard (default: standard; the key is written only for light). light = the conductor implements it itself and dispatches review alone; standard = it dispatches Execute as usual"
-					},
-					{
-						"flags": ["--cycle"],
-						"metavar": "CYCLE",
-						"help": "Color the fresh node into this cycle's subgraph right at birth (its `nodes` set). With a title: two serial writes, the graph first -- a refused coloring (an unknown cycle id, or the node already belonging to another line) leaves the node on the graph, reading `unassigned`, taken in later with `cycle add`. With `--from-file`: the whole batch, one lock, the graph first, and an unknown cycle id refuses the batch with not one byte written. A node added without the flag stays `unassigned` too: visible in `dag list`, scheduled by nothing"
-					},
-					{
-						"flags": ["--from-file"],
-						"metavar": "FILE",
-						"help": "Register a batch from a JSON file instead of a title: one node per row. A row may carry a `ref` that this batch's own `depends_on` can name; the whole batch is one graph write, and any bad row, unknown dependency or cycle refuses all of it. `--cycle` colors the whole batch into one line's subgraph (the line is the call's, never a row's cell). Store temporary batch files under `.superworker/meta/batch/` and delete them after running"
-					}
-				],
-				"group": "dag",
-				"summary": "Add a new idea node"
-			},
-			{
-				"word": "split",
-				"prog": "dag split",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID (the node being replaced)"
-				}],
-				"options": [{
-					"flags": ["--from-file"],
-					"metavar": "FILE",
-					"help": "The replacement subgraph as a JSON file: one row per node in the same shape `dag add --from-file` takes (a row may carry a `ref` this file's own `depends_on` can name, and ids already on the graph for anything else). Only a node that has not started yet can be replaced (todo or shelved, held by no line, walked in no line's path): the rows that wait on no other row of the file inherit the old node's upstreams, the rows nothing in the file waits on take over its downstreams, the rows land with the old node's status, and a line that colored the old node in colors the batch in instead. The node being replaced leaves the graph the way `dag rm` takes a node: its node directory and its `spec.md` (when one was written) are removed with it, and no spec.md is written for the new nodes. One graph write and one line-account write under the one lock; any bad row, unknown dependency or cycle refuses the whole call with not one byte written. Store temporary subgraph files under `.superworker/meta/batch/` and delete them after running"
-				}],
-				"group": "dag",
-				"summary": "Replace one not-yet-started node with a subgraph"
-			},
-			{
-				"word": "rm",
-				"prog": "dag rm",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID"
-				}],
-				"options": [{
-					"flags": ["--force"],
-					"help": "Force removal even if depended on"
-				}],
-				"group": "dag",
-				"summary": "Remove an idea node"
-			},
-			{
-				"word": "update",
-				"prog": "dag update",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID"
-				}],
-				"options": [
-					{
-						"flags": ["--title"],
-						"metavar": "TITLE",
-						"help": "New title"
-					},
-					{
-						"flags": ["--mode"],
-						"metavar": "{auto,checkpoint,manual}",
-						"choices": [
-							"auto",
-							"checkpoint",
-							"manual"
-						],
-						"help": "New execution mode: manual/checkpoint/auto"
-					},
-					{
-						"flags": ["--weight"],
-						"metavar": "{light,standard}",
-						"choices": ["light", "standard"],
-						"help": "New weight: light/standard (standard drops the key)"
-					}
-				],
-				"group": "dag",
-				"summary": "Update the title, mode or weight"
-			},
-			{
-				"word": "depend",
-				"prog": "dag depend",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID that depends on --on"
-				}],
-				"options": [{
-					"flags": ["--on"],
-					"metavar": "ON",
-					"required": true,
-					"help": "Comma-separated dependency ids: `--on a,b,c` (one batch, one write)"
-				}],
-				"group": "dag",
-				"summary": "Add a dependency edge"
-			},
-			{
-				"word": "undepend",
-				"prog": "dag undepend",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID"
-				}, {
-					"name": "dep",
-					"metavar": "dep",
-					"required": false,
-					"help": "Dependency UUID to remove (positional)"
-				}],
-				"options": [{
-					"flags": ["--from"],
-					"metavar": "FROM_",
-					"help": "Dependency UUID to remove (flag, alternative to positional)"
-				}],
-				"group": "dag",
-				"summary": "Remove a dependency edge"
-			},
-			{
-				"word": "status",
-				"prog": "dag status",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID"
-				}, {
-					"name": "{todo,shelved,completed}",
-					"dest": "status",
-					"metavar": "{todo,shelved,completed}",
-					"required": true,
-					"help": "New status: todo | shelved | completed. todo = in play, not delivered (a node a cycle is working on is still todo); shelved = out of play, waiting for a human (never ready, never recommended; release with status <uuid> todo); completed = delivered",
-					"choices": [
-						"todo",
-						"shelved",
-						"completed"
-					]
-				}],
-				"options": [],
-				"group": "dag",
-				"summary": "Set node status"
-			},
-			{
-				"word": "approve",
-				"prog": "dag approve",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID"
-				}],
-				"options": [{
-					"flags": ["--at"],
-					"metavar": "AT",
-					"help": "The moment of the approval (default: now). Written as given, in the record timestamp shape: 2026-10-16T15:13:44.160813Z"
-				}],
-				"group": "dag",
-				"summary": "Record that a human approved one node's delivery"
-			},
-			{
-				"word": "revive",
-				"prog": "dag revive",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID"
-				}],
-				"options": [],
-				"group": "dag",
-				"summary": "Put a shelved node back to todo so it can run again"
-			},
-			{
-				"word": "list",
-				"prog": "dag list",
-				"description": "What is on the graph, one line per node under a status heading: the id a verb takes, the title, and the marks that change what you would do with it — `unassigned` (no line owns this work), `in flight` (a line holds it and its session is out), `light`, `manual`, `checkpoint`. The default listing is the unfinished graph (`todo` and `shelved`, ranked by urgency × importance inside each heading); `completed` nodes are history and stay out of it unless `--all` asks for them, and an explicit `--status` lists whatever it names (`--status completed` is how an unfamiliar UUID in `deps` is checked before it is treated as a dangling ref). `--verbose` is the other answer: the whole structured row per node, dependencies and dependents included, for a caller that means to compute rather than look.",
-				"positionals": [],
-				"options": [
-					{
-						"flags": ["--ready"],
-						"help": "Only show ready nodes (todo, with every dependency completed)"
-					},
-					{
-						"flags": ["--status"],
-						"metavar": "{todo,shelved,completed}",
-						"nargs": "*",
-						"choices": [
-							"todo",
-							"shelved",
-							"completed"
-						],
-						"help": "Filter by status(es): --status todo shelved completed"
-					},
-					{
-						"flags": ["--all", "-a"],
-						"help": "Include `completed` nodes; without it the listing is the unfinished graph (`todo`, `shelved`). An explicit `--status` outranks this flag and the default"
-					},
-					{
-						"flags": ["--verbose", "-v"],
-						"help": "The whole structured row per node, dependencies and dependents included, instead of the thin lines"
-					},
-					{
-						"flags": ["--limit", "-n"],
-						"metavar": "LIMIT",
-						"help": "Max items to output (0 = unlimited)"
-					}
-				],
-				"group": "dag",
-				"summary": "List the graph as thin lines under status headings"
-			},
-			{
-				"word": "info",
-				"prog": "dag info",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID"
-				}],
-				"options": [{
-					"flags": ["--verbose"],
-					"help": "Extended fields"
-				}],
-				"group": "dag",
-				"summary": "Show node details"
-			},
-			{
-				"word": "context",
-				"prog": "dag context",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID"
-				}],
-				"options": [],
-				"group": "dag",
-				"summary": "Show full upstream/downstream context of a node"
-			},
-			{
-				"word": "search",
-				"prog": "dag search",
-				"description": "Two tiers. The default tier matches the title only, in memory: nothing under the node directories is opened, so no spec.md is read. `--verbose` is the deep tier: each candidate's spec.md is read too, every hit says which cell matched (`match: 'title'` / `match: 'spec'`), and a body hit carries a short excerpt around the match — not the whole spec, reading it in full is `dag open`'s business. A candidate whose spec.md is not written yet is skipped in the deep tier, not an error. Both tiers answer in the graph's own order, with the same limit.",
-				"positionals": [{
-					"name": "query",
-					"metavar": "query",
-					"required": true,
-					"help": "Regex pattern (case-insensitive). Always quote: search 'IYL|loading'"
-				}],
-				"options": [
-					{
-						"flags": ["--limit", "-n"],
-						"metavar": "LIMIT",
-						"help": "Max results (0 = unlimited)"
-					},
-					{
-						"flags": ["--verbose"],
-						"help": "Deep tier: also read each candidate's spec.md and match its body; hits say where they matched (title / spec) and body hits carry an excerpt. The default tier matches titles only and opens no file under the node directories"
-					},
-					{
-						"flags": ["--active-only"],
-						"help": "Exclude completed nodes from results"
-					}
-				],
-				"group": "dag",
-				"summary": "Search nodes by regex; titles by default, spec bodies with --verbose"
-			},
-			{
-				"word": "open",
-				"prog": "dag open",
-				"description": null,
-				"positionals": [{
-					"name": "uuid",
-					"metavar": "uuid",
-					"required": true,
-					"help": "Node UUID"
-				}],
-				"options": [],
-				"group": "dag",
-				"summary": "Print absolute spec.md path"
-			},
-			{
-				"word": "validate",
-				"prog": "dag validate",
-				"description": null,
-				"positionals": [],
-				"options": [],
-				"group": "dag",
-				"summary": "Validate graph integrity"
-			},
-			{
-				"word": "help",
-				"prog": "dag help",
-				"description": null,
-				"positionals": [],
-				"options": [],
-				"group": "dag",
-				"summary": "Show the full usage reference"
-			}
-		]
-	},
-	"config": {
-		"word": "config",
-		"prog": "config",
-		"summary": "this machine's and this project's settings",
-		"description": "Every setting is a knob with a kind, and one chain: this node -> this line -> this project -> this machine -> factory default. Narrower layers cover wider ones, and the same name may be stated on several layers at once: the resolution is deterministic, and `list` says which layer each value in force came from -- one layer word for a scalar, and one per host for the one host-keyed kind (`model`), because its entries can come from different layers at once; `describe <key>` says the same for one knob, and `get` prints the value alone. The table is the built-in settings plus every knob the installed plugins declare -- `list` prints it as one JSON document, and a name nobody declares is refused. Not every knob takes every layer: the engine's cells take the layers they declare -- `when_shelved` and `parallel` both take the line layer and the two wide ones (`--cycle <id>`, project, global), so a wide read answers what a line inherits and `--cycle <id>` carries the line's own on top; the line's `model` route takes the line layer and the project layer, so a wide read answers the route this line inherits and `--cycle <id>` carries the line's own on top -- and a plugin's knob takes all four by default. The two file layers are `~/.superworker/config.json` (global: travels with the person and the machine, never generated for you) and `<project>/.superworker/config.json` (travels with the project; `init` lands the starter preset's fields there); the two narrow ones ride on the cycle record and on one node's own `config.json`. `set` stores a value and `unset` drops that one layer's entry -- a switch is turned off by setting `off`, while dropping its entry is `unset`; for a number / integer / word `off` is not a value, and `unset` is the only way off. `set` / `unset` write exactly one layer: the project layer unless --global / --cycle / --node says otherwise.",
-		"dest": "config_command",
-		"commands": [
-			{
-				"word": "list",
-				"prog": "config list",
-				"description": null,
-				"positionals": [],
-				"options": [
-					{
-						"flags": ["--project"],
-						"metavar": "PROJECT",
-						"help": "Project root (default: current directory)"
-					},
-					{
-						"flags": ["--cycle"],
-						"metavar": "CYCLE",
-						"help": "Read this line's layer too (a cycle id): what that line sees, its own policies included"
-					},
-					{
-						"flags": ["--node"],
-						"metavar": "NODE",
-						"help": "Read this node's layer too (a node id): what that node's run sees"
-					},
-					{
-						"flags": ["--global"],
-						"help": "Read the machine layer alone (~/.superworker/config.json): the person's own default, before any project states anything"
-					}
-				],
-				"group": "config",
-				"summary": "Every knob's effective value and its source, as one JSON document"
-			},
-			{
-				"word": "get",
-				"prog": "config get",
-				"description": null,
-				"positionals": [{
-					"name": "key",
-					"dest": "key",
-					"required": true,
-					"help": ""
-				}],
-				"options": [
-					{
-						"flags": ["--project"],
-						"metavar": "PROJECT",
-						"help": "Project root (default: current directory)"
-					},
-					{
-						"flags": ["--cycle"],
-						"metavar": "CYCLE",
-						"help": "Read this line's layer too (a cycle id)"
-					},
-					{
-						"flags": ["--node"],
-						"metavar": "NODE",
-						"help": "Read this node's layer too (a node id)"
-					},
-					{
-						"flags": ["--host"],
-						"metavar": "HOST",
-						"help": "For a host-keyed knob (`model`), resolve the route this host would open on; without it the whole map prints"
-					},
-					{
-						"flags": ["--global"],
-						"help": "Read the machine layer alone (~/.superworker/config.json)"
-					}
-				],
-				"group": "config",
-				"summary": "Print one effective value, and nothing else"
-			},
-			{
-				"word": "set",
-				"prog": "config set",
-				"description": null,
-				"positionals": [{
-					"name": "key",
-					"dest": "key",
-					"required": true,
-					"help": ""
-				}, {
-					"name": "value",
-					"metavar": "value",
-					"required": true
-				}],
-				"options": [
-					{
-						"flags": ["--global"],
-						"help": "Write the global layer (~/.superworker/config.json) instead of the project one"
-					},
-					{
-						"flags": ["--cycle"],
-						"metavar": "CYCLE",
-						"help": "Write this line's layer instead (a cycle id): the value rides on the cycle record, whose one writer takes it"
-					},
-					{
-						"flags": ["--node"],
-						"metavar": "NODE",
-						"help": "Write this node's layer instead (a node id): `.superworker/nodes/<id>/config.json`"
-					},
-					{
-						"flags": ["--host"],
-						"metavar": "HOST",
-						"help": "For a host-keyed knob (`model`), which host's entry this value states: the other hosts' entries are kept. Default: the harness running this command"
-					},
-					{
-						"flags": ["--project"],
-						"metavar": "PROJECT",
-						"help": "Project root (default: current directory)"
-					}
-				],
-				"exclusive": [[
-					"--global",
-					"--cycle",
-					"--node"
-				]],
-				"group": "config",
-				"summary": "Write one value into exactly one layer (the project layer by default)"
-			},
-			{
-				"word": "describe",
-				"prog": "config describe",
-				"description": "One scope's knobs in force, and the guides that hold here. With no keys: every knob active in the named scope -- its kind and legal values, factory default, accepted layers, and the value in force with the layer it came from. A knob's one-line meaning is the half a caller asking for a value already has (the skill that sent the read carries it), so the default answer leaves it out and `--verbose` adds it back, with the summaries beside the guides. Dormant knobs stay out of it (a host-disabled plugin's: its knobs are known but dormant, answered by name or listed with --all under the mark, never printed unprompted; a plugin whose `requires` parent is off, so `code = off` hides `test_tier` / `doc_sync`; `on_review_limit` under `node_review_rounds = 0`), while the top switch itself (`code`, `node_review_rounds`, `worktree_mode`) stays listed whatever it reads. Naming keys answers exactly those, and every knob the named scope's chain carries can be named -- `--node` takes all four layers, `--cycle` three, a wide read the two the write verbs reach; an unknown key is refused, and a named key dormant here prints marked `(inactive: ...)` -- a host-disabled plugin's knob answers the same way, the reason naming the disabled plugin. `--all` lists every known knob. The `guides:` block at the end names the absolute paths of the guides in force for the session reading them (a role card declared for a subagent is not among them); none in force, no block.",
-				"positionals": [{
-					"name": "key",
-					"dest": "key",
-					"required": false,
-					"nargs": "*",
-					"help": "The knob(s) to describe; unknown names are refused"
-				}],
-				"options": [
-					{
-						"flags": ["--project"],
-						"metavar": "PROJECT",
-						"help": "Project root (default: current directory)"
-					},
-					{
-						"flags": ["--cycle"],
-						"metavar": "CYCLE",
-						"help": "Read this line's layer too (a cycle id): what that line sees, its own policies included"
-					},
-					{
-						"flags": ["--node"],
-						"metavar": "NODE",
-						"help": "Read this node's layer too (a node id): what that node's run sees"
-					},
-					{
-						"flags": ["--global"],
-						"help": "Read the machine layer alone (~/.superworker/config.json): the person's own default, before any project states anything"
-					},
-					{
-						"flags": ["--all"],
-						"help": "List every known knob, the dormant ones marked (inactive: ...)"
-					},
-					{
-						"flags": ["--verbose"],
-						"help": "Add each knob's one-line meaning, and the summaries beside the guides"
-					}
-				],
-				"exclusive": [[
-					"--global",
-					"--cycle",
-					"--node"
-				]],
-				"group": "config",
-				"summary": "One scope's knobs in force (type, default, layers, value and source), plus the guides that hold; --verbose adds the meanings"
-			},
-			{
-				"word": "unset",
-				"prog": "config unset",
-				"description": null,
-				"positionals": [{
-					"name": "key",
-					"dest": "key",
-					"required": true,
-					"help": ""
-				}],
-				"options": [
-					{
-						"flags": ["--global"],
-						"help": "Drop it from the global layer instead of the project one"
-					},
-					{
-						"flags": ["--cycle"],
-						"metavar": "CYCLE",
-						"help": "Drop it from this line's layer instead (a cycle id)"
-					},
-					{
-						"flags": ["--node"],
-						"metavar": "NODE",
-						"help": "Drop it from this node's layer instead (a node id)"
-					},
-					{
-						"flags": ["--host"],
-						"metavar": "HOST",
-						"help": "For a host-keyed knob (`model`), drop only this host's entry: the other hosts keep the routes they were given"
-					},
-					{
-						"flags": ["--project"],
-						"metavar": "PROJECT",
-						"help": "Project root (default: current directory)"
-					}
-				],
-				"exclusive": [[
-					"--global",
-					"--cycle",
-					"--node"
-				]],
-				"group": "config",
-				"summary": "Drop one override, letting the next wider layer take over again"
-			}
-		]
-	},
-	"session": {
-		"word": "session",
-		"prog": "session",
-		"summary": "a node's own conversations, which live on this machine",
-		"description": "A session id is machine-local -- a conversation lives on the machine that opened it -- so the ids live in `.superworker/meta/sessions/<node id>.json` instead of on the record: guaranteed dead on another machine, and impossible to tell apart from \"that session was deleted here\". `show` reads one node's note, and `list` reads every note this machine holds (keyed by node id, for a panel).",
-		"dest": "session_command",
-		"commands": [{
-			"word": "show",
-			"prog": "session show",
-			"description": null,
-			"positionals": [{
-				"name": "node",
-				"metavar": "node",
-				"required": true,
-				"help": "Node id, or as much of its start as names one node"
-			}],
-			"options": [{
-				"flags": ["--json"],
-				"help": "Print raw JSON"
-			}, {
-				"flags": ["--project"],
-				"metavar": "PROJECT",
-				"help": "Project root (default: current directory)"
-			}],
-			"group": "session",
-			"summary": "One node's note: its discussion, and the sessions that ran it"
-		}, {
-			"word": "list",
-			"prog": "session list",
-			"description": null,
-			"positionals": [],
-			"options": [{
-				"flags": ["--json"],
-				"help": "Print raw JSON"
-			}, {
-				"flags": ["--project"],
-				"metavar": "PROJECT",
-				"help": "Project root (default: current directory)"
-			}],
-			"group": "session",
-			"summary": "Every note this machine holds, keyed by node id"
-		}]
-	}
-};
-const commandRows = COMMANDS;
-const groupRows = GROUPS;
-const tableTop = TOP;
-/** Every leaf row, keyed the way a line spells it: a top-level verb by its word, a group's verb as `"<group> <verb>"`. */
-const everyRow = {
-	...commandRows,
-	...Object.fromEntries(Object.entries(groupRows).flatMap(([group, row]) => (row.commands ?? []).map((command) => [`${group} ${command.word}`, command])))
-};
-// src/words/core-words.ts
-/**
-* The words the core answers itself, worked out from the one word table instead of copied: the verbs
-* and group names the table's top carries, the two words about this process (`doctor`, `version`),
-* and the help word.
-*
-* A second copy of this list is how a plugin word the core really answers (`plan`, `cycle`) could
-* stay in the routing table while the router's own table answers it first — swallowed in silence,
-* never reported by doctor. One reader, one answer.
-*
-* Only the table's top is read here, never a single row: a row carries prose (descriptions, help), and
-* the host build inlines this layer into its own product — the words of the set are wanted, the prose
-* of four hundred rows is not.
-*/
-/** The words about this checkout itself, as the listing prints them: word, its `--help` form, one line of sense. */
-const CORE_SELF_VERBS = [[
-	"doctor",
-	"doctor [--fix]",
-	"read the health of this checkout and this project"
-], [
-	"version",
-	"version",
-	"print the version and where this checkout lives"
-]];
-/** The words this layer answers before it consults any table: the listing and the two help flags. */
-const CORE_HELP_WORDS = [
-	"-h",
-	"--help",
-	"help"
-];
-/** The words the core answers itself: the table's verbs and groups, the two words about this process, and the help word. */
-const CORE_COMMAND_WORDS = /* @__PURE__ */ new Set([
-	...TOP.verbs,
-	...TOP.groups,
-	...CORE_SELF_VERBS.map(([word]) => word),
-	"help"
-]);
-// src/listing.ts
-/**
-* The one shape a listing of records takes: a status group's header with its count, and the rows
-* under it, each row a few cells joined by two spaces. The rule lives here rather than in each word
-* because two records (`dag list`, `issue list`) answer the same question — "what is in here" — and
-* a reader should not have to learn two shapes; what a row's cells are stays the record's own.
-*/
-/** The two-space gap between one row's cells, and the indent that puts a row under its header. */
-const CELL_GAP = "  ";
-const ROW_INDENT = "  ";
-/**
-* One listing as text: each non-empty group's header with its count, then its rows. A group with no
-* rows leaves nothing at all — an empty heading would say a status exists here when nothing carries
-* it. Nothing to print answers the empty string, so the word that called this decides what a caller
-* reads instead of being handed a heading it did not ask for.
-*/
-function renderListing(groups) {
-	const lines = [];
-	for (const group of groups) {
-		if (group.rows.length === 0) continue;
-		if (group.header !== "") lines.push(`${group.header} (${group.rows.length})`);
-		for (const row of group.rows) {
-			const cells = row.filter((cell) => cell !== "");
-			if (cells.length === 0) continue;
-			lines.push(`${ROW_INDENT}${cells.join(CELL_GAP)}`);
-		}
-	}
-	return lines.length === 0 ? "" : `${lines.join(EOL)}${EOL}`;
 }
 /** Where the word column opens. */
 const MARGIN = 2;
@@ -8870,7 +6889,7 @@ function declarationAt(path) {
 		try {
 			const read = await readJsonFile(path, `${basename(dirname(path))}/${PLUGIN_DECLARATION_NAME}`);
 			const value = read.kind === "present" ? read.value : null;
-			return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
+			return isJsonObject(value) ? value : null;
 		} catch {
 			return null;
 		}
@@ -8900,7 +6919,7 @@ function pluginBase() {
 			}
 			if (read.kind !== "present") return null;
 			const value = read.value;
-			return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
+			return isJsonObject(value) ? value : null;
 		},
 		nowMicro: () => nowMicro(),
 		nowSeconds: () => nowSeconds(),
@@ -8924,7 +6943,7 @@ function pluginBase() {
 			}
 			return {
 				path,
-				fork: (value !== null && typeof value === "object" && !Array.isArray(value) ? value : {}).fork === true
+				fork: (isJsonObject(value) ? value : {}).fork === true
 			};
 		},
 		readRouteSession: async (root, cycleId) => {
@@ -9048,6 +7067,1079 @@ function warnLine(name, what, detail) {
 function doorWarningLine(plugin, failure) {
 	return warnLine(plugin, failure.what, failure.detail);
 }
+// src/plugins/guides.ts
+/**
+* A declared guide's one resolution: the `{lang}` placeholder in a declaration's path cell, the two
+* shipped fallback languages underneath, and the first language whose file is really on disk. The
+* wanted language comes first when a caller states one (the host hands its own default), then the
+* fallbacks in their own order — so a guide declared `docs/{lang}/code.md` resolves to the wanted
+* language's copy when it exists, and to the fallbacks' otherwise; a path without the placeholder is
+* one file, there or not. Every reader of a declared guide asks here, so the missing-file sentence
+* (`folderProblems`, which doctor reports) and the words layer's resolved paths cannot disagree
+* about what `{lang}` means.
+*/
+/** The languages a `{lang}` path falls back through, in the order they are tried. */
+const GUIDE_LANGUAGES = ["zh", "en"];
+/** The languages one resolution tries: the caller's wanted language first when it states one, then the fallbacks, without a repeat. */
+function guideLanguages(wanted) {
+	const order = [...wanted === void 0 || wanted === "" ? [] : [wanted], ...GUIDE_LANGUAGES];
+	return [...new Set(order)];
+}
+/** The relative paths one declaration path names, every fallback spelled: what the doctor's sentence lists when none is on disk. */
+function guideRelativeCandidates(path) {
+	const segments = path.split(/[\\/]/);
+	if (!segments.includes("{lang}")) return [segments.join("/")];
+	return GUIDE_LANGUAGES.map((lang) => segments.map((segment) => segment === "{lang}" ? lang : segment).join("/"));
+}
+/** The absolute path of one declared guide, wanted language first; undefined when no language of it is on disk. */
+function resolveGuidePath(folder, path, wanted) {
+	const segments = path.split(/[\\/]/);
+	if (!segments.includes("{lang}")) {
+		const candidate = join(folder, ...segments);
+		return isFileThere(candidate) ? candidate : void 0;
+	}
+	for (const lang of guideLanguages(wanted)) {
+		const candidate = join(folder, ...segments.map((segment) => segment === "{lang}" ? lang : segment));
+		if (isFileThere(candidate)) return candidate;
+	}
+}
+// src/plugins/tables.ts
+/**
+* The merged tables: the declarations read the same way by every reader — command words, metric method
+* names, knobs, readings, and the listing. The merged settings list and the listing walk the same
+* `knobSpecOf` gate, so the two never disagree about which cells are really knobs.
+*/
+/** The command words one plugin declares, with both shape and description in place, in declaration order. */
+function commandsOf(folder) {
+	const decl = declOf(folder);
+	if (decl === null) return [];
+	const out = [];
+	for (const [key, raw] of Object.entries(group(decl, "commands"))) {
+		const cell = cellOf(raw);
+		if (cell === null) continue;
+		const summary = cell.summary;
+		if (isOneWord(key) && typeof summary === "string" && summary.trim() !== "" && !out.includes(key)) out.push(key);
+	}
+	return out;
+}
+/** The skill method names the metrics of a declaration name, in declaration order. */
+function methodsOf(folder) {
+	const decl = declOf(folder);
+	if (decl === null) return [];
+	const out = [];
+	for (const raw of Object.values(group(decl, "metrics"))) {
+		const method = cellOf(raw)?.method;
+		if (typeof method === "string" && method.trim() !== "" && !out.includes(method)) out.push(method);
+	}
+	return out;
+}
+/**
+* One declared knob cell folded into a settings cell, or null when it cannot be honoured — kind outside
+* the known kinds, or a default not of its own kind or under its own floor. The one gate both the merged
+* table and the listing go through.
+*/
+function knobSpecOf(raw) {
+	const cell = cellOf(raw);
+	if (cell === null) return null;
+	const kind = cell.kind;
+	if (!isKnownKind(kind)) return null;
+	const values = wordsCell(cell.values);
+	if (!defaultFits(kind, cell.default, values)) return null;
+	const floor = kind === "count" ? floorCell(cell.floor) : void 0;
+	if (floor !== void 0 && typeof cell.default === "number" && cell.default < floor) return null;
+	const spec = {
+		kind,
+		default: cell.default,
+		summary: typeof cell.summary === "string" ? cell.summary : "",
+		...floor !== void 0 ? { floor } : {}
+	};
+	if (values !== void 0) spec.values = values;
+	const layers = layerCell(cell.layers);
+	if (layers !== null) spec.layers = layers;
+	return spec;
+}
+/**
+* The declared knobs, merged into one table in folder order: on a name collision the first one is kept,
+* and a broken cell does not enter. A broken cell is a declaration problem, so the plugin it belongs to
+* is not usable and takes no part at all; doctor says which cell and why.
+*/
+function declaredKnobSpecs(folders) {
+	const out = {};
+	for (const folder of folders) {
+		const decl = declOf(folder);
+		if (decl === null) continue;
+		for (const [key, raw] of Object.entries(group(decl, "knobs"))) {
+			if (Object.hasOwn(out, key)) continue;
+			const spec = knobSpecOf(raw);
+			if (spec === null) continue;
+			out[key] = spec;
+		}
+	}
+	return out;
+}
+function knobOwnerOf(folders, knob) {
+	for (const folder of folders) if (Object.hasOwn(group(declOf(folder) ?? {}, "knobs"), knob)) return folder.name;
+	return "?";
+}
+/** A declared knob colliding with a built-in setting name: the built-in cell stays in place and the declared one can never be read — doctor says this out loud. */
+function shadowedKnobs(folders) {
+	const out = [];
+	for (const name of Object.keys(declaredKnobSpecs(folders))) if (Object.hasOwn(BUILTIN_KNOBS, name)) {
+		const owner = knobOwnerOf(folders, name);
+		out.push(`plugin ${JSON.stringify(owner)} declares the knob ${JSON.stringify(name)}, which is already a built-in setting: the built-in cell stays in force, so the declared one can never be read -- give it a name of its own`);
+	}
+	return out;
+}
+/**
+* The reading sources one declaration claims, as the name plus the implementation function that computes
+* it, in declaration order. The usable claims only (the same table `readingsOf` draws on): the doctor names
+* the rest, and a claim it names is not a source here either.
+*/
+function sourcesOf(folder) {
+	const decl = declOf(folder);
+	if (decl === null) return [];
+	return Object.entries(sourceCells(decl)).map(([name, cell]) => ({
+		name,
+		by: cell.by
+	}));
+}
+function knobLine(name, spec) {
+	const details = [];
+	if (spec.values !== void 0 && spec.values.length > 0) details.push(`one of ${spec.values.join(" / ")}`);
+	if (spec.kind === "count" && (spec.floor ?? 0) > 0) details.push(`${spec.floor} and up`);
+	const stated = spec.default;
+	if (stated !== null && stated !== void 0 && stated !== "" && typeof stated !== "function") details.push(`default ${String(stated)}`);
+	return `${name} (${`${spec.kind}${details.length > 0 ? `: ${details.join(", ")}` : ""}`})${spec.summary === "" ? "" : ` — ${spec.summary}`}`;
+}
+/**
+* The listing of the installed plugins, one block per folder in folder order. A knob whose cell cannot be
+* honoured never enters (the one `knobSpecOf` gate, as in the merged settings list), and a name an earlier
+* folder already holds is not printed twice. Everything shown is data the declaration owns, which is why a
+* listing answers "how does this plugin work" without running any of it.
+*/
+function pluginListing(folders, skillsOf) {
+	const out = [];
+	const held = /* @__PURE__ */ new Set();
+	for (const folder of folders) {
+		const decl = declOf(folder);
+		const summary = typeof decl?.summary === "string" ? decl.summary.trim() : "";
+		out.push(`  · ${folder.name}${summary === "" ? "" : ` — ${summary}`}`);
+		if (decl !== null) {
+			let lead = "      knobs: ";
+			for (const [key, raw] of Object.entries(group(decl, "knobs"))) {
+				if (held.has(key)) continue;
+				const spec = knobSpecOf(raw);
+				if (spec === null) continue;
+				held.add(key);
+				out.push(lead + knobLine(key, spec));
+				lead = "             ";
+			}
+		}
+		const requires = decl?.requires;
+		if (Array.isArray(requires) && requires.length > 0) out.push(`      requires: ${requires.filter((word) => typeof word === "string").join(", ")}`);
+		const methods = methodsOf(folder);
+		if (methods.length > 0) out.push(`      methods: ${methods.join(", ")}`);
+		const sources = sourcesOf(folder);
+		if (sources.length > 0) out.push(`      sources: ${sources.map((cell) => `${cell.name} (computed by ${cell.by}())`).join(", ")}`);
+		const commands = commandsOf(folder);
+		if (commands.length > 0) out.push(`      commands: ${commands.join(", ")}`);
+		const skills = skillsOf(folder);
+		if (skills.length > 0) out.push(`      skills: ${skills.join(", ")}`);
+	}
+	return out;
+}
+/**
+* Every reading key some declaration names, served or not — the raw side of `readingsOf`, which keeps only
+* the usable ones. The ticket fallback needs both sides: an undeclared key is the ticket's own number, while
+* a declared key whose source nobody serves is no number at all (`doctor` reports the claim).
+*/
+function declaredReadingKeys(folders) {
+	const out = /* @__PURE__ */ new Set();
+	for (const folder of folders) {
+		const decl = declOf(folder);
+		if (decl === null) continue;
+		for (const key of Object.keys(group(decl, "readings"))) out.add(key);
+	}
+	return out;
+}
+/** The merged reading table: declaration order, folder order; a reading whose source is neither the core's nor one it claims is taken off (doctor reports it). */
+function readingsOf(folders) {
+	const out = [];
+	for (const folder of folders) {
+		const decl = declOf(folder);
+		if (decl === null) continue;
+		const claims = sourceCells(decl);
+		const served = servedSources(decl);
+		for (const [key, raw] of Object.entries(group(decl, "readings"))) {
+			const cell = cellOf(raw);
+			if (cell === null) continue;
+			const source = cell.source;
+			if (typeof source !== "string" || !served.includes(source)) continue;
+			out.push({
+				plugin: folder.name,
+				key,
+				source,
+				by: claims[source]?.by ?? "",
+				ask: typeof cell.ask === "string" ? cell.ask : "",
+				whenKnob: typeof cell.when_knob === "string" ? cell.when_knob : ""
+			});
+		}
+	}
+	return out;
+}
+/**
+* The declared guides of one folder, usable paths only (the same `usableFiles` gate `files` goes through):
+* a path that leaves the folder is the declaration's problem to name, and no reader of this table sees it.
+* `whenKnob` keeps its word as written, because the gate that judges it lives with the resolved settings chain.
+*/
+function guidesOf(folder) {
+	const decl = declOf(folder);
+	if (decl === null) return [];
+	const out = [];
+	for (const [key, raw] of Object.entries(group(decl, "guides"))) {
+		const cell = cellOf(raw);
+		if (cell === null) continue;
+		const path = cell.path;
+		if (typeof path !== "string" || !usableFiles([path]).includes(path)) continue;
+		out.push({
+			plugin: folder.name,
+			key,
+			path,
+			whenKnob: typeof cell.when_knob === "string" ? cell.when_knob : "",
+			reader: guideReaderOf(cell),
+			summary: typeof cell.summary === "string" ? cell.summary : ""
+		});
+	}
+	return out;
+}
+// src/ledgermerge/generic.ts
+/**
+* The shared foundation of the three-way merge: the three-way decision, the field-by-field walk of one record, the
+* entry-by-entry walk of one table, the union rules of append-style records, and the two questions "which record is
+* this" and "how does a decision get said out loud".
+*
+* Nothing here knows the fields of any one record; the engines beside it are the ones that recognise fields.
+* The one table of every record the driver handles (`RECORD_KINDS`) lives here, so "which record is this", "what is
+* it called" and "where does it land" are read from one row each, not spelled out again in every arm that asks.
+*
+* The decision reading (fixed point by point):
+*
+*   ours == theirs          both sides agree, take it, not a problem
+*   ours == base            only the other side changed it, take the other side
+*   theirs == base          only this side changed it, take this side
+*   both changed, differently  `UNDECIDED`, the engine sets the rule, and with no rule it records a conflict for a
+*                              person to judge
+*
+* A record becomes a problem only when both sides changed the same field to two different values: a field only one
+* side touched is asked about by nobody.
+*/
+/**
+* The file name of the one record the driver merges that this engine no longer owns: the standing user
+* instruction account belongs to its own plugin folder (`plugins/instruction/`), which writes it and keeps
+* its lock, so the engine's own layout module does not name it. The driver still has to recognise the file
+* it is called on, and that spelling lives here, beside the kind table that reads it.
+*/
+const INSTRUCTIONS_FILE_NAME = "instructions.json";
+/** The kind words of a record: graph (nodes) / lines / instructions / handoff ticket. */
+const KIND_IDEAS = "ideas";
+const KIND_STATE = "state";
+const KIND_INSTRUCTIONS = "instructions";
+const KIND_SIGNAL = "signal";
+/**
+* The fifth kind, and the one rule it carries: a record nobody named, recognised by the one shape the driver
+* can merge without knowing whose record it is — one collection key, every entry carrying its own `id` — joined
+* on that id.
+*
+* The word is also the merge strategy a plugin may state in its declaration (`plugins/types.ts`): the two are
+* one rule seen from two sides, so the declaration vocabulary reads this constant instead of spelling it again.
+*/
+const KIND_BY_ENTRY = "by-entry";
+/**
+* The merge strategies this driver implements, in the order they are named to a person. A plugin declaration
+* may name one of these and nothing else; a strategy that is not here is one the driver has no rule for.
+*/
+const MERGE_STRATEGIES = [KIND_BY_ENTRY];
+const RECORD_KINDS = [
+	{
+		kind: KIND_IDEAS,
+		fileName: IDEAS_FILE_NAME,
+		collectionKey: "nodes",
+		entryLabel: (key) => `Node ${key.slice(0, 8)}`,
+		shapedLike: (data) => "nodes" in data
+	},
+	{
+		kind: KIND_STATE,
+		fileName: STATE_FILE_NAME,
+		collectionKey: "cycles",
+		entryLabel: (key) => `cycle '${key}'`,
+		shapedLike: (data) => "cycles" in data
+	},
+	{
+		kind: KIND_INSTRUCTIONS,
+		fileName: INSTRUCTIONS_FILE_NAME,
+		collectionKey: "instructions",
+		entryLabel: (key) => `instruction ${key}`,
+		shapedLike: (data) => "instructions" in data
+	},
+	{
+		kind: KIND_SIGNAL,
+		fileName: null,
+		collectionKey: null,
+		entryLabel: () => "note",
+		shapedLike: (data) => Boolean(data["status"]) && ("timestamp" in data || "outputs" in data)
+	},
+	{
+		kind: KIND_BY_ENTRY,
+		fileName: null,
+		collectionKey: null,
+		entryLabel: (key) => `entry ${key}`,
+		shapedLike: (data) => entryTableKey(data) !== null
+	}
+];
+/** The row of one kind; every `MergeKind` has one (a missing row is a programming error, not a record a person wrote). */
+function kindRow(kind) {
+	const row = RECORD_KINDS.find((each) => each.kind === kind);
+	if (row === void 0) throw new Error(`merge-ledger: no table row for ${String(kind)}`);
+	return row;
+}
+/** This key is not in the record at all. JSON's null is a legitimate value (`cycle` and `resolved_at` are null most of the time). */
+const MISSING = Symbol("superworker.merge.missing");
+/** One side deleted this entry: it only appears as a value on a conflict line. */
+const DELETED = Symbol("superworker.merge.deleted");
+/** The "cannot tell" the three-way decision hands back. It, too, must not be mixed up with null. */
+const UNDECIDED = Symbol("superworker.merge.undecided");
+/**
+* Which record a path is, recognised by file name.
+*
+* `name` is git's `%P` (the path in the repository, carried as the fourth argument by the driver configuration) or
+* the real path when a person runs it by hand. Handoff tickets are kept in `signals/<line>/<node>.json`, recognised
+* by directory name.
+*/
+function kindOf(name) {
+	if (name === null || name === void 0 || name === "") return null;
+	const parts = splitPosixSlashes(String(name));
+	const base = parts[parts.length - 1] ?? "";
+	for (const row of RECORD_KINDS) if (row.fileName !== null && base === row.fileName) return row.kind;
+	if (base.endsWith(".json") && parts.slice(0, -1).includes("signals")) return KIND_SIGNAL;
+	return null;
+}
+/**
+* The record's own shape, for the occasions when there is no file name to recognise.
+*
+* Under git there often is no name: `%O`/`%A`/`%B` are its temporary files. The three collection files each carry
+* that collection key, so they cannot be mistaken; a handoff ticket is the record that "has a status and no
+* collection underneath"; and the last row is the shape the driver can merge without knowing whose record it is
+* (one collection key of `id`-carrying entries, see `entryTableKey`). Everything else is refused, not guessed.
+*
+* The tables are asked first: a collection key is a stronger signature than a ticket's own shape, so a ticket-shaped
+* side does not name a record that another side says is a table. The fallback is asked last of all: a shape somebody
+* else's own row recognises is never merged as an anonymous table.
+*/
+function kindFromShape(...sides) {
+	for (const data of sides) {
+		if (!isRecord(data)) continue;
+		for (const row of RECORD_KINDS) if (row.collectionKey !== null && row.shapedLike(data)) return row.kind;
+	}
+	for (const data of sides) {
+		if (!isRecord(data)) continue;
+		for (const row of RECORD_KINDS) if (row.collectionKey === null && row.shapedLike(data)) return row.kind;
+	}
+	return null;
+}
+/**
+* The one collection key of a record the four named kinds do not recognise, or null when its shape is not the one
+* this driver merges anonymously.
+*
+* The shape: a JSON object with one key holding a **collection of entries, and every entry carrying its own `id`**
+* (a non-empty string). Either spelling of a collection is this shape — a list of entries, or a table keyed by the
+* id that each entry repeats under it (the issue pool is laid down as a table). That is as far as the driver can
+* see: which table it is, what an entry means and whether a missing entry was deleted are all things only the
+* record's owner knows, and this rule asks about none of them (see `entries.ts`).
+*
+* One collection does not read as this shape when its table key is not the `id` the entry carries: the file then
+* names one row twice and differently, and the driver cannot tell which of the two its owner addresses rows by.
+*
+* Two collections do not read as this shape either (which table would the record be?), and neither does an empty
+* one (nothing in the file says what it is): the driver refuses those, it does not guess.
+*/
+function entryTableKey(data) {
+	if (!isRecord(data)) return null;
+	let found = null;
+	for (const [key, value] of Object.entries(data)) {
+		if (!isEntryTable(value)) continue;
+		if (found !== null) return null;
+		found = key;
+	}
+	return found;
+}
+function entryShapeOf(base, ours, theirs) {
+	const reading = {
+		key: null,
+		base: entryTableKey(base),
+		ours: entryTableKey(ours),
+		theirs: entryTableKey(theirs)
+	};
+	const named = [.../* @__PURE__ */ new Set([
+		reading.base,
+		reading.ours,
+		reading.theirs
+	])].filter((key) => key !== null);
+	return {
+		...reading,
+		key: named.length === 1 ? named[0] : null
+	};
+}
+/** The `id` one entry carries (a non-empty string), or null when it carries none this driver could join on. */
+function entryIdOf(entry) {
+	if (!isRecord(entry)) return null;
+	const id = entry["id"];
+	return typeof id === "string" && id !== "" ? id : null;
+}
+/**
+* Whether one field is a collection of entries that each carry their own `id`: a list, or a table keyed by that id.
+*
+* A table key repeats the entry's own `id`, so the two are one identity said twice. When they disagree the file
+* states two identities for one row; keying the merged result by the entry's `id` would then rename a row of a
+* record the driver does not own, so that shape is not this one at all and is refused with the rest.
+*/
+function isEntryTable(value) {
+	if (Array.isArray(value)) return value.length > 0 && value.every((entry) => entryIdOf(entry) !== null);
+	if (!isRecord(value)) return false;
+	const rows = Object.entries(value);
+	return rows.length > 0 && rows.every(([key, entry]) => entryIdOf(entry) === key);
+}
+/** The verdict of one merge: the decisions said to a person (the ones `--dry-run` prints) and the conflict lines (which always go to stderr). */
+var MergeReport = class {
+	kind;
+	path;
+	decisions = [];
+	conflicts = [];
+	constructor(kind, path) {
+		this.kind = kind;
+		this.path = displayPath(path);
+	}
+	/**
+	* The record's own file name, taken off the path git gave. The named records answer with the name the kind
+	* table holds; a record recognised by its shape alone has none, and a conflict line still has to say which file
+	* a person should open.
+	*/
+	get name() {
+		const parts = this.path.split("/");
+		return parts[parts.length - 1] ?? "?";
+	}
+	decide(what) {
+		this.decisions.push(`  ${what}`);
+	}
+	conflict(entry, field, ours, theirs, note = "") {
+		const tail = note ? ` (${note})` : "";
+		this.conflicts.push(`merge-ledger: conflict [${this.path}] ${entry} field ${field}: ours=${fmt(ours)} theirs=${fmt(theirs)}${tail}`);
+	}
+};
+/** How a path is spelled in the verdict: forward slashes, a question mark by default. */
+function displayPath(path) {
+	return path ? toPosixSlashes(String(path)) : "?";
+}
+/** How a value is said on a conflict line: a missing key, a deletion, or its JSON. */
+function fmt(value) {
+	if (value === MISSING) return "<no such field>";
+	if (value === DELETED) return "<deleted on this side>";
+	const text = JSON.stringify(value) ?? String(value);
+	return text.length <= 120 ? text : `${text.slice(0, 117)}...`;
+}
+/** The name of one record on a conflict line. */
+function entryLabel(kind, key) {
+	return kindRow(kind).entryLabel(key);
+}
+/** A JSON object: records and entries both look like this (arrays and null are counted separately). */
+function isRecord(value) {
+	return isJsonObject(value);
+}
+/** Use a record as a dictionary: hand back an empty record when there is no object in hand. */
+function asRecord(value) {
+	return isRecord(value) ? value : {};
+}
+/** Take one field; when the key is not there it is `MISSING` (an explicit null is a legitimate value). */
+function get(obj, key) {
+	if (!isRecord(obj)) return MISSING;
+	return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : MISSING;
+}
+/** Whether two on-disk values are equal: objects and arrays are compared by content, and key order is not a difference. */
+function sameValue(a, b) {
+	if (a === b) return true;
+	if (a === MISSING || b === MISSING || a === DELETED || b === DELETED) return false;
+	if (Array.isArray(a) || Array.isArray(b)) {
+		if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+		return a.every((item, index) => sameValue(item, b[index]));
+	}
+	if (isRecord(a) && isRecord(b)) {
+		const aKeys = Object.keys(a);
+		if (aKeys.length !== Object.keys(b).length) return false;
+		return aKeys.every((key) => Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]));
+	}
+	return false;
+}
+/**
+* The first half every engine shares: `UNDECIDED` means the two sides really did change the same field to two
+* values. A field only one side changed is asked about by nobody.
+*/
+function threeWay(baseValue, oursValue, theirsValue) {
+	if (sameValue(oursValue, theirsValue)) return oursValue;
+	if (sameValue(oursValue, baseValue)) return theirsValue;
+	if (sameValue(theirsValue, baseValue)) return oursValue;
+	return UNDECIDED;
+}
+/** Text comparison: timestamps and ids are ASCII, so comparing by code point is comparing as strings. */
+function compareText(left, right) {
+	if (left === right) return 0;
+	return left < right ? -1 : 1;
+}
+/** The merged key order: this side's order, followed by the keys only the other side has. */
+function keyOrder(...objs) {
+	const out = [];
+	for (const obj of objs) {
+		if (!isRecord(obj)) continue;
+		for (const key of Object.keys(obj)) if (!out.includes(key)) out.push(key);
+	}
+	return out;
+}
+/**
+* The union of two list-shaped cells: ours kept whole and in order, then every entry of theirs that
+* ours does not already hold. `same` is the one judgement of "already holds" the caller states — a
+* set of ids compares by identity, a list of arbitrary values compares by value (`sameValue`) — so
+* the rule "ours all stay, theirs appends what is new" is written once instead of once per record.
+*/
+function unionList(ours, theirs, same) {
+	const out = [...ours];
+	for (const entry of theirs) if (!out.some((kept) => same(kept, entry))) out.push(entry);
+	return out;
+}
+/**
+* One record, field by field.
+*
+* `resolve` judges one ordinary field; a field it answers `MISSING` for is absent by design: either one side
+* deleted the key, or the rule declined to judge it.
+*/
+function mergeMapping(base, ours, theirs, resolve) {
+	const out = Object.create(null);
+	for (const key of keyOrder(ours, theirs)) {
+		const value = resolve(key, get(base, key), get(ours, key), get(theirs, key));
+		if (value !== MISSING) out[key] = value;
+	}
+	return out;
+}
+/**
+* One table read as "identity → entry".
+*
+* `identity` says how one entry's own identity is taken — the one cell each record fills in (lines and instructions
+* read `id`, the graph also accepts a hand-written `uuid`). An entry with no identity (`undefined`, `null` or the
+* empty string) is left out: an identity that addresses nothing must not land in the merged result as a row keyed by
+* nothing. A hand-written mapping is taken as it is, its own keys being the identities.
+*/
+function indexBy(items, identity) {
+	const out = /* @__PURE__ */ new Map();
+	if (isRecord(items)) {
+		for (const [key, entry] of Object.entries(items)) out.set(key, entry);
+		return out;
+	}
+	if (Array.isArray(items)) for (const entry of items) {
+		if (!isRecord(entry)) continue;
+		const id = identity(entry);
+		if (id === void 0 || id === null || id === "") continue;
+		out.set(String(id), entry);
+	}
+	return out;
+}
+/**
+* One table, three-way merged entry by entry: the union of keys, keeping this side's order.
+*
+* A key only one side has is taken whole from that side — there is no field on the other side to compare.
+*
+* `propagateDelete` decides **what an absence means**. With it off (the anonymous `by-entry` fallback) an
+* absence is "this side never had it": the entry comes back, because the generic driver cannot know whether
+* the record's owner has a delete command, so reviving it costs nothing. With it on (the graph, lines, and
+* instructions: `dag rm`, `cycle rm`, `instruction rm`) base decides:
+*
+*   base has it, one side deleted it, the other left it alone   -> deleted (not in the result)
+*   base has it, one side deleted it, the other edited it       -> a conflict (delete vs edit)
+*   base never had it                                           -> the side that has it added it
+*   both sides deleted it                                       -> deleted
+*/
+function mergeEntries(base, ours, theirs, report, resolveEntry, indexOf, propagateDelete = false) {
+	const baseIndex = indexOf(base);
+	const oursIndex = indexOf(ours);
+	const theirsIndex = indexOf(theirs);
+	const merged = /* @__PURE__ */ new Map();
+	const keys = [...oursIndex.keys()];
+	for (const key of theirsIndex.keys()) if (!oursIndex.has(key)) keys.push(key);
+	for (const key of keys) {
+		const label = entryLabel(report.kind, key);
+		if (oursIndex.has(key) && theirsIndex.has(key)) merged.set(key, resolveEntry(label, baseIndex.get(key), oursIndex.get(key), theirsIndex.get(key), report));
+		else if (oursIndex.has(key)) keepOrDelete(merged, key, label, baseIndex, oursIndex.get(key), report, propagateDelete, true);
+		else keepOrDelete(merged, key, label, baseIndex, theirsIndex.get(key), report, propagateDelete, false);
+	}
+	if (propagateDelete) {
+		for (const key of baseIndex.keys()) if (!oursIndex.has(key) && !theirsIndex.has(key)) report.decide(`${entryLabel(report.kind, key)}: both sides deleted it -> drop it from the result`);
+	}
+	return merged;
+}
+/** An entry only one side has: either an addition, or a deletion the other side has to answer. */
+function keepOrDelete(merged, key, label, baseIndex, survivor, report, propagateDelete, oursSide) {
+	const side = oursSide ? "ours" : "theirs";
+	const other = oursSide ? "theirs" : "ours";
+	const fromBase = baseIndex.get(key);
+	if (!propagateDelete || fromBase === void 0) {
+		report.decide(`${label}: only ${side} has it -> take ${side}`);
+		merged.set(key, survivor);
+		return;
+	}
+	if (sameValue(survivor, fromBase)) {
+		report.decide(`${label}: ${other} deleted it, ${side} left it alone -> deleted (drop it from the result)`);
+		return;
+	}
+	report.conflict(label, "(the whole record)", survivor, DELETED, `${other} deleted it, ${side} edited it: delete vs edit collided`);
+	merged.set(key, survivor);
+}
+function mergeCollection(base, ours, theirs, report, options) {
+	const label = kindRow(report.kind).fileName ?? report.name;
+	const out = Object.create(null);
+	for (const field of keyOrder(ours, theirs)) {
+		const slot = options.slots.find((each) => each.key === field);
+		if (slot !== void 0) {
+			const entries = mergeEntries(get(base, field), get(ours, field), get(theirs, field), report, slot.resolveEntry, slot.indexOf, slot.propagateDelete === true);
+			out[field] = slot.asList === true ? [...entries.values()] : Object.fromEntries(entries);
+		} else out[field] = plainField(label, field, get(base, field), get(ours, field), get(theirs, field), report);
+	}
+	const merged = Object.create(null);
+	for (const [key, value] of Object.entries(out)) if (value !== MISSING) merged[key] = value;
+	options.after?.(merged, ours, theirs, report);
+	return merged;
+}
+/** A field the rule table gives no rule for: only one side changed it, take that side; both changed it, and a person has to judge. */
+function plainField(label, key, baseValue, oursValue, theirsValue, report) {
+	const got = threeWay(baseValue, oursValue, theirsValue);
+	if (got !== UNDECIDED) return got;
+	const note = baseValue === MISSING ? "both sides added this entry, with different content" : "both sides changed this field and the rule table has no basis for trimming it";
+	report.conflict(label, key, oursValue, theirsValue, note);
+	return MISSING;
+}
+/** A metadata timestamp (`updated_at` / `created_at`): the other side's value must not be lost, so the later or the earlier one is taken. */
+function stampField(label, key, baseValue, oursValue, theirsValue, report, pick) {
+	const got = threeWay(baseValue, oursValue, theirsValue);
+	if (got !== UNDECIDED) return got;
+	if (typeof oursValue !== "string" || typeof theirsValue !== "string") {
+		report.conflict(label, key, oursValue, theirsValue, "the timestamp is not a string; cannot pick one");
+		return MISSING;
+	}
+	return (pick === "max" ? oursValue >= theirsValue : oursValue <= theirsValue) ? oursValue : theirsValue;
+}
+/** One moment read off a record: a non-empty string is a moment, anything else means that side carries none. */
+function stampOf(value) {
+	return typeof value === "string" && value !== "" ? value : null;
+}
+function newerSideWins(label, key, baseValue, oursValue, theirsValue, entries, report, options) {
+	const got = threeWay(baseValue, oursValue, theirsValue);
+	if (got !== UNDECIDED) return got;
+	const moments = {
+		ours: options.stampOf(entries.ours),
+		theirs: options.stampOf(entries.theirs)
+	};
+	const oursStamp = typeof moments.ours === "string" ? moments.ours : null;
+	const theirsStamp = typeof moments.theirs === "string" ? moments.theirs : null;
+	if (oursStamp !== null && theirsStamp !== null && oursStamp !== theirsStamp) {
+		const side = oursStamp > theirsStamp ? "ours" : "theirs";
+		const winner = {
+			side,
+			later: side === "ours" ? oursStamp : theirsStamp,
+			moments
+		};
+		report.decide(options.winnerNote(label, key, winner));
+		return side === "ours" ? oursValue : theirsValue;
+	}
+	const at = oursStamp !== null && theirsStamp !== null ? "same" : moments.ours === null && moments.theirs === null ? "none" : moments.ours === null ? "ours" : moments.theirs === null ? "theirs" : "other";
+	report.conflict(label, key, oursValue, theirsValue, options.cannotOrderNote(label, key, at, moments));
+	return MISSING;
+}
+function extendOrUnion(label, key, baseValue, oursValue, theirsValue, report, options) {
+	const got = threeWay(baseValue, oursValue, theirsValue);
+	if (got !== UNDECIDED) return got;
+	if (!Array.isArray(oursValue) || !Array.isArray(theirsValue)) {
+		report.conflict(label, key, oursValue, theirsValue, "not a list, cannot trim");
+		return MISSING;
+	}
+	const ours = oursValue;
+	const theirs = theirsValue;
+	let shared = 0;
+	while (shared < ours.length && shared < theirs.length && sameValue(ours[shared], theirs[shared])) shared += 1;
+	if (shared === ours.length || shared === theirs.length) {
+		const longer = ours.length >= theirs.length ? ours : theirs;
+		report.decide(`${label}: ${key} one side is a prefix of the other -> take the longer one (${longer.length} items)`);
+		return longer;
+	}
+	const seen = /* @__PURE__ */ new Map();
+	for (const mark of [...ours.slice(shared), ...theirs.slice(shared)]) {
+		if (!isRecord(mark)) {
+			report.conflict(label, key, oursValue, theirsValue, `an item in ${key} is not an object; cannot trim`);
+			return MISSING;
+		}
+		const tag = String(options.identity(mark));
+		const previous = seen.get(tag);
+		if (previous !== void 0 && !options.sameAct(previous, mark)) {
+			report.conflict(label, key, previous, mark, options.sameNote ? options.sameNote(tag, previous, mark) : "the same item has different content on the two sides");
+			return MISSING;
+		}
+		if (previous === void 0) seen.set(tag, mark);
+	}
+	const tail = [...seen.values()].sort((left, right) => compareText(options.orderBy(left), options.orderBy(right)));
+	report.decide(`${label}: ${key} both sides appended after the common prefix -> union ordered by stamp (${tail.length} items)`);
+	return [...ours.slice(0, shared), ...tail];
+}
+// src/plugins/declare.ts
+/**
+* The closed-set validation of one declaration, and the names across plugins: what a declaration may
+* say (every cell's keys go through their own closed set, an unknown key is one declaration problem),
+* which folders may act at all (`folderProblems` / `usable`), and which names two plugins may not
+* share (`conflicts`).
+*
+* A declaration is a pure data file: this reader asks no disk except in `folderProblems`, which asks
+* whether the implementation entry, the listed files and the declared guides are really there.
+*/
+/**
+* The problems of one declaration itself: the shape of each cell and the references between cells. Whether the
+* implementation entry is there is not asked here — words belong to the declaration, so a folder with no code
+* still lists and still routes the words it claims; a missing file belongs to `folderProblems` (both doctor and
+* runtime usability look there).
+*/
+function declarationProblems(folder) {
+	const name = folder.name;
+	const out = [...folder.problems];
+	const decl = declOf(folder);
+	if (decl === null) return out;
+	const record = decl;
+	for (const key of Object.keys(record)) if (!DECLARATION_KEYS.includes(key)) out.push(`plugin ${JSON.stringify(name)}: unknown key ${JSON.stringify(key)} in ${PLUGIN_DECLARATION_NAME} (known: ${DECLARATION_KEYS.join(", ")})`);
+	const declaredName = record.name;
+	if (declaredName !== void 0 && declaredName !== name) out.push(`plugin ${JSON.stringify(name)} declares the name ${JSON.stringify(declaredName)}: the folder is its identity, so the two have to agree`);
+	const timing = record.timing;
+	const action = record.action;
+	const spared = Object.keys(group(decl, "commands")).length > 0 || timing === void 0 && action === void 0;
+	if (spared && timing === void 0 !== (action === void 0)) out.push(`plugin ${JSON.stringify(name)}: timing and action travel together -- ${JSON.stringify(timing ?? null)} and ${JSON.stringify(action ?? null)} state only one of the two (state both, or neither)`);
+	if (!isKnownTiming(timing) && !(spared && timing === void 0)) out.push(`plugin ${JSON.stringify(name)}: timing ${JSON.stringify(timing ?? null)} is not one of [${PLUGIN_TIMINGS.join(", ")}]`);
+	if (!isKnownAction(action) && !(spared && action === void 0)) out.push(`plugin ${JSON.stringify(name)}: action ${JSON.stringify(action ?? null)} is not one of [${PLUGIN_ACTIONS.join(", ")}]`);
+	if (typeof timing === "string" && typeof action === "string" && PLUGIN_TIMINGS.includes(timing) && PLUGIN_ACTIONS.includes(action) && !TIMING_ACTION_CELLS.some(([t, a]) => t === timing && a === action)) {
+		const served = TIMING_ACTION_CELLS.map(([t, a]) => `${a} at ${t}`).join(", ");
+		out.push(`plugin ${JSON.stringify(name)}: ${JSON.stringify(action)} at ${JSON.stringify(timing)} is not a cell this core serves (${served})`);
+	}
+	const files = record.files;
+	if (files !== void 0) {
+		if (!Array.isArray(files)) out.push(`plugin ${JSON.stringify(name)}: files must be a list of paths relative to its own folder, got ${typeof files}`);
+		else for (const entry of files) if (typeof entry !== "string" || entry.trim() === "") out.push(`plugin ${JSON.stringify(name)}: files holds ${JSON.stringify(entry ?? null)}, which is not a path`);
+		else if (!usableFiles([entry]).includes(entry)) out.push(`plugin ${JSON.stringify(name)}: files holds ${JSON.stringify(entry)}, which is not inside its own folder`);
+	}
+	const requires = record.requires;
+	if (requires !== void 0 && requires !== null) {
+		if (!Array.isArray(requires) || requires.some((word) => typeof word !== "string" || word.trim() === "")) out.push(`plugin ${JSON.stringify(name)}: requires must be a non-empty list of plugin names, got ${JSON.stringify(requires ?? null)}`);
+		else {
+			if (requires.length === 0) out.push(`plugin ${JSON.stringify(name)}: requires is an empty list: a plugin that depends on nothing is never asked about a dependency -- drop the cell`);
+			if (requires.filter((word) => word === name).length > 0) out.push(`plugin ${JSON.stringify(name)}: requires names itself: the gate asks this plugin before any parent could be on, so the dependency could never hold -- name the other plugin`);
+		}
+	}
+	const knobs = group(decl, "knobs");
+	const readings = group(decl, "readings");
+	const metrics = group(decl, "metrics");
+	const commands = group(decl, "commands");
+	const sources = group(decl, "sources");
+	const served = servedSources(decl);
+	for (const [key, raw] of Object.entries(knobs)) {
+		const cell = cellOf(raw);
+		if (cell === null) {
+			out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} must be an object (${KNOB_CELL_KEYS.join(", ")})`);
+			continue;
+		}
+		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)}`, cell, KNOB_CELL_KEYS));
+		const kind = cell.kind;
+		if (cell.default === void 0) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} states no default: every knob cell carries one -- write the factory value, or null for "no factory value at all"; until the cell states one the whole plugin takes no part (its close-time work is skipped)`);
+		if (!isKnownKind(kind)) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} has kind ${JSON.stringify(kind ?? null)}, which is not one of [number, integer, count, word, switch]`);
+		else if (cell.default !== void 0 && !defaultFits(kind, cell.default, wordsCell(cell.values))) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} has a default that is not a ${kind}: ${JSON.stringify(cell.default)} -- the knob stays out of the settings list and the whole plugin takes no part (its close-time work is skipped) until the cell is fixed, so state a default of its own kind, or null for "no factory value at all"`);
+		const floor = isKnownKind(kind) && kind === "count" ? floorCell(cell.floor) : void 0;
+		if (isKnownKind(kind) && cell.floor !== void 0 && cell.floor !== null) {
+			if (kind !== "count") out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} takes \`floor\` on a count knob only, and its kind is ${kind}`);
+			else if (floor === void 0) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} takes \`floor\` as a whole number 1 and up (absent keeps the kind's own floor of 0)`);
+		}
+		if (floor !== void 0 && typeof cell.default === "number" && cell.default < floor) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} has a default ${JSON.stringify(cell.default)} below its floor of ${floor} -- the knob stays out of the settings list and the whole plugin takes no part (its close-time work is skipped) until the cell is fixed, so state a default at or above the floor`);
+		if (kind === "word" && cell.values !== void 0 && cell.values !== null) {
+			if (wordsCell(cell.values) === void 0) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} takes \`values\` as a non-empty list of words`);
+		}
+		const layers = cell.layers;
+		if (layers !== void 0 && layers !== null && layerCell(layers) === null) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} takes \`layers\` as a non-empty list of layer names (${CHAIN_LAYERS.join(", ")})`);
+	}
+	for (const [key, raw] of Object.entries(readings)) {
+		const cell = cellOf(raw);
+		if (cell === null) {
+			out.push(`plugin ${JSON.stringify(name)}: reading ${JSON.stringify(key)} must be an object (${READING_CELL_KEYS.join(", ")})`);
+			continue;
+		}
+		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: reading ${JSON.stringify(key)}`, cell, READING_CELL_KEYS));
+		const source = cell.source;
+		if (typeof source !== "string" || !served.includes(source)) out.push(`plugin ${JSON.stringify(name)}: reading ${JSON.stringify(key)} has source ${JSON.stringify(source ?? null)}, which is neither one of the core's ([${CORE_READING_SOURCES.join(", ")}]) nor a source this plugin claims (its sources: [${Object.keys(sourceCells(decl)).join(", ")}])`);
+		const when = cell.when_knob;
+		if (typeof when === "string" && when !== "" && !(when in knobs)) out.push(`plugin ${JSON.stringify(name)}: reading ${JSON.stringify(key)} is narrowed by ${JSON.stringify(when)}, which the plugin does not declare as a knob`);
+	}
+	for (const [key, raw] of Object.entries(metrics)) {
+		const cell = cellOf(raw);
+		if (cell === null) {
+			out.push(`plugin ${JSON.stringify(name)}: metric ${JSON.stringify(key)} must be an object (${METRIC_CELL_KEYS.join(", ")})`);
+			continue;
+		}
+		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: metric ${JSON.stringify(key)}`, cell, METRIC_CELL_KEYS));
+		if (!(key in readings)) out.push(`plugin ${JSON.stringify(name)}: metric ${JSON.stringify(key)} names a reading the plugin does not declare`);
+		const line = cell.line;
+		if (!(typeof line === "string" && line in knobs)) out.push(`plugin ${JSON.stringify(name)}: metric ${JSON.stringify(key)} is judged against ${JSON.stringify(line ?? null)}, which the plugin does not declare as a knob`);
+		const method = cell.method;
+		if (typeof method !== "string" || method.trim() === "") out.push(`plugin ${JSON.stringify(name)}: metric ${JSON.stringify(key)} needs a method (the name of the skill that does this pass; it is also the node's dedupe identity)`);
+	}
+	for (const [key, raw] of Object.entries(sources)) {
+		const cell = cellOf(raw);
+		if (cell === null) {
+			out.push(`plugin ${JSON.stringify(name)}: source ${JSON.stringify(key)} must be an object (${SOURCE_CELL_KEYS.join(", ")})`);
+			continue;
+		}
+		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: source ${JSON.stringify(key)}`, cell, SOURCE_CELL_KEYS));
+		if (!isOneWord(key)) out.push(`plugin ${JSON.stringify(name)}: source ${JSON.stringify(key)} is not a name (one word, no blanks, not opening with a dash)`);
+		if (CORE_READING_SOURCES.includes(key)) out.push(`plugin ${JSON.stringify(name)}: source ${JSON.stringify(key)} is one of the core's own ([${CORE_READING_SOURCES.join(", ")}]) and cannot be claimed: a second home for that meaning is what this cell exists to avoid`);
+		const by = cell.by;
+		if (!isOneWord(by)) out.push(`plugin ${JSON.stringify(name)}: source ${JSON.stringify(key)} needs a by (the implementation function that computes the number, named in ${PLUGIN_IMPL_NAME})`);
+	}
+	for (const [key, raw] of Object.entries(commands)) {
+		const cell = cellOf(raw);
+		if (cell === null) {
+			out.push(`plugin ${JSON.stringify(name)}: command ${JSON.stringify(key)} must be an object (${COMMAND_CELL_KEYS.join(", ")})`);
+			continue;
+		}
+		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: command ${JSON.stringify(key)}`, cell, COMMAND_CELL_KEYS));
+		if (!isOneWord(key)) out.push(`plugin ${JSON.stringify(name)}: command ${JSON.stringify(key)} is not a word the core could be given (one word, no blanks, not opening with a dash)`);
+		const summary = cell.summary;
+		if (typeof summary !== "string" || summary.trim() === "") out.push(`plugin ${JSON.stringify(name)}: command ${JSON.stringify(key)} needs a summary (the one line printed beside the word)`);
+		const keep = cell.keep_name;
+		if (keep !== void 0 && keep !== null && typeof keep !== "boolean") out.push(`plugin ${JSON.stringify(name)}: command ${JSON.stringify(key)} takes keep_name as true or false (whether the word goes along in the argv)`);
+	}
+	const guides = record.guides;
+	if (guides !== void 0 && guides !== null && !isJsonObject(guides)) out.push(`plugin ${JSON.stringify(name)}: guides must be a table of guide cells, got ${typeof guides}`);
+	for (const [key, raw] of Object.entries(group(decl, "guides"))) {
+		const cell = cellOf(raw);
+		if (cell === null) {
+			out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} must be an object (${GUIDE_CELL_KEYS.join(", ")})`);
+			continue;
+		}
+		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)}`, cell, GUIDE_CELL_KEYS));
+		if (!isOneWord(key)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} is not a name (one word, no blanks, not opening with a dash)`);
+		const path = cell.path;
+		if (typeof path !== "string" || path.trim() === "") out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} needs a path (where the document sits inside its own folder; \`{lang}\` is the one placeholder the words layer resolves)`);
+		else if (!usableFiles([path]).includes(path)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes its path inside its own folder, got ${JSON.stringify(path)}`);
+		const when = cell.when_knob;
+		if (when !== void 0 && when !== null && !isOneWord(when)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes when_knob as the name of one knob, whose value in force gates the guide`);
+		const reader = cell.reader;
+		if (reader !== void 0 && reader !== null && !GUIDE_READERS.includes(reader)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes reader as ${GUIDE_READERS.join(" or ")} (who the document is for; absent reads as ${GUIDE_READERS[0]})`);
+		const summary = cell.summary;
+		if (summary !== void 0 && summary !== null && (typeof summary !== "string" || summary.trim() === "")) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes summary as one line of description (drop the cell when the path alone says enough)`);
+	}
+	const enable = record.enable_knob;
+	if (enable !== void 0 && enable !== null && enable !== "") {
+		const cell = cellOf(knobs[enable]);
+		if (cell === null) out.push(`plugin ${JSON.stringify(name)}: switches on ${JSON.stringify(enable)}, which the plugin does not declare as a knob`);
+		else if (cell.kind !== "switch") out.push(`plugin ${JSON.stringify(name)}: switches on ${JSON.stringify(enable)}, whose kind is ${JSON.stringify(cell.kind ?? null)}; only a switch names on/off`);
+	}
+	const merge = record.merge;
+	if (merge !== void 0 && merge !== null) {
+		const cell = cellOf(merge);
+		if (cell === null) out.push(`plugin ${JSON.stringify(name)}: merge must be an object (${MERGE_CELL_KEYS.join(", ")}) naming a strategy, one of [${MERGE_STRATEGIES.join(", ")}]`);
+		else {
+			out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: merge`, cell, MERGE_CELL_KEYS));
+			const strategy = cell.strategy;
+			if (strategy === void 0 || strategy === null || strategy === "") out.push(`plugin ${JSON.stringify(name)}: merge names no strategy -- this core implements [${MERGE_STRATEGIES.join(", ")}]`);
+			else if (typeof strategy !== "string" || !MERGE_STRATEGIES.includes(strategy)) out.push(`plugin ${JSON.stringify(name)}: merge strategy ${JSON.stringify(strategy)}: the driver does not implement that rule yet -- it implements [${MERGE_STRATEGIES.join(", ")}], and a merge is one process call with no plugin loaded, so no declaration can add one`);
+		}
+	}
+	return out;
+}
+/** The complete problems of one folder: the declaration's problems, plus whether the implementation entry, the files and the guides the declaration names are there (this one asks the disk). */
+function folderProblems(folder) {
+	const out = declarationProblems(folder);
+	if (declOf(folder) === null) return out;
+	if (!isFileThere(join(folder.folder, PLUGIN_IMPL_NAME))) out.push(`plugin ${JSON.stringify(folder.name)}: no ${PLUGIN_IMPL_NAME} in ${folder.folder}`);
+	for (const entry of usableFiles(declOf(folder).files)) if (!isFileThere(join(folder.folder, ...entry.split(/[\\/]/)))) out.push(`plugin ${JSON.stringify(folder.name)}: ${entry} is not in its folder, and its declaration lists it under "files"`);
+	for (const guide of guidesOf(folder)) {
+		if (resolveGuidePath(folder.folder, guide.path) !== void 0) continue;
+		const looked = guideRelativeCandidates(guide.path).join(", ");
+		out.push(`plugin ${JSON.stringify(folder.name)}: guide ${JSON.stringify(guide.key)} names ${guide.path}, and no language of it is in its folder (looked for ${looked})`);
+	}
+	return out;
+}
+/** Whether this plugin may act: the declaration reads and it has no problems of its own. A broken one is skipped at runtime and reported by doctor. */
+function usable(folder) {
+	return declOf(folder) !== null && folderProblems(folder).length === 0;
+}
+/**
+* The parent plugin names a declaration's `requires` cell states, as words: an absent or misshapen cell
+* names none (the shape is `declarationProblems`' to name, and the gates stay tolerant of it), an empty
+* word inside the list is dropped the same way. One reader, because the host's door walks this cell
+* transitively and the ticket template asks the same question of a reading's declaring plugin.
+*/
+function requiresOf(folder) {
+	const requires = folder.decl?.requires;
+	return Array.isArray(requires) ? requires.filter((word) => typeof word === "string" && word !== "") : [];
+}
+/**
+* Whether a plugin's gate reads on with one switch reading: the literal word `off` reads off, every
+* other reading — `0`, `null`, an unstated one — reads on. The one named reading both gate walks share
+* (the runtime door in `host.ts` and the ticket walk in `prepare.ts` `mayAsk`), so "is the plugin
+* switched on" has exactly one spelling.
+*
+* Not `config.ts`'s `knobInForce`: that one asks whether a slot is in force *now* (`off`, `0`, and an
+* unstated value all sleep it — the `when_knob`/guides/describe reading); this one asks only whether
+* the plugin is on. Two different questions, and neither may stand in for the other.
+*/
+function pluginGateOn(value) {
+	return value !== "off";
+}
+/**
+* The one transitive `requires` walk: the visited set ends a hand-written cycle after one pass, and
+* every visited folder must be installed, usable, and on through its own `enable_knob` read by the
+* caller's `knobOf` and judged by `pluginGateOn`. An absent or broken parent is a break, not a
+* warning; the caller decides what a break means for its question.
+*/
+async function requiresBreakOf(folder, options) {
+	const judge = async (name, candidate) => {
+		if (!usable(candidate)) return {
+			kind: "broken",
+			name
+		};
+		const key = enableKnobOf(candidate.decl);
+		if (key === void 0) return void 0;
+		let value;
+		try {
+			value = await options.knobOf(key);
+		} catch (error) {
+			return {
+				kind: "unreadable",
+				name,
+				key,
+				error
+			};
+		}
+		if (!pluginGateOn(value)) return {
+			kind: "off",
+			name,
+			key
+		};
+	};
+	const visited = /* @__PURE__ */ new Set([folder.name]);
+	if (options.includeSelf === true) {
+		const own = await judge(folder.name, folder);
+		if (own !== void 0) return own;
+	}
+	const pending = [...requiresOf(folder)];
+	while (pending.length > 0) {
+		const name = pending.pop();
+		if (visited.has(name)) continue;
+		visited.add(name);
+		const parent = options.folders.get(name);
+		if (parent === void 0) return {
+			kind: "missing",
+			name
+		};
+		const broken = await judge(name, parent);
+		if (broken !== void 0) return broken;
+		pending.push(...requiresOf(parent));
+	}
+}
+function claimedNames(folders, groupKey, field) {
+	const out = [];
+	for (const folder of folders) {
+		const decl = declOf(folder);
+		if (decl === null) continue;
+		for (const [key, raw] of Object.entries(group(decl, groupKey))) {
+			const cell = cellOf(raw);
+			const value = field === void 0 ? key : cell === null ? void 0 : cell[field];
+			if (typeof value === "string" && value.trim() !== "") out.push([value, folder.name]);
+		}
+	}
+	return out;
+}
+function firstClaims(label, values) {
+	const out = [];
+	const seen = /* @__PURE__ */ new Map();
+	for (const [value, owner] of values) {
+		const first = seen.get(value);
+		if (first !== void 0 && first !== owner) out.push(`${label} ${JSON.stringify(value)} is claimed by both ${JSON.stringify(first)} and ${JSON.stringify(owner)}: two plugins may not share it`);
+		else if (first === void 0) seen.set(value, owner);
+	}
+	return out;
+}
+/** Name conflicts across plugins: knobs, readings, sources, dedupe methods, commands. A plugin name is the folder's own name (`readdir`), so it is unique before any of this runs and is not judged here. */
+function conflicts(folders) {
+	return [
+		...firstClaims("knob", claimedNames(folders, "knobs")),
+		...firstClaims("reading", claimedNames(folders, "readings")),
+		...firstClaims("source", claimedNames(folders, "sources")),
+		...firstClaims("method", claimedNames(folders, "metrics", "method")),
+		...firstClaims("command", claimedNames(folders, "commands"))
+	];
+}
+// src/plugins/commands.ts
+/**
+* The guard on a caller that forgot the core's own words: an empty set would let every plugin word
+* shadow a core one — `plan`, `cycle list` — with nothing said about it, so the omission is refused
+* here, by name, at the point the routing table is built. A caller that really answers no words of
+* its own says so with `NO_CORE_WORDS`, which is a decision rather than a default.
+*/
+function requiredCoreWords(caller, coreWords) {
+	if (coreWords === void 0) throw new TypeError(`${caller}: the core's own words are not in hand — a plugin routing table built without them would let an installed plugin shadow a word the core answers, silently. Hand the set in (\`NO_CORE_WORDS\` when this caller answers no words of its own).`);
+	return coreWords;
+}
+/**
+* The commands every plugin declares with a sound declaration surface, in folder order (the first to claim one
+* keeps it). Words belong to the declaration: whether code exists does not shake this cell (listing is never
+* executing).
+*/
+function commandTable(folders) {
+	const out = [];
+	const seen = /* @__PURE__ */ new Set();
+	for (const folder of folders) {
+		const decl = folder.decl;
+		if (decl === null || declarationProblems(folder).length > 0) continue;
+		const commands = decl.commands;
+		const cells = isJsonObject(commands) ? commands : {};
+		for (const key of commandsOf(folder)) {
+			if (seen.has(key)) continue;
+			seen.add(key);
+			const cell = cells[key];
+			const keep = cell.keep_name;
+			out.push({
+				name: key,
+				plugin: folder.name,
+				keepName: keep === void 0 || keep === null ? true : keep === true,
+				summary: typeof cell.summary === "string" ? cell.summary.trim() : ""
+			});
+		}
+	}
+	return out;
+}
+/** The commands that collide with a core word: the core wins, the plugin's word does not route, and doctor says one line. */
+function commandClashes(folders, coreWords) {
+	return commandTable(folders).filter((entry) => coreWords.has(entry.name)).map((entry) => `plugin ${JSON.stringify(entry.plugin)}: command ${JSON.stringify(entry.name)} is a word this core already answers, so the core keeps it and this one never routes`);
+}
+/** The routing table: commands colliding with a core word are taken off (the core wins), and when two plugins collide the first one keeps the word. */
+function routableCommands(folders, coreWords) {
+	return commandTable(folders).filter((entry) => !coreWords.has(entry.name));
+}
+/**
+* The entry one word routes to: the routing table's one lookup. "Is this word a plugin's at all" (the
+* router's question, which decides between running the word and answering the listing) and "which
+* plugin answers it" (`context.routeCommand`, inside the run) are the same question asked of the same
+* table, so the table answers it here once and both readers take that answer.
+*/
+function commandEntryOf(routable, word) {
+	return routable.find((entry) => entry.name === word);
+}
 // src/plugins/context.ts
 /**
 * The record base, handed to every context as `ctx.base`: stateless cells over the engine's own
@@ -9061,11 +8153,11 @@ function asNumber(value) {
 }
 /** The number reported inside a ticket (the outputs of a handoff ticket). */
 function fromSig(sig, key) {
-	if (sig === null || typeof sig !== "object") return null;
+	if (!isJsonObject(sig)) return null;
 	const outputs = sig.outputs;
-	if (outputs === null || typeof outputs !== "object") return null;
+	if (!isJsonObject(outputs)) return null;
 	const reading = outputs.reading;
-	if (reading === null || typeof reading !== "object") return null;
+	if (!isJsonObject(reading)) return null;
 	return asNumber(reading[key]);
 }
 /**
@@ -9075,7 +8167,7 @@ function fromSig(sig, key) {
 * A number on a thrown error is not a general exit-code channel.
 */
 function refusalCodeOf(error) {
-	if (error === null || typeof error !== "object") return null;
+	if (!isJsonObject(error)) return null;
 	return error.code === 2 ? 2 : null;
 }
 /**
@@ -9229,7 +8321,7 @@ function createContext(options) {
 		nodesInsertedBy(identity) {
 			const out = [];
 			for (const [id, node] of Object.entries(context.dag.nodes)) {
-				if (node === null || typeof node !== "object" || node.status !== "todo" && node.status !== "shelved") continue;
+				if (!isJsonObject(node) || node.status !== "todo" && node.status !== "shelved") continue;
 				if (node.inserted_by === identity) out.push(id);
 			}
 			return out.sort();
@@ -9290,32 +8382,17 @@ async function enabled(folder, ctx, warnings) {
 * refuses a self-reference, not a pair) ends after one pass instead of looping the round to death.
 */
 async function dependenciesHold(folder, byName, ctx, warnings) {
-	const visited = /* @__PURE__ */ new Set([folder.name]);
-	const pending = [...requiresOf(folder)];
-	while (pending.length > 0) {
-		const name = pending.pop();
-		if (visited.has(name)) continue;
-		visited.add(name);
-		const parent = byName.get(name);
-		if (parent === void 0) return false;
-		if (!usable(parent)) return false;
-		pending.push(...requiresOf(parent));
-		const parentKey = parent.decl?.enable_knob;
-		if (typeof parentKey !== "string" || parentKey === "") continue;
-		let value;
-		try {
-			value = await ctx.knob(parentKey);
-		} catch (error) {
-			warnings.push(warnLine(folder.name, `could not read its parent's switch ${JSON.stringify(parentKey)}`, error));
-			return false;
-		}
-		if (!pluginGateOn(value)) return false;
-	}
-	return true;
+	const broken = await requiresBreakOf(folder, {
+		folders: byName,
+		knobOf: (key) => ctx.knob(key)
+	});
+	if (broken === void 0) return true;
+	if (broken.kind === "unreadable") warnings.push(warnLine(folder.name, `could not read its parent's switch ${JSON.stringify(broken.key)}`, broken.error));
+	return false;
 }
 /** Turn a shape-valid offer into the host's internal shape; one wrong cell spends this plugin's round (one warning). */
 function normalizeOffer(plugin, offer, warnings) {
-	if (offer === null || typeof offer !== "object" || Array.isArray(offer)) {
+	if (!isJsonObject(offer)) {
 		warnings.push(warnLine(plugin, "returned an unusable offer", `an offer is an object, got ${describe$1(offer)}`));
 		return null;
 	}
@@ -9492,6 +8569,2565 @@ async function applyInsertion(root, dag, offer, closed, targetId, options = {}) 
 		why: offer.why,
 		note: offer.note
 	};
+}
+// src/plugins/assembly.ts
+/** Assemble the plugin directory of one project (or of one named plugin directory) for one use. */
+function pluginAssemblyOf(root, pluginsDir, coreWords, disabledPlugins) {
+	let scan = null;
+	const scanned = () => {
+		if (scan === null) scan = loadPlugins(pluginsDirOf(root, pluginsDir), disabledPlugins);
+		return scan;
+	};
+	const memo = (read) => {
+		let held = null;
+		return () => {
+			if (held === null) held = scanned().then((loaded) => read(loaded.folders));
+			return held;
+		};
+	};
+	return {
+		async folders() {
+			return (await scanned()).folders;
+		},
+		async scanProblems() {
+			return (await scanned()).problems;
+		},
+		knobs: memo((folders) => declaredKnobSpecs(folders)),
+		readings: memo((folders) => readingsOf(folders)),
+		declaredReadings: memo((folders) => declaredReadingKeys(folders)),
+		routable: memo((folders) => routableCommands(folders, requiredCoreWords("pluginAssemblyOf", coreWords))),
+		available: memo((folders) => folders.filter((folder) => usable(folder)))
+	};
+}
+// src/words/table.ts
+/**
+* The words table: one row per word, and every cell states that word's shape -- the usage line's
+* required / repeated / exclusive shapes, the two section listings, each option's invocation and its
+* help. The parser, the help printer and the router all read this one table, so a word cannot be
+* routable and unprintable at the same time.
+*
+* Frozen: edit a row only together with the surface it describes. This is the one copy: the
+* transport layer in front of the engine reads it from here.
+*/
+const TOP = {
+	"prog": "superworker",
+	"verbs": [
+		"init",
+		"register",
+		"migrate",
+		"plan",
+		"hold",
+		"settle",
+		"advance",
+		"dispatch",
+		"clean-temp",
+		"handoff",
+		"hosts",
+		"merge-ledger"
+	],
+	"groups": [
+		"cycle",
+		"dag",
+		"config",
+		"session"
+	]
+};
+const COMMANDS = {
+	"init": {
+		"word": "init",
+		"prog": "init",
+		"summary": "put the ledger in place (run once per project)",
+		"description": "Write `.superworker/.gitignore`, `.superworker/.gitattributes`, `.superworker/AGENTS.md` and `.superworker/config.json` (the last only when absent), and write one line into the repository's `info/exclude` -- a per-clone file, so no teammate ever sees a line about a directory that does not exist for them -- so the records never enter the project repository. A `config.json` this run lays down carries the workspace's starter preset fields explicitly (`--preset code|general`; default: the machine's `starter_preset` setting, factory `general`), so the project is decoupled from the global starter preset from birth and later switching it never reaches back into this project. `--no-own-repo` leaves `.superworker/` as plain ignored files; otherwise it gets a repository of its own. A record directory the project's git tracks is an error, not a mode: taking records back out of a repository's history is a person's decision, and the error says to consult an agent. Idempotent: re-running it never does anything twice, and an existing `config.json` is never overwritten.",
+		"positionals": [],
+		"options": [
+			{ "flags": ["--project"] },
+			{
+				"flags": ["--own-repo"],
+				"help": "Give `.superworker/` a repository of its own (the default)"
+			},
+			{
+				"flags": ["--no-own-repo"],
+				"help": "Leave `.superworker/` as plain ignored files"
+			},
+			{
+				"flags": ["--preset"],
+				"metavar": "PRESET",
+				"choices": [...STARTER_PRESET_NAMES],
+				"help": "Which starter preset a fresh config.json carries: the code-engineering starter (`code`) or the general one (`general`). Default: the machine's `starter_preset` setting (factory `general`); an existing config.json is never overwritten"
+			}
+		]
+	},
+	"register": {
+		"word": "register",
+		"prog": "register",
+		"summary": "write the ledger's git merge driver into this project",
+		"description": "Set `merge.superworker.name` and `merge.superworker.driver` in the project's git config. `init` already does this as part of its one setup act; the verb is here so a project can be brought forward, or a moved checkout re-pointed, without re-running setup. `register` calls exactly this.",
+		"positionals": [],
+		"options": [{ "flags": ["--project"] }]
+	},
+	"migrate": {
+		"word": "migrate",
+		"prog": "migrate",
+		"summary": "move a 0.1.x workspace's records into `.superworker/`",
+		"description": "Move this workspace's records from the old record directory into `.superworker/`, and nothing else: the directory is renamed, the repository's ignore line switches to the new name, the record directory's `.gitattributes` is brought to the current driver, the driver is re-registered in git's config, the machine layer's settings are copied to the new home (never moved; a file already there is kept), and the issue pool's `plan_path` values follow the directory -- handed to the pool's own writer, which repoints them under the pool's lock (the engine reads no byte of the pool; the report says how many were still naming the old directory and how many were repointed). A workspace that cannot be moved is refused with the reason and nothing is written -- the refusals read the same preconditions `doctor` grades its cells by, and each one says to consult an agent rather than edit anything by hand. With no generation named, the known generations are printed and nothing happens; with an unknown one, the call is refused and the known ones listed. Idempotent: a workspace that has already been migrated is empty work.",
+		"positionals": [{
+			"name": "generation",
+			"metavar": "GENERATION",
+			"required": false,
+			"help": "Which generation of records this workspace holds: `0.1.0` labels the records 0.1.x wrote. With none named, the known generations are printed and nothing is done"
+		}],
+		"options": [{ "flags": ["--project"] }, { "flags": ["--json"] }]
+	},
+	"plan": {
+		"word": "plan",
+		"prog": "plan",
+		"summary": "read what the next step is, and write nothing",
+		"description": "Read-only: what the next step is, writing not one byte. The answer is one action -- `dispatch` (a node is claimed: send it out, and it lands the cell's material when the claim left none), `open_node` (the line holds no node: the head of the ranking is what a claim would pick -- `hold` names it), `stop_pipeline` (nothing left, or the line was stopped), `wait` (a ticket is owed or a session is already out: read `note` / `close_with`, never poll), `ask_user`, `no_cycle` -- plus the cells a reader acts on. `--after <node>` asks the closing question instead: that node's ticket is on disk, and settling it, where would the line go. Carrying any of it out is `dispatch` (the single op) or `advance` (claim, material and session in one word).",
+		"positionals": [],
+		"options": [
+			{
+				"flags": ["-h", "--help"],
+				"help": "Print `plan`'s help (the tail carries the full set of actions)"
+			},
+			{
+				"flags": ["--cycle"],
+				"metavar": "CYCLE",
+				"help": "Cycle id (default: the single running cycle)"
+			},
+			{ "flags": ["--project"] },
+			{
+				"flags": ["--after"],
+				"metavar": "NODE_ID",
+				"help": "The closing rehearsal: this node has handed in its ticket, and settling it, where would the line go. Read-only all the same -- the writing half is `settle`"
+			},
+			{ "flags": ["--json"] }
+		],
+		"epilog": "the full set of actions `plan` returns (the discriminant is the `action` field):\n  dispatch        a node is claimed -- `dispatch <cycle>` lands its material if the claim left none and opens its session\n  open_node       the line holds no node and the ranking's head is what a claim would pick -- `hold <node>` claims it, then `dispatch <cycle>` opens it\n  stop_pipeline   nothing left to do, the line was stopped, or nothing is left in its picking range -- read `reason`\n  wait            it is not yet time to act -- read `note` / `close_with`, never poll\n  ask_user        the state cannot explain itself -- ask a human\n  no_cycle        there is no line yet -- opening one takes a human's intent\n\nthe standard flow is one word per operation: `plan` reads, `hold` claims, `dispatch` opens; a node's end is `handoff` then `settle`. `advance` is those three moves as one word (claim, material, session) for the host that drives the line by itself.\n\nInvariant: the action is a reading of the records. The words that write are `settle`, `hold`, `dispatch` and `advance`."
+	},
+	"hold": {
+		"word": "hold",
+		"prog": "hold",
+		"summary": "put the named nodes in this line's hand (the claim)",
+		"description": "Put nodes into this line's hand: the claim that makes `dispatch` send them out. One node belongs to one line at a time -- a node another line holds stops the whole call before one byte is written. It writes the line's `holding` and nothing else: no material, no session, no path step. The line is named with `--cycle`; without it the single running line is taken.",
+		"positionals": [{
+			"name": "node",
+			"metavar": "node",
+			"required": true,
+			"nargs": "+"
+		}],
+		"options": [
+			{
+				"flags": ["-h", "--help"],
+				"help": "Print `hold`'s help"
+			},
+			{
+				"flags": ["--cycle"],
+				"metavar": "CYCLE",
+				"help": "Cycle id (default: the single running cycle)"
+			},
+			{ "flags": ["--project"] }
+		],
+		"epilog": "the claim step of the standard flow: `plan` names the head of the ranking, `hold <node>` puts it in the line's hand, `dispatch <cycle>` lands its material and opens its session. Several ids in one line are one write, all or none. An id already in that hand is not an error (nothing is written twice); an id another line holds is refused with nothing written."
+	},
+	"settle": {
+		"word": "settle",
+		"prog": "settle",
+		"summary": "record one node's end: the verdict, the graph mark, the close-time seam",
+		"description": "Record one node's end: read its handoff ticket, put the verdict into the line's `path`, lay the claim down, mark the graph node `completed` / `shelved`, and run the close-time plugin seam (an offer may put a node into the graph, wired in front of the node this close would have opened next). It claims nothing, lands no prompt, opens no session and stops no line -- the next claim is `hold`'s, the session is `dispatch`'s, and the plan printed underneath says who they touch. A missing ticket, or one still `pending`, is refused with nothing written. `--dry-run` is the same gates and criteria with the effect shaped away: it reports the step, the graph mark and what the seam would insert, and writes not one byte (a plugin that ships no close preview is skipped, with one WARNING line).",
+		"positionals": [{
+			"name": "node",
+			"metavar": "NODE",
+			"required": true,
+			"help": "The node whose ticket is on disk. The line holding it is read off the claim table unless --cycle names one"
+		}],
+		"options": [
+			{
+				"flags": ["--cycle"],
+				"metavar": "CYCLE",
+				"help": "Cycle id (default: the line holding the node)"
+			},
+			{ "flags": ["--project"] },
+			{
+				"flags": ["--dry-run"],
+				"help": "Rehearse it: the path step, the graph mark and the close-time seam, with not one byte written"
+			},
+			{ "flags": ["--json"] }
+		],
+		"epilog": "settle is the write half of a worker's close, and the whole of it: the line's hand does not move. To name the next node: `hold <node> --cycle <cycle>`. To read what happens next without doing it: `plan --after <node>`; to read what this settle itself would write, `--dry-run`."
+	},
+	"advance": {
+		"word": "advance",
+		"prog": "advance",
+		"summary": "carry the line one step: claim the free slots and open their sessions",
+		"description": "The composed word, and nothing new: claim the nodes the line has free slots for (the head of the graph's ranking, as many as `parallel` allows), land each one's prompt and run doc, then open one session per cell in hand. Every move in it is a word of its own (`hold`, `dispatch`), so the same work can always be done one reading at a time. It settles nothing -- a node whose work ended is recorded by `settle` -- and it never moves a node's status.",
+		"positionals": [],
+		"options": [
+			{
+				"flags": ["--cycle"],
+				"metavar": "CYCLE",
+				"help": "Cycle id (default: the single running cycle)"
+			},
+			{ "flags": ["--project"] },
+			{
+				"flags": ["--model"],
+				"metavar": "ROUTE",
+				"help": "The model route these sessions open with (`provider/model`). Default: the line's own `model` policy, then the machine's `DSH_CONDUCT_MODEL`, then the host's default."
+			},
+			{ "flags": ["--json"] }
+		],
+		"epilog": "the composed step: claim (`hold`), material (the dispatch preparation) and session (`dispatch`), in that order, for whatever the plan says. It is never required -- `plan` -> `hold` -> `dispatch` is the same work with a reading between the moves -- and it is what the host runs when it drives a line with nobody in between."
+	},
+	"dispatch": {
+		"word": "dispatch",
+		"prog": "dispatch",
+		"summary": "start the session for the nodes the cycle holds",
+		"description": "Open the sessions of the nodes this cycle holds, and nothing else: land each cell's material when it is not on disk yet (the prompt at .superworker/meta/launch/<cycle>/<node>/prompt.txt, the run doc), hand it to the executor, and stamp the cell `started`. It never claims a node -- that is `hold` -- and it never settles one; that makes \"commit and push first, then open the next session\" expressible as two commands. `--dry-run` is the same gates with the effect shaped away: it reports the cells it would hand over, where each material stands, the model route, and the lines a dispatch-time gate would refuse with -- writing nothing, claiming nothing and opening nothing (so a process without an opener can rehearse too). DSH_CONDUCT_SPAWN_DRY_RUN=1 is the machine-wide drill of the same call: it goes through the executor, which answers it without opening a session.",
+		"positionals": [{
+			"name": "id",
+			"metavar": "id",
+			"required": true,
+			"help": "Cycle id"
+		}],
+		"options": [
+			{ "flags": ["--project"] },
+			{ "flags": ["--json"] },
+			{
+				"flags": ["--dry-run"],
+				"help": "Rehearse it: the cells, their material and route, and the lines a dispatch-time gate would refuse with -- nothing written, nothing claimed, no session opened"
+			},
+			{
+				"flags": ["--model"],
+				"metavar": "ROUTE",
+				"help": "The model route this session opens with (`provider/model`). Default: the line's own `model` policy, then the machine's `DSH_CONDUCT_MODEL`, then the host's default."
+			}
+		]
+	},
+	"clean-temp": {
+		"word": "clean-temp",
+		"prog": "clean-temp",
+		"summary": "list (or remove) every node's temp/ directory",
+		"description": null,
+		"positionals": [],
+		"options": [
+			{ "flags": ["--project"] },
+			{
+				"flags": ["--node"],
+				"metavar": "NODE",
+				"help": "Only this node id (prefix is enough)"
+			},
+			{
+				"flags": ["--yes"],
+				"help": "Actually delete; without it, only list"
+			},
+			{
+				"flags": ["--force"],
+				"help": "Also clear a node a cycle is holding right now (its session is gone and the claim was never released)"
+			}
+		]
+	},
+	"handoff": {
+		"word": "handoff",
+		"prog": "handoff",
+		"summary": "a worker's own closing call for the line it just ran",
+		"description": "Write one node's signal and hand the baton on (one command for a worker).",
+		"positionals": [
+			{
+				"name": "cycle",
+				"metavar": "cycle",
+				"required": true
+			},
+			{
+				"name": "node",
+				"metavar": "node",
+				"required": false,
+				"help": "The DAG node this session was working on"
+			},
+			{
+				"name": "{completed,failed,stopped}",
+				"dest": "status",
+				"metavar": "{completed,failed,stopped}",
+				"required": false,
+				"help": "",
+				"choices": [
+					"completed",
+					"failed",
+					"stopped"
+				]
+			}
+		],
+		"options": [
+			{
+				"flags": ["-s", "--summary"],
+				"metavar": "SUMMARY",
+				"help": "One line: what this run did, in the worker's own words"
+			},
+			{
+				"flags": ["-o", "--outputs"],
+				"metavar": "OUTPUTS",
+				"help": "JSON object of key outputs. `@path` reads it from a file and `-` from the caller's own input source: an inline object keeps its quotes only where the shell leaves them alone, and the Windows `.cmd` shim does not"
+			},
+			{
+				"flags": ["--form"],
+				"help": "Print the ticket shape this line asks for, and stop (writes nothing)"
+			},
+			{
+				"flags": ["--project"],
+				"help": "Project root (default: cwd)"
+			}
+		]
+	},
+	"doctor": {
+		"word": "doctor",
+		"prog": "doctor",
+		"description": "Read the health of this tree and this project, cell by cell.",
+		"options": [{
+			"flags": ["--fix"],
+			"help": "run `init` once afterwards, to fill in the layout files a red cell named"
+		}]
+	},
+	"version": {
+		"word": "version",
+		"prog": "version",
+		"description": "Print which package this is, its version, and the directory it was read from.",
+		"options": []
+	},
+	"hosts": {
+		"word": "hosts",
+		"prog": "hosts",
+		"summary": "list online local hosts and their model format",
+		"description": "Probe live local superworker host doors through /health and report each host's name, model format, current default model, capabilities and explicit-model requirement. --models <host> sends GET /models to that one host only and lists its live model routes (degrading to the /health default and format hint when the host lacks /models). Use this before configuring per-node or per-cycle host and model settings.",
+		"positionals": [],
+		"options": [{ "flags": ["--json"] }, {
+			"flags": ["--models"],
+			"metavar": "HOST",
+			"help": "Fetch the live model list of one named host (targeted GET /models)"
+		}]
+	},
+	"merge-ledger": {
+		"word": "merge-ledger",
+		"prog": "merge-ledger",
+		"summary": "the three-way merge driver git calls",
+		"description": "Three-way merge of one superworker ledger file (a git merge driver: %O %A %B [%P]).",
+		"positionals": [
+			{
+				"name": "base",
+				"metavar": "base",
+				"required": true,
+				"help": "git's %O -- the common ancestor"
+			},
+			{
+				"name": "ours",
+				"metavar": "ours",
+				"required": true,
+				"help": "git's %A -- the merged result is written HERE"
+			},
+			{
+				"name": "theirs",
+				"metavar": "theirs",
+				"required": true,
+				"help": "git's %B -- the other branch"
+			},
+			{
+				"name": "path",
+				"metavar": "path",
+				"required": false,
+				"help": "git's %P -- the ledger's path in the repo, which is what names it (under git, %O/%A/%B are temp files)"
+			}
+		],
+		"options": [{
+			"flags": ["--dry-run"],
+			"help": "Print the decisions and write nothing"
+		}]
+	}
+};
+const GROUPS = {
+	"cycle": {
+		"word": "cycle",
+		"prog": "cycle",
+		"summary": "one line of work",
+		"description": "A cycle is one line of work over an explicitly colored subgraph: the nodes it owns live in its `nodes` set, it schedules only inside that set by DAG dependency order, and it records each step it walks. This group owns the line itself -- its identity, its policies, and the path it has walked. Which nodes it holds is the `hold` word's business; which nodes it owns is `cycle add` and `dag add --cycle`.",
+		"dest": "cycle_command",
+		"commands": [
+			{
+				"word": "create",
+				"prog": "cycle create",
+				"description": null,
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true
+				}],
+				"options": [{
+					"flags": ["--title"],
+					"metavar": "TITLE",
+					"help": "Cycle title (auto-generated if omitted)"
+				}],
+				"group": "cycle",
+				"summary": "Create a new cycle (an empty subgraph; color work in with cycle add / dag add --cycle)"
+			},
+			{
+				"word": "start",
+				"prog": "cycle start",
+				"description": null,
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true
+				}],
+				"options": [
+					{
+						"flags": ["--title"],
+						"metavar": "TITLE",
+						"help": "The user's words, verbatim"
+					},
+					{
+						"flags": ["--nodes"],
+						"metavar": "NODES",
+						"help": "Comma-separated node ids to color into this line at birth (the line's first subgraph); the ready ones are pinned as the opening cells. Required -- a start pins, and nothing to pin refuses"
+					},
+					{
+						"flags": ["--parallel"],
+						"metavar": "PARALLEL",
+						"help": "How many nodes this line holds and runs at once: pin that many of the ready set right here, and write it down as the line's `parallel` knob (the line layer; `config set parallel <n> --cycle <id>` writes the same slot). A positive integer, or `off` to leave the slot unset -- then the chain answers: the project layer, the machine layer, and the factory 1 underneath"
+					}
+				],
+				"group": "cycle",
+				"summary": "Create a cycle, color its opening nodes in, and pin the ready ones (one command for the launcher). Also writes the default-line pointer"
+			},
+			{
+				"word": "add",
+				"prog": "cycle add",
+				"description": null,
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true,
+					"help": "Cycle id"
+				}, {
+					"name": "node",
+					"metavar": "node",
+					"required": true,
+					"nargs": "+",
+					"help": "Node id(s) to color into this line's subgraph"
+				}],
+				"options": [],
+				"group": "cycle",
+				"summary": "Color nodes into a cycle's subgraph (the way an `unassigned` node is taken in; coloring into an archived cycle is the explicit un-archive)"
+			},
+			{
+				"word": "pause",
+				"prog": "cycle pause",
+				"description": null,
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true
+				}],
+				"options": [],
+				"group": "cycle",
+				"summary": "Pause a line: it claims and opens nothing new until cycle resume (what it holds keeps settling)"
+			},
+			{
+				"word": "resume",
+				"prog": "cycle resume",
+				"description": null,
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true
+				}],
+				"options": [],
+				"group": "cycle",
+				"summary": "Take a paused line off its pause bit"
+			},
+			{
+				"word": "rename",
+				"prog": "cycle rename",
+				"description": null,
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true
+				}],
+				"options": [{
+					"flags": ["--title"],
+					"metavar": "TITLE",
+					"required": true,
+					"help": "New title"
+				}],
+				"group": "cycle",
+				"summary": "Rename an existing cycle"
+			},
+			{
+				"word": "list",
+				"prog": "cycle list",
+				"description": null,
+				"positionals": [],
+				"options": [],
+				"group": "cycle",
+				"summary": "Show all cycles (state.json)"
+			},
+			{
+				"word": "current",
+				"prog": "cycle current",
+				"description": null,
+				"positionals": [],
+				"options": [],
+				"group": "cycle",
+				"summary": "Show cycles currently running or waiting on a human gate"
+			},
+			{
+				"word": "show",
+				"prog": "cycle show",
+				"description": null,
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true
+				}, {
+					"name": "node",
+					"metavar": "node",
+					"required": true
+				}],
+				"options": [],
+				"group": "cycle",
+				"summary": "One node's standing in a cycle: signal + path step"
+			},
+			{
+				"word": "close",
+				"prog": "cycle close",
+				"description": null,
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true
+				}, {
+					"name": "node",
+					"metavar": "node",
+					"required": true
+				}],
+				"options": [{
+					"flags": ["--result"],
+					"metavar": "{completed,failed,stopped}",
+					"required": true,
+					"choices": [
+						"completed",
+						"failed",
+						"stopped"
+					],
+					"help": "completed | failed | stopped (what the worker reported)"
+				}],
+				"group": "cycle",
+				"summary": "Record the step on the cycle's path and let the node go"
+			},
+			{
+				"word": "retry",
+				"prog": "cycle retry",
+				"description": null,
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true
+				}, {
+					"name": "node",
+					"metavar": "node",
+					"required": true
+				}],
+				"options": [{
+					"flags": ["--summary"],
+					"metavar": "SUMMARY",
+					"help": "Why the node was restarted"
+				}, {
+					"flags": ["--drop"],
+					"help": "Leave no ticket at all. A `pending` ticket is a red light: `next` waits on it forever, so dropping it is what lets the retry be dispatched"
+				}],
+				"group": "cycle",
+				"summary": "Take a node signal out of the way (retries): rewrite it as pending, or --drop to leave no ticket at all"
+			},
+			{
+				"word": "rm",
+				"prog": "cycle rm",
+				"description": "Remove one or more unstarted cycles from `state.json` (all-or-nothing batch). Refuses any cycle holding nodes, carrying walked `path` history, or already `archived`. Colored-but-unstarted nodes return to `unassigned`, `current` is cleared if pointed at a removed cycle, and removed ids may be reused.",
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": true,
+					"nargs": "+",
+					"help": "Cycle id(s) to remove"
+				}],
+				"options": [],
+				"group": "cycle",
+				"summary": "Remove unstarted cycle(s) from state.json"
+			},
+			{
+				"word": "preflight",
+				"prog": "cycle preflight",
+				"description": "Read-only preflight over all unfinished nodes in a cycle, grouped by effective host. Checks host reachability, workspace registration, execution policy, and obvious config mismatches without starting any session or background probe.",
+				"positionals": [{
+					"name": "id",
+					"metavar": "id",
+					"required": false,
+					"help": "Cycle id (default: the single running cycle)"
+				}],
+				"options": [{ "flags": ["--json"] }],
+				"group": "cycle",
+				"summary": "Read-only preflight over unfinished cycle nodes by effective host"
+			}
+		]
+	},
+	"dag": {
+		"word": "dag",
+		"prog": "dag",
+		"summary": "the graph",
+		"description": "Manage a dependency graph (DAG) of project ideas/plugins. Prefer targeted queries (`dag search <regex>`, `dag info <id>`, `dag context <id>`) over full `dag list` when the graph is large.",
+		"dest": "dag_command",
+		"commands": [
+			{
+				"word": "add",
+				"prog": "dag add",
+				"description": null,
+				"positionals": [{
+					"name": "title",
+					"metavar": "title",
+					"required": false,
+					"help": "Node title"
+				}],
+				"options": [
+					{
+						"flags": ["--depends-on"],
+						"metavar": "DEPENDS_ON",
+						"help": "Comma-separated dependency UUIDs"
+					},
+					{
+						"flags": ["--mode"],
+						"metavar": "{manual,auto,checkpoint}",
+						"choices": [
+							"manual",
+							"auto",
+							"checkpoint"
+						],
+						"help": "Node execution mode: manual/checkpoint/auto (default: auto). manual = a discussion node, no execute-review- fix loop; checkpoint = the loop runs, then stops for your go-ahead; auto = the loop runs and the line carries on by itself"
+					},
+					{
+						"flags": ["--weight"],
+						"metavar": "{light,standard}",
+						"choices": ["light", "standard"],
+						"help": "Node weight: light/standard (default: standard; the key is written only for light). light = the conductor implements it itself and dispatches review alone; standard = it dispatches Execute as usual"
+					},
+					{
+						"flags": ["--cycle"],
+						"metavar": "CYCLE",
+						"help": "Color the fresh node into this cycle's subgraph right at birth (its `nodes` set). With a title: two serial writes, the graph first -- a refused coloring (an unknown cycle id, or the node already belonging to another line) leaves the node on the graph, reading `unassigned`, taken in later with `cycle add`. With `--from-file`: the whole batch, one lock, the graph first, and an unknown cycle id refuses the batch with not one byte written. A node added without the flag stays `unassigned` too: visible in `dag list`, scheduled by nothing"
+					},
+					{
+						"flags": ["--from-file"],
+						"metavar": "FILE",
+						"help": "Register a batch from a JSON file instead of a title: one node per row. A row may carry a `ref` that this batch's own `depends_on` can name; the whole batch is one graph write, and any bad row, unknown dependency or cycle refuses all of it. `--cycle` colors the whole batch into one line's subgraph (the line is the call's, never a row's cell). Store temporary batch files under `.superworker/meta/batch/` and delete them after running"
+					}
+				],
+				"group": "dag",
+				"summary": "Add a new idea node"
+			},
+			{
+				"word": "split",
+				"prog": "dag split",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID (the node being replaced)"
+				}],
+				"options": [{
+					"flags": ["--from-file"],
+					"metavar": "FILE",
+					"help": "The replacement subgraph as a JSON file: one row per node in the same shape `dag add --from-file` takes (a row may carry a `ref` this file's own `depends_on` can name, and ids already on the graph for anything else). Only a node that has not started yet can be replaced (todo or shelved, held by no line, walked in no line's path): the rows that wait on no other row of the file inherit the old node's upstreams, the rows nothing in the file waits on take over its downstreams, the rows land with the old node's status, and a line that colored the old node in colors the batch in instead. The node being replaced leaves the graph the way `dag rm` takes a node: its node directory and its `spec.md` (when one was written) are removed with it, and no spec.md is written for the new nodes. One graph write and one line-account write under the one lock; any bad row, unknown dependency or cycle refuses the whole call with not one byte written. Store temporary subgraph files under `.superworker/meta/batch/` and delete them after running"
+				}],
+				"group": "dag",
+				"summary": "Replace one not-yet-started node with a subgraph"
+			},
+			{
+				"word": "rm",
+				"prog": "dag rm",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID"
+				}],
+				"options": [{
+					"flags": ["--force"],
+					"help": "Force removal even if depended on"
+				}],
+				"group": "dag",
+				"summary": "Remove an idea node"
+			},
+			{
+				"word": "update",
+				"prog": "dag update",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID"
+				}],
+				"options": [
+					{
+						"flags": ["--title"],
+						"metavar": "TITLE",
+						"help": "New title"
+					},
+					{
+						"flags": ["--mode"],
+						"metavar": "{auto,checkpoint,manual}",
+						"choices": [
+							"auto",
+							"checkpoint",
+							"manual"
+						],
+						"help": "New execution mode: manual/checkpoint/auto"
+					},
+					{
+						"flags": ["--weight"],
+						"metavar": "{light,standard}",
+						"choices": ["light", "standard"],
+						"help": "New weight: light/standard (standard drops the key)"
+					}
+				],
+				"group": "dag",
+				"summary": "Update the title, mode or weight"
+			},
+			{
+				"word": "depend",
+				"prog": "dag depend",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID that depends on --on"
+				}],
+				"options": [{
+					"flags": ["--on"],
+					"metavar": "ON",
+					"required": true,
+					"help": "Comma-separated dependency ids: `--on a,b,c` (one batch, one write)"
+				}],
+				"group": "dag",
+				"summary": "Add a dependency edge"
+			},
+			{
+				"word": "undepend",
+				"prog": "dag undepend",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID"
+				}, {
+					"name": "dep",
+					"metavar": "dep",
+					"required": false,
+					"help": "Dependency UUID to remove (positional)"
+				}],
+				"options": [{
+					"flags": ["--from"],
+					"metavar": "FROM_",
+					"help": "Dependency UUID to remove (flag, alternative to positional)"
+				}],
+				"group": "dag",
+				"summary": "Remove a dependency edge"
+			},
+			{
+				"word": "status",
+				"prog": "dag status",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID"
+				}, {
+					"name": "{todo,shelved,completed}",
+					"dest": "status",
+					"metavar": "{todo,shelved,completed}",
+					"required": true,
+					"help": "New status: todo | shelved | completed. todo = in play, not delivered (a node a cycle is working on is still todo); shelved = out of play, waiting for a human (never ready, never recommended; release with status <uuid> todo); completed = delivered",
+					"choices": [
+						"todo",
+						"shelved",
+						"completed"
+					]
+				}],
+				"options": [],
+				"group": "dag",
+				"summary": "Set node status"
+			},
+			{
+				"word": "approve",
+				"prog": "dag approve",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID"
+				}],
+				"options": [{
+					"flags": ["--at"],
+					"metavar": "AT",
+					"help": "The moment of the approval (default: now). Written as given, in the record timestamp shape: 2026-10-16T15:13:44.160813Z"
+				}],
+				"group": "dag",
+				"summary": "Record that a human approved one node's delivery"
+			},
+			{
+				"word": "revive",
+				"prog": "dag revive",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID"
+				}],
+				"options": [],
+				"group": "dag",
+				"summary": "Put a shelved node back to todo so it can run again"
+			},
+			{
+				"word": "list",
+				"prog": "dag list",
+				"description": "What is on the graph, one line per node under a status heading: the id a verb takes, the title, and the marks that change what you would do with it — `unassigned` (no line owns this work), `in flight` (a line holds it and its session is out), `light`, `manual`, `checkpoint`. The default listing is the unfinished graph (`todo` and `shelved`, ranked by urgency × importance inside each heading); `completed` nodes are history and stay out of it unless `--all` asks for them, and an explicit `--status` lists whatever it names (`--status completed` is how an unfamiliar UUID in `deps` is checked before it is treated as a dangling ref). `--verbose` is the other answer: the whole structured row per node, dependencies and dependents included, for a caller that means to compute rather than look.",
+				"positionals": [],
+				"options": [
+					{
+						"flags": ["--ready"],
+						"help": "Only show ready nodes (todo, with every dependency completed)"
+					},
+					{
+						"flags": ["--status"],
+						"metavar": "{todo,shelved,completed}",
+						"nargs": "*",
+						"choices": [
+							"todo",
+							"shelved",
+							"completed"
+						],
+						"help": "Filter by status(es): --status todo shelved completed"
+					},
+					{
+						"flags": ["--all", "-a"],
+						"help": "Include `completed` nodes; without it the listing is the unfinished graph (`todo`, `shelved`). An explicit `--status` outranks this flag and the default"
+					},
+					{
+						"flags": ["--verbose", "-v"],
+						"help": "The whole structured row per node, dependencies and dependents included, instead of the thin lines"
+					},
+					{
+						"flags": ["--limit", "-n"],
+						"metavar": "LIMIT",
+						"help": "Max items to output (0 = unlimited)"
+					}
+				],
+				"group": "dag",
+				"summary": "List the graph as thin lines under status headings"
+			},
+			{
+				"word": "info",
+				"prog": "dag info",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID"
+				}],
+				"options": [{
+					"flags": ["--verbose"],
+					"help": "Extended fields"
+				}],
+				"group": "dag",
+				"summary": "Show node details"
+			},
+			{
+				"word": "context",
+				"prog": "dag context",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID"
+				}],
+				"options": [],
+				"group": "dag",
+				"summary": "Show full upstream/downstream context of a node"
+			},
+			{
+				"word": "search",
+				"prog": "dag search",
+				"description": "Two tiers. The default tier matches the title only, in memory: nothing under the node directories is opened, so no spec.md is read. `--verbose` is the deep tier: each candidate's spec.md is read too, every hit says which cell matched (`match: 'title'` / `match: 'spec'`), and a body hit carries a short excerpt around the match — not the whole spec, reading it in full is `dag open`'s business. A candidate whose spec.md is not written yet is skipped in the deep tier, not an error. Both tiers answer in the graph's own order, with the same limit.",
+				"positionals": [{
+					"name": "query",
+					"metavar": "query",
+					"required": true,
+					"help": "Regex pattern (case-insensitive). Always quote: search 'IYL|loading'"
+				}],
+				"options": [
+					{
+						"flags": ["--limit", "-n"],
+						"metavar": "LIMIT",
+						"help": "Max results (0 = unlimited)"
+					},
+					{
+						"flags": ["--verbose"],
+						"help": "Deep tier: also read each candidate's spec.md and match its body; hits say where they matched (title / spec) and body hits carry an excerpt. The default tier matches titles only and opens no file under the node directories"
+					},
+					{
+						"flags": ["--active-only"],
+						"help": "Exclude completed nodes from results"
+					}
+				],
+				"group": "dag",
+				"summary": "Search nodes by regex; titles by default, spec bodies with --verbose"
+			},
+			{
+				"word": "open",
+				"prog": "dag open",
+				"description": null,
+				"positionals": [{
+					"name": "uuid",
+					"metavar": "uuid",
+					"required": true,
+					"help": "Node UUID"
+				}],
+				"options": [],
+				"group": "dag",
+				"summary": "Print absolute spec.md path"
+			},
+			{
+				"word": "validate",
+				"prog": "dag validate",
+				"description": null,
+				"positionals": [],
+				"options": [],
+				"group": "dag",
+				"summary": "Validate graph integrity"
+			},
+			{
+				"word": "help",
+				"prog": "dag help",
+				"description": null,
+				"positionals": [],
+				"options": [],
+				"group": "dag",
+				"summary": "Show the full usage reference"
+			}
+		]
+	},
+	"config": {
+		"word": "config",
+		"prog": "config",
+		"summary": "this machine's and this project's settings",
+		"description": "Every setting is a knob with a kind, and one chain: this node -> this line -> this project -> this machine -> factory default. Narrower layers cover wider ones, and the same name may be stated on several layers at once: the resolution is deterministic, and `list` says which layer each value in force came from -- one layer word for a scalar, and one per host for the one host-keyed kind (`model`), because its entries can come from different layers at once; `describe <key>` says the same for one knob, and `get` prints the value alone. The table is the built-in settings plus every knob the installed plugins declare -- `list` prints it as one JSON document, and a name nobody declares is refused. Not every knob takes every layer: the engine's cells take the layers they declare -- `when_shelved` and `parallel` both take the line layer and the two wide ones (`--cycle <id>`, project, global), so a wide read answers what a line inherits and `--cycle <id>` carries the line's own on top; the line's `model` route takes the line layer and the project layer, so a wide read answers the route this line inherits and `--cycle <id>` carries the line's own on top -- and a plugin's knob takes all four by default. The two file layers are `~/.superworker/config.json` (global: travels with the person and the machine, never generated for you) and `<project>/.superworker/config.json` (travels with the project; `init` lands the starter preset's fields there); the two narrow ones ride on the cycle record and on one node's own `config.json`. `set` stores a value and `unset` drops that one layer's entry -- a switch is turned off by setting `off`, while dropping its entry is `unset`; for a number / integer / word `off` is not a value, and `unset` is the only way off. `set` / `unset` write exactly one layer: the project layer unless --global / --cycle / --node says otherwise.",
+		"dest": "config_command",
+		"commands": [
+			{
+				"word": "list",
+				"prog": "config list",
+				"description": null,
+				"positionals": [],
+				"options": [
+					{ "flags": ["--project"] },
+					{
+						"flags": ["--cycle"],
+						"metavar": "CYCLE",
+						"help": "Read this line's layer too (a cycle id): what that line sees, its own policies included"
+					},
+					{
+						"flags": ["--node"],
+						"metavar": "NODE",
+						"help": "Read this node's layer too (a node id): what that node's run sees"
+					},
+					{
+						"flags": ["--global"],
+						"help": "Read the machine layer alone (~/.superworker/config.json): the person's own default, before any project states anything"
+					}
+				],
+				"group": "config",
+				"summary": "Every knob's effective value and its source, as one JSON document"
+			},
+			{
+				"word": "get",
+				"prog": "config get",
+				"description": null,
+				"positionals": [{
+					"name": "key",
+					"dest": "key",
+					"required": true,
+					"help": ""
+				}],
+				"options": [
+					{ "flags": ["--project"] },
+					{
+						"flags": ["--cycle"],
+						"metavar": "CYCLE",
+						"help": "Read this line's layer too (a cycle id)"
+					},
+					{
+						"flags": ["--node"],
+						"metavar": "NODE",
+						"help": "Read this node's layer too (a node id)"
+					},
+					{
+						"flags": ["--host"],
+						"metavar": "HOST",
+						"help": "For a host-keyed knob (`model`), resolve the route this host would open on; without it the whole map prints"
+					},
+					{
+						"flags": ["--global"],
+						"help": "Read the machine layer alone (~/.superworker/config.json)"
+					}
+				],
+				"group": "config",
+				"summary": "Print one effective value, and nothing else"
+			},
+			{
+				"word": "set",
+				"prog": "config set",
+				"description": null,
+				"positionals": [{
+					"name": "key",
+					"dest": "key",
+					"required": true,
+					"help": ""
+				}, {
+					"name": "value",
+					"metavar": "value",
+					"required": true
+				}],
+				"options": [
+					{
+						"flags": ["--global"],
+						"help": "Write the global layer (~/.superworker/config.json) instead of the project one"
+					},
+					{
+						"flags": ["--cycle"],
+						"metavar": "CYCLE",
+						"help": "Write this line's layer instead (a cycle id): the value rides on the cycle record, whose one writer takes it"
+					},
+					{
+						"flags": ["--node"],
+						"metavar": "NODE",
+						"help": "Write this node's layer instead (a node id): `.superworker/nodes/<id>/config.json`"
+					},
+					{
+						"flags": ["--host"],
+						"metavar": "HOST",
+						"help": "For a host-keyed knob (`model`), which host's entry this value states: the other hosts' entries are kept. Default: the harness running this command"
+					},
+					{ "flags": ["--project"] }
+				],
+				"exclusive": [[
+					"--global",
+					"--cycle",
+					"--node"
+				]],
+				"group": "config",
+				"summary": "Write one value into exactly one layer (the project layer by default)"
+			},
+			{
+				"word": "describe",
+				"prog": "config describe",
+				"description": "One scope's knobs in force, and the guides that hold here. With no keys: every knob active in the named scope -- its kind and legal values, factory default, accepted layers, and the value in force with the layer it came from. A knob's one-line meaning is the half a caller asking for a value already has (the skill that sent the read carries it), so the default answer leaves it out and `--verbose` adds it back, with the summaries beside the guides. Dormant knobs stay out of it (a host-disabled plugin's: its knobs are known but dormant, answered by name or listed with --all under the mark, never printed unprompted; a plugin whose `requires` parent is off, so `code = off` hides `test_tier` / `doc_sync`; `on_review_limit` under `node_review_rounds = 0`), while the top switch itself (`code`, `node_review_rounds`, `worktree_mode`) stays listed whatever it reads. Naming keys answers exactly those, and every knob the named scope's chain carries can be named -- `--node` takes all four layers, `--cycle` three, a wide read the two the write verbs reach; an unknown key is refused, and a named key dormant here prints marked `(inactive: ...)` -- a host-disabled plugin's knob answers the same way, the reason naming the disabled plugin. `--all` lists every known knob. The `guides:` block at the end names the absolute paths of the guides in force for the session reading them (a role card declared for a subagent is not among them); none in force, no block.",
+				"positionals": [{
+					"name": "key",
+					"dest": "key",
+					"required": false,
+					"nargs": "*",
+					"help": "The knob(s) to describe; unknown names are refused"
+				}],
+				"options": [
+					{ "flags": ["--project"] },
+					{
+						"flags": ["--cycle"],
+						"metavar": "CYCLE",
+						"help": "Read this line's layer too (a cycle id): what that line sees, its own policies included"
+					},
+					{
+						"flags": ["--node"],
+						"metavar": "NODE",
+						"help": "Read this node's layer too (a node id): what that node's run sees"
+					},
+					{
+						"flags": ["--global"],
+						"help": "Read the machine layer alone (~/.superworker/config.json): the person's own default, before any project states anything"
+					},
+					{
+						"flags": ["--all"],
+						"help": "List every known knob, the dormant ones marked (inactive: ...)"
+					},
+					{
+						"flags": ["--verbose"],
+						"help": "Add each knob's one-line meaning, and the summaries beside the guides"
+					}
+				],
+				"exclusive": [[
+					"--global",
+					"--cycle",
+					"--node"
+				]],
+				"group": "config",
+				"summary": "One scope's knobs in force (type, default, layers, value and source), plus the guides that hold; --verbose adds the meanings"
+			},
+			{
+				"word": "unset",
+				"prog": "config unset",
+				"description": null,
+				"positionals": [{
+					"name": "key",
+					"dest": "key",
+					"required": true,
+					"help": ""
+				}],
+				"options": [
+					{
+						"flags": ["--global"],
+						"help": "Drop it from the global layer instead of the project one"
+					},
+					{
+						"flags": ["--cycle"],
+						"metavar": "CYCLE",
+						"help": "Drop it from this line's layer instead (a cycle id)"
+					},
+					{
+						"flags": ["--node"],
+						"metavar": "NODE",
+						"help": "Drop it from this node's layer instead (a node id)"
+					},
+					{
+						"flags": ["--host"],
+						"metavar": "HOST",
+						"help": "For a host-keyed knob (`model`), drop only this host's entry: the other hosts keep the routes they were given"
+					},
+					{ "flags": ["--project"] }
+				],
+				"exclusive": [[
+					"--global",
+					"--cycle",
+					"--node"
+				]],
+				"group": "config",
+				"summary": "Drop one override, letting the next wider layer take over again"
+			}
+		]
+	},
+	"session": {
+		"word": "session",
+		"prog": "session",
+		"summary": "a node's own conversations, which live on this machine",
+		"description": "A session id is machine-local -- a conversation lives on the machine that opened it -- so the ids live in `.superworker/meta/sessions/<node id>.json` instead of on the record: guaranteed dead on another machine, and impossible to tell apart from \"that session was deleted here\". `show` reads one node's note, and `list` reads every note this machine holds (keyed by node id, for a panel).",
+		"dest": "session_command",
+		"commands": [{
+			"word": "show",
+			"prog": "session show",
+			"description": null,
+			"positionals": [{
+				"name": "node",
+				"metavar": "node",
+				"required": true,
+				"help": "Node id, or as much of its start as names one node"
+			}],
+			"options": [{ "flags": ["--json"] }, { "flags": ["--project"] }],
+			"group": "session",
+			"summary": "One node's note: its discussion, and the sessions that ran it"
+		}, {
+			"word": "list",
+			"prog": "session list",
+			"description": null,
+			"positionals": [],
+			"options": [{ "flags": ["--json"] }, { "flags": ["--project"] }],
+			"group": "session",
+			"summary": "Every note this machine holds, keyed by node id"
+		}]
+	}
+};
+const commandRows = COMMANDS;
+const groupRows = GROUPS;
+const tableTop = TOP;
+/** Every leaf row, keyed the way a line spells it: a top-level verb by its word, a group's verb as `"<group> <verb>"`. */
+const everyRow = {
+	...commandRows,
+	...Object.fromEntries(Object.entries(groupRows).flatMap(([group, row]) => (row.commands ?? []).map((command) => [`${group} ${command.word}`, command])))
+};
+// src/words/core-words.ts
+/**
+* The words the core answers itself, worked out from the one word table instead of copied: the verbs
+* and group names the table's top carries, the two words about this process (`doctor`, `version`),
+* and the help word.
+*
+* A second copy of this list is how a plugin word the core really answers (`plan`, `cycle`) could
+* stay in the routing table while the router's own table answers it first — swallowed in silence,
+* never reported by doctor. One reader, one answer.
+*
+* Only the table's top is read here, never a single row: a row carries prose (descriptions, help), and
+* the host build inlines this layer into its own product — the words of the set are wanted, the prose
+* of four hundred rows is not.
+*/
+/** The words about this checkout itself, as the listing prints them: word, its `--help` form, one line of sense. */
+const CORE_SELF_VERBS = [[
+	"doctor",
+	"doctor [--fix]",
+	"read the health of this checkout and this project"
+], [
+	"version",
+	"version",
+	"print the version and where this checkout lives"
+]];
+/** The words this layer answers before it consults any table: the listing and the two help flags. */
+const CORE_HELP_WORDS = [
+	"-h",
+	"--help",
+	"help"
+];
+/** The words the core answers itself: the table's verbs and groups, the two words about this process, and the help word. */
+const CORE_COMMAND_WORDS = /* @__PURE__ */ new Set([
+	...TOP.verbs,
+	...TOP.groups,
+	...CORE_SELF_VERBS.map(([word]) => word),
+	"help"
+]);
+// src/conductor/warnings.ts
+/**
+* The exit for WARNING lines on the tolerant path: close / dispatch hang each line a broken plugin
+* folds into on the **return value** (a module-level WeakMap, the record object itself keeps every
+* byte), and `warningsOf` reads it back out. The frozen surface has no warning channel (the return
+* types may not change), and this is the way to get warnings out to the caller without touching the
+* types.
+*/
+const warningsByResult = /* @__PURE__ */ new WeakMap();
+function warningsOf(result) {
+	return warningsByResult.get(result) ?? [];
+}
+/** Hang one result's WARNING lines on the returned record (the write side of the WeakMap). */
+function setWarnings(result, warnings) {
+	warningsByResult.set(result, warnings);
+}
+// src/conductor/context.ts
+/** Build the per-root context the conductor verb groups are wired over. */
+function createConductorContext(root, executor, options, paths, dag, cycles) {
+	const chainOptions = { homeDir: options.homeDir };
+	async function resolveCycle(targetCycle) {
+		const ledger = await readStateLedger(paths);
+		if (targetCycle !== void 0) return cycleRecordOrRefuse(paths, ledger, targetCycle);
+		const pick = resolveDefaultCycle(ledger);
+		if (pick.kind === "none") throw new RecordError("cycle_not_found", paths.stateJson, "no running cycle to act on (name one with { cycle }); nothing was changed");
+		if (pick.kind === "several") throw new RecordError("cycle_not_found", paths.stateJson, `${severalRunningCyclesSentence(pick.ids)} (name one with { cycle }); nothing was changed`);
+		return pick.cycle;
+	}
+	function heldNodeId(cycle, targetNode) {
+		if (targetNode !== void 0 && targetNode !== "") return targetNode;
+		const [first] = cycleHoldingIds(cycle);
+		if (first !== void 0) return first;
+		throw new Error(`cycle "${String(cycle.id ?? "")}" holds no node to act on; name one with { node }`);
+	}
+	function nothingToSettle(cycleId, nodeId, reason) {
+		return new RecordError("nothing_to_settle", signalPath(paths, cycleId, nodeId), `${reason}; nothing was changed.`);
+	}
+	async function writeStartedMarker(cycleId, nodeId) {
+		const text = `${process.pid} started ${nowSeconds()}\n`;
+		await atomicWriteBytes(startedMarkerPath(paths, cycleId, nodeId), textBytes(text));
+	}
+	function claimMissingError(nodeId, session, error) {
+		const reason = messageOf(error);
+		const opened = session.sessionId === void 0 ? "the session" : `session ${session.sessionId}`;
+		return new Error(`the \`started\` claim for ${short$1(nodeId)} could not be written (${reason}). ${opened} is out already, but the claim that says so is missing: dispatching this cell again would open a second session. Write the claim before anything else.`, { cause: error });
+	}
+	async function dispatchScene(input) {
+		const cycle = await resolveCycle(input?.cycle);
+		const cycleId = String(cycle.id ?? "");
+		const nodeId = heldNodeId(cycle, input?.node);
+		const known = await dag.get(nodeId);
+		if (known === null) throw new Error(`node ${nodeId} not found`);
+		return {
+			cycle,
+			cycleId,
+			nodeId,
+			known,
+			material: await materialOf(root, cycleId, nodeId)
+		};
+	}
+	async function refuseBlockedSchedule(cycle) {
+		const block = cycleScheduleBlock(cycle, (await readGraphSnapshot(paths)).nodes);
+		if (block !== null) throw new RecordError("dispatch_blocked", paths.stateJson, `${block}; nothing was opened`);
+	}
+	async function settleScene(input) {
+		assertLedgerInitialized(paths);
+		const { cycle, cycleId, nodeId } = await dispatchScene(input);
+		if (!cycleHoldingIds(cycle).includes(nodeId)) throw notHoldingError(paths, cycle, nodeId, "; there is nothing to settle");
+		const gate = settleGate(cycleId, nodeId, await readHandoffTicket(paths, cycleId, nodeId));
+		if (!gate.ok) throw nothingToSettle(cycleId, nodeId, gate.reason);
+		return {
+			cycle,
+			cycleId,
+			nodeId,
+			sig: gate.ticket
+		};
+	}
+	async function pluginContext(scene, assembly = pluginAssemblyOf(root, options.pluginsDir, CORE_COMMAND_WORDS, options.disabledPlugins)) {
+		const warnings = [];
+		const folders = await assembly.folders();
+		return {
+			assembly,
+			folders,
+			ctx: createContext({
+				root,
+				folders,
+				assembly,
+				homeDir: options.homeDir,
+				warnings,
+				cycle: scene.cycle ?? {},
+				nodeId: scene.nodeId,
+				sig: scene.sig ?? null,
+				dag: await readGraphSnapshot(paths),
+				target: null,
+				...scene.preview === true ? { preview: true } : {}
+			}),
+			warnings
+		};
+	}
+	function prepareOptions(assembly) {
+		return {
+			homeDir: options.homeDir,
+			pluginsDir: options.pluginsDir,
+			disabledPlugins: options.disabledPlugins,
+			...assembly === void 0 ? {} : { assembly },
+			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
+		};
+	}
+	async function landOffers(cycleId, offers, anchors, warnings, onInserted) {
+		for (const offer of offers) {
+			const landed = [];
+			try {
+				const applied = await applyInsertion(root, dag, offer, anchors.closed, anchors.target, { onAdded: (id) => {
+					onInserted();
+					landed.push(id);
+				} });
+				await cycles.attach(cycleId, applied.nodeId);
+			} catch (error) {
+				for (const id of landed) await cycles.attach(cycleId, id);
+				warnings.push(warnLine(offer.plugin, "failed", error));
+			}
+		}
+	}
+	const settleNode = async (input) => {
+		const { cycleId, nodeId } = await settleScene(input);
+		return withLedgerLock(paths, async () => {
+			const line = await resolveCycle(cycleId);
+			const ticket = await readHandoffTicket(paths, cycleId, nodeId);
+			const gate = settleGate(cycleId, nodeId, ticket);
+			if (!gate.ok) throw nothingToSettle(cycleId, nodeId, gate.reason);
+			const settle = await settleClose(root, line, nodeId, gate.ticket, { homeDir: options.homeDir });
+			const target = settle.filled[0]?.id ?? null;
+			return recordTransaction({
+				files: [paths.stateJson, paths.ideasJson],
+				dirs: [paths.nodesDir],
+				discard: (id) => discardNodeArtifacts(paths, id)
+			}, async () => {
+				await cycles.close(cycleId, {
+					node: nodeId,
+					result: settle.outcome
+				});
+				await dag.setStatus(nodeId, settle.delivered ? "completed" : "shelved");
+				let warnings = [];
+				let inserted = 0;
+				let current = await cycles.show(cycleId);
+				const seam = await pluginContext({
+					cycle: current,
+					nodeId,
+					sig: gate.ticket
+				});
+				{
+					warnings = seam.warnings;
+					const offers = await collectOffers("close", seam.ctx, seam.folders, seam.warnings, false, seam.assembly);
+					await landOffers(cycleId, offers, {
+						closed: nodeId,
+						target
+					}, warnings, () => {
+						inserted += 1;
+					});
+				}
+				current = await cycles.show(cycleId);
+				if (inserted === 0) {
+					const nodesNow = (await readGraphSnapshot(paths)).nodes;
+					if (cycleDrainReady(current, nodesNow)) {
+						const sinks = cycleSinkIds(current, nodesNow);
+						const drain = await pluginContext({
+							cycle: current,
+							nodeId: null
+						}, seam.assembly);
+						const drainOffers = await collectOffers("cycle_drain", drain.ctx, drain.folders, drain.warnings, false, drain.assembly);
+						warnings = [...warnings, ...drain.warnings];
+						await landOffers(cycleId, drainOffers, {
+							closed: sinks,
+							target: null
+						}, warnings, () => {
+							inserted += 1;
+						});
+						current = await cycles.show(cycleId);
+					}
+				}
+				setWarnings(current, warnings);
+				return current;
+			});
+		});
+	};
+	async function modelOf(line, nodeId, named, host) {
+		if (named !== void 0 && named !== "") return named;
+		const target = host ?? options.drivingHost;
+		const policy = await cycleModel(root, {
+			homeDir: options.homeDir,
+			cycle: String(line.id ?? ""),
+			node: nodeId,
+			...target === void 0 ? {} : { host: target },
+			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
+		});
+		if (policy !== void 0) return policy;
+		const fromEnv = envModel();
+		if (fromEnv === void 0) return void 0;
+		return target === void 0 || options.drivingHost === void 0 || target === options.drivingHost ? fromEnv : void 0;
+	}
+	async function hostOf(line, nodeId, named) {
+		if (named !== void 0 && named !== "") return named;
+		return cycleHost(root, {
+			homeDir: options.homeDir,
+			cycle: String(line.id ?? ""),
+			node: nodeId
+		});
+	}
+	async function applySteps(cycleId, steps) {
+		const line = await resolveCycle(cycleId);
+		const pinned = [];
+		for (const pick of await pinSlots(root, line, chainOptions)) {
+			await cycles.hold(cycleId, pick.id);
+			pinned.push(pick.id);
+		}
+		const plan = await planNext(root, { cycle: cycleId }, chainOptions);
+		const dispatches = [];
+		const failures = [];
+		if (plan.action === "dispatch" && steps.openSessions && steps.dispatch !== void 0) for (const cell of plan.nodes) try {
+			dispatches.push({
+				node_id: cell.node_id,
+				receipt: await steps.dispatch(cell.node_id)
+			});
+		} catch (error) {
+			failures.push({
+				node_id: cell.node_id,
+				error: messageOf(error)
+			});
+		}
+		const after = await planNext(root, { cycle: cycleId }, chainOptions);
+		return {
+			cycle: cycleId,
+			pinned,
+			dispatches,
+			...failures.length > 0 ? { failures } : {},
+			plan: after
+		};
+	}
+	return {
+		root,
+		paths,
+		executor,
+		options,
+		dag,
+		cycles,
+		chainOptions,
+		resolveCycle,
+		heldNodeId,
+		nothingToSettle,
+		writeStartedMarker,
+		claimMissingError,
+		dispatchScene,
+		refuseBlockedSchedule,
+		settleScene,
+		pluginContext,
+		prepareOptions,
+		landOffers,
+		settleNode,
+		modelOf,
+		hostOf,
+		applySteps
+	};
+}
+// src/prepare.ts
+/**
+* The field sheet of a handoff ticket: the three cells every ticket carries — `deliverable` /
+* `acceptance` / `touched` — then one `reading` cell per named slot, in declaration order (nothing
+* to measure means no `reading` cell). The one spelling of the sheet: `handoffTemplate` prints it
+* inside its `outputs:` line, and the `handoff --form` word prints the same bytes inside the `-o`
+* argument of the command line it shows.
+*/
+function handoffFieldSheet(readings = []) {
+	return "\"deliverable\":\"<path to the thing this node is meant to produce>\",\"acceptance\":[\"<key acceptance point 1>\",\"<key acceptance point 2>\"],\"touched\":[\"<files you changed under this node>\"]" + (readings.length > 0 ? ",\"reading\":{" + readings.map((slot) => `"${slot.key}":<${slot.ask !== "" ? slot.ask : slot.key}>`).join(",") + "}" : "");
+}
+/**
+* The handoff template: the fields this line wants and the verdict words, as one block of text.
+*
+* The fields and verdict words follow the shape `handoff --form` prints, word for word (the three cells
+* `deliverable` / `acceptance` / `touched`, the verdicts `completed | failed | stopped`); nothing in
+* this library prints a command line (the engine has none), so the same sheet is written as text here
+* from the library's three
+* inputs (the verdict, a one-line account, the outputs object). `readings` are the cells this line is
+* configured to measure (a plugin-declared reading with `source: ticket`, whose declaring plugin may ask
+* this round — its own switch and every `requires` ancestor in force — and whose `when_knob` has a value
+* in force on the chain); when there are any, one more
+* cell `"reading"` is carried at the end in declaration order — nothing to measure means nobody reports a
+* number (`_reading_slots`: the question in the cell comes from the declaration's own `ask`, and the key
+* name is used when it states none).
+*/
+function handoffTemplate(cycleId, nodeId, readings = []) {
+	const outputs = handoffFieldSheet(readings);
+	return `the ticket this line (${cycleId}) asks for${nodeId ? ` (${nodeId})` : ""}:\n\nstatus: completed | failed | stopped
+summary: "<one-line summary>"
+outputs: {${outputs}}\n`;
+}
+/**
+* The cells this line is configured to measure: the readings declared with `source: ticket` (only the
+* session that ran the verification can measure those), in declaration order, that pass two gates on
+* one resolved chain.
+*
+* - **The declaring plugin may ask this round.** The same judgment the plugin host's door makes, read
+*   off the chain instead of a live context: the declaring plugin's own switch is on, and every parent
+*   its `requires` names — transitively, with a visited set so a hand-written cycle costs one pass —
+*   is installed, usable, and on with its own switch. A workspace whose kit is off asks nobody to
+*   measure a code-engineering number: the slot's question would hang in a template no plugin of this
+*   line can judge, so `code = off` silences it with the rest.
+* - **The value is in force.** The `when_knob` gate reads the settings chain's one in-force rule
+*   (`config.ts` `knobInForce`): `off`, `0`, and an unstated value — no layer says anything and no
+*   factory default stands under it — all leave the slot out, because measuring it would be judged
+*   by no one.
+*
+* `chain` is the whole-chain reading the caller already resolved (a dispatch preparation reads the chain
+* once for all its slots): handed in, the chain is not read again here and only the named node's own layer
+* — the one layer that differs per slot — is laid on top (`withNodeLayer`); without it the whole chain is
+* read here, as before.
+*/
+async function ticketReadings(root, folders, options) {
+	const entries = readingsOf(folders).filter((entry) => entry.source === "ticket");
+	if (entries.length === 0) return [];
+	const byName = new Map(folders.map((folder) => [folder.name, folder]));
+	const declaredKnobs = declaredKnobSpecs(folders);
+	const effective = options.chain === void 0 ? await resolveConfig(root, {
+		homeDir: options.homeDir,
+		declaredKnobs,
+		cycle: options.cycle,
+		node: options.node
+	}) : options.node === void 0 ? options.chain : await withNodeLayer(root, options.chain, {
+		homeDir: options.homeDir,
+		declaredKnobs,
+		node: options.node
+	});
+	const holds = /* @__PURE__ */ new Map();
+	const mayAsk = async (name) => {
+		const known = holds.get(name);
+		if (known !== void 0) return known;
+		const folder = byName.get(name);
+		const answer = folder !== void 0 && await requiresBreakOf(folder, {
+			folders: byName,
+			knobOf: (key) => effective[key]?.value,
+			includeSelf: true
+		}) === void 0;
+		holds.set(name, answer);
+		return answer;
+	};
+	const out = [];
+	for (const entry of entries) {
+		if (!await mayAsk(entry.plugin)) continue;
+		if (entry.whenKnob !== "") {
+			if (!knobInForce(effective[entry.whenKnob]?.value)) continue;
+		}
+		out.push({
+			key: entry.key,
+			ask: entry.ask
+		});
+	}
+	return out;
+}
+/** The `method: <skill name>` line in the spec text; a missing or unreadable file has no such line to cite. */
+async function readSpecMethod(specPath) {
+	let text;
+	try {
+		text = utf8Text(await readFile(specPath));
+	} catch {
+		return null;
+	}
+	const match = /^[ \t]*method:[ \t]*(\S[^\r\n]*)$/m.exec(text);
+	return match === null ? null : match[1].trim();
+}
+/**
+* The body of the run doc: four fixed sections, "verified facts" filled from the record readings, the
+* other three left for this round's session.
+*
+* **Nothing here restates a setting.** The values in force are the settings chain's to answer, and a
+* copy written into this document would be the second spelling of them: it carries no source layer,
+* so a stale copy and a live one are the same bytes, and the session reads it back beside the record
+* it could have asked. The section therefore carries what no command can answer — which node this is,
+* where its spec sits, which `method:` line it declares, and the line's own policy folded into one
+* sentence — and the reading a setting needs is asked of `config` by whoever needs it, in the scope
+* it is asked from.
+*/
+function buildRunDoc(input) {
+	const { cycle, node, nodeId, specPath, method } = input;
+	const title = typeof node?.title === "string" ? node.title : "";
+	const mode = typeof node?.mode === "string" ? node.mode : "auto";
+	const weight = node?.weight ?? "standard";
+	const policyText = Object.entries({
+		...cyclePolicy(cycle),
+		when_shelved: input.whenShelved,
+		parallel: input.parallel,
+		...input.model === void 0 ? {} : { model: input.model }
+	}).map(([key, value]) => `${key}=${String(value)}`).join(", ");
+	const holding = cycleHoldingIds(cycle).map(short$1);
+	return `${[
+		`# run.md — node ${short$1(nodeId)} (cycle ${cycle.id}: ${title})`,
+		"",
+		"## What I did",
+		"",
+		"## Autonomous decisions",
+		"",
+		"## Known unresolved",
+		"",
+		"## Facts checked",
+		"",
+		`- node: ${short$1(nodeId)} (mode=${mode}, weight=${weight})`,
+		`- spec: ${specPath}`,
+		...method === null ? [] : [`- method: ${method}`],
+		`- cycle ${cycle.id}: Policy: ${policyText}, holding=${pyList(holding)}`
+	].join("\n")}\n`;
+}
+/**
+* Prepare the material of one dispatch. It reads a read-only plan first: only when the plan hands back a
+* dispatch does it land the prompt of every node in hand that has no session open yet at that prompt's
+* location (atomic write, the same bytes on a repeated preparation, no second copy), set up this round's run
+* doc in the node directory (the first preparation writes it, and once written it belongs to the session),
+* and hand the handoff template back with the material. When the plan hands back something other than a
+* dispatch it says so on the spot with nothing written — read `conductor.next`'s answer first.
+*/
+async function prepareDispatch(root, target = {}, options = {}) {
+	const paths = recordPaths(root);
+	const folders = await (options.assembly ?? pluginAssemblyOf(root, options.pluginsDir, void 0, options.disabledPlugins)).folders();
+	const declaredKnobs = declaredKnobSpecs(folders);
+	const earlyChain = target.cycle === void 0 || target.cycle === null ? null : await resolveConfig(root, {
+		homeDir: options.homeDir,
+		declaredKnobs,
+		cycle: target.cycle
+	});
+	const plan = await planNext(root, { cycle: target.cycle }, {
+		homeDir: options.homeDir,
+		...earlyChain === null || typeof earlyChain["parallel"]?.value !== "number" ? {} : { parallel: earlyChain["parallel"].value },
+		...earlyChain === null ? {} : { whenShelved: earlyChain["when_shelved"]?.value === "continue" ? "continue" : "stop" }
+	});
+	if (plan.action !== "dispatch") throw new Error(`the preparation of conductor.dispatch only accepts a dispatch plan; the plan hands back ${plan.action} right now. Read the answer of conductor.next first: the line has to have pinned nodes and no session opened yet, and only then is there material to prepare.`);
+	const slots = target.node === void 0 || target.node === null ? plan.nodes : plan.nodes.filter((entry) => entry.node_id === target.node);
+	if (slots.length === 0) throw new Error(`node ${JSON.stringify(String(target.node))} is not on the list of this dispatch: it is not on the dispatch cell the plan names (not in hand, its session was already opened, or its handoff ticket is already in).`);
+	assertLedgerInitialized(paths);
+	const { nodes } = await readNodeTable(paths);
+	const cycle = cycleViewFromLedger(paths, await readStateLedger(paths), plan.cycle);
+	const chain = earlyChain ?? await resolveConfig(root, {
+		homeDir: options.homeDir,
+		declaredKnobs,
+		cycle: plan.cycle
+	});
+	const prepared = [];
+	for (const entry of slots) {
+		const record = nodeFromTable(nodes, entry.node_id);
+		const specPath = nodeSpecPath(paths, entry.node_id);
+		const method = await readSpecMethod(specPath);
+		const nodeChain = await withNodeLayer(root, chain, {
+			homeDir: options.homeDir,
+			declaredKnobs,
+			node: entry.node_id
+		});
+		const doc = buildRunDoc({
+			cycle,
+			node: record,
+			nodeId: entry.node_id,
+			specPath,
+			method,
+			whenShelved: nodeChain["when_shelved"]?.value === "continue" ? "continue" : "stop",
+			parallel: typeof nodeChain["parallel"]?.value === "number" ? nodeChain["parallel"].value : 1,
+			model: routeForHostOf(nodeChain["model"]?.value, typeof nodeChain["host"]?.value === "string" && nodeChain["host"].value !== "" ? nodeChain["host"].value : options.drivingHost, options.drivingHost)
+		});
+		const runDocPath = nodeRunDocPath(paths, entry.node_id);
+		try {
+			await exclusiveCreateBytes(runDocPath, textBytes(doc));
+		} catch (error) {
+			if (!isExistingPath(error)) throw error;
+		}
+		const promptPath = launchPromptPath(paths, plan.cycle, entry.node_id);
+		await atomicWriteBytes(promptPath, textBytes(promptTextOf(entry.node_id)));
+		const readings = await ticketReadings(root, folders, {
+			homeDir: options.homeDir,
+			cycle: plan.cycle,
+			chain: nodeChain
+		});
+		prepared.push({
+			node_id: entry.node_id,
+			node_title: entry.node_title,
+			mode: entry.mode,
+			prompt: promptPath,
+			prompt_text: entry.prompt_text,
+			run_doc: runDocPath,
+			handoff_template: handoffTemplate(plan.cycle, entry.node_id, readings)
+		});
+	}
+	return {
+		cycle: plan.cycle,
+		nodes: prepared
+	};
+}
+// src/relay-faults.ts
+const FAULT_VERSION = 1;
+const FAULT_SUFFIX = ".json";
+function parseFault(raw, expectedNode) {
+	if (!isJsonObject(raw)) return null;
+	const record = raw;
+	if (record.v !== FAULT_VERSION) return null;
+	const node = record.node;
+	const cycle = record.cycle;
+	const code = record.code;
+	const source = record.source;
+	const at = record.at;
+	if (typeof node !== "string" || node === "") return null;
+	if (expectedNode !== void 0 && node !== expectedNode) return null;
+	if (typeof cycle !== "string" || cycle === "") return null;
+	if (typeof code !== "string" || code === "") return null;
+	if (typeof source !== "string" || source === "") return null;
+	if (typeof at !== "string" || at === "") return null;
+	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
+	return {
+		v: FAULT_VERSION,
+		node,
+		cycle,
+		code,
+		...typeof record.detail === "string" && record.detail !== "" ? { detail: record.detail } : {},
+		source,
+		...typeof record.host === "string" && record.host !== "" ? { host: record.host } : {},
+		count,
+		at
+	};
+}
+/**
+* Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
+*/
+async function recordRelayFault(projectRoot, input) {
+	const paths = recordPaths(projectRoot);
+	const file = relayFaultPath(paths, input.node);
+	return withLedgerLock(paths, async () => {
+		let prevCount = 0;
+		try {
+			const read = await readJsonFile(file);
+			const existing = read.kind === "present" ? parseFault(read.value, input.node) : null;
+			if (existing !== null) prevCount = existing.count;
+		} catch {}
+		const next = {
+			v: FAULT_VERSION,
+			node: input.node,
+			cycle: input.cycle,
+			code: input.code,
+			...input.detail !== void 0 && input.detail !== "" ? { detail: input.detail } : {},
+			source: input.source,
+			...input.host !== void 0 && input.host !== "" ? { host: input.host } : {},
+			count: prevCount + 1,
+			at: nowSeconds()
+		};
+		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
+		return next;
+	});
+}
+/**
+* Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
+* Fast-paths when no fault file exists so normal dispatches take no ledger lock.
+*/
+async function clearRelayFault(projectRoot, nodeId) {
+	const paths = recordPaths(projectRoot);
+	const file = relayFaultPath(paths, nodeId);
+	if (!isFileThere(file)) return;
+	await withLedgerLock(paths, async () => {
+		await rm(file, { force: true });
+	});
+}
+/**
+* Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
+* Missing directories or corrupted individual files are skipped silently.
+*/
+async function readRelayFaults(projectRoot) {
+	const paths = recordPaths(projectRoot);
+	let entries;
+	try {
+		entries = await readdir(paths.relayFaultsDir);
+	} catch {
+		return {};
+	}
+	const out = {};
+	for (const name of entries.sort()) {
+		if (!name.endsWith(FAULT_SUFFIX)) continue;
+		const nodeId = name.slice(0, -5);
+		if (nodeId === "") continue;
+		try {
+			const read = await readJsonFile(relayFaultPath(paths, nodeId));
+			const parsed = read.kind === "present" ? parseFault(read.value, nodeId) : null;
+			if (parsed !== null) out[nodeId] = parsed;
+		} catch {}
+	}
+	return out;
+}
+// src/conductor/dispatch.ts
+/** The planning and dispatch-side verbs: the next plan, material preparation, dispatch and its rehearsal, and started-claim reads. */
+function conductorDispatchVerbs(ctx) {
+	const { root, paths, options, executor } = ctx;
+	return {
+		next: async (input) => {
+			const plan = await planNext(root, input ?? {}, { homeDir: options.homeDir });
+			const faults = await readRelayFaults(root);
+			const faultNodeId = ["node_id" in plan && typeof plan.node_id === "string" ? plan.node_id : void 0, ..."nodes" in plan && Array.isArray(plan.nodes) ? plan.nodes.map((item) => typeof item === "object" && item !== null && "node_id" in item && typeof item.node_id === "string" ? item.node_id : void 0).filter((id) => id !== void 0) : []].find((id) => id !== void 0 && faults[id] !== void 0);
+			if (faultNodeId !== void 0) return {
+				...plan,
+				last_relay_fault: faults[faultNodeId]
+			};
+			return plan;
+		},
+		prepare: async (input) => {
+			const cycle = await ctx.resolveCycle(input?.cycle);
+			const cycleId = String(cycle.id ?? "");
+			return prepareDispatch(root, {
+				cycle: cycleId,
+				...input?.node === void 0 || input.node === "" ? {} : { node: input.node }
+			}, ctx.prepareOptions());
+		},
+		dispatch: async (input) => {
+			const { cycle, cycleId, nodeId, known, material: cell } = await ctx.dispatchScene(input);
+			const nodeTitle = String(known.title ?? "");
+			if (cell.started) return {
+				action: "already_open",
+				cycle: cycleId,
+				node_id: nodeId,
+				node_title: nodeTitle,
+				prompt: launchPromptPath(paths, cycleId, nodeId),
+				prompt_text: promptTextOf(nodeId)
+			};
+			await ctx.refuseBlockedSchedule(cycle);
+			const { assembly, folders, ctx: pluginContextValue, warnings } = await ctx.pluginContext({
+				cycle,
+				nodeId
+			});
+			const reasons = await collectGates("dispatch", pluginContextValue, folders, warnings, false, assembly);
+			if (reasons.length > 0) throw new RecordError("dispatch_blocked", paths.stateJson, `dispatch of node "${nodeId}" is blocked by plugin gate(s):\n` + reasons.map((reason) => `  - ${reason}`).join("\n"));
+			if (executor === void 0) throw new Error("conductor.dispatch needs an injected executor (RecordOpenOptions.executor)");
+			const promptPath = launchPromptPath(paths, cycleId, nodeId);
+			let material;
+			if (cell.prompt_on_disk) material = {
+				prompt: promptPath,
+				prompt_text: promptTextOf(nodeId)
+			};
+			else {
+				const slot = (await prepareDispatch(root, {
+					cycle: cycleId,
+					node: nodeId
+				}, ctx.prepareOptions(assembly))).nodes[0];
+				if (slot === void 0 || slot.node_id !== nodeId) throw new Error(`node ${nodeId} is not on this dispatch's list (not in hand, its session is already out, or it already filed a ticket); nothing was prepared`);
+				material = slot;
+			}
+			const host = await ctx.hostOf(cycle, nodeId, input?.host);
+			const model = await ctx.modelOf(cycle, nodeId, input?.model, host);
+			const dryRun = envSpawnDryRun();
+			const request = {
+				cycle: cycleId,
+				node: nodeId,
+				role: "execute",
+				...known.inserted_by === void 0 ? {} : { inserted_by: known.inserted_by },
+				prompt: material.prompt_text,
+				...model === void 0 ? {} : { model },
+				...host === void 0 ? {} : { host },
+				...dryRun ? { dryRun: true } : {}
+			};
+			const session = await executor.dispatch(request);
+			if (!dryRun) {
+				try {
+					await ctx.writeStartedMarker(cycleId, nodeId);
+				} catch (error) {
+					throw ctx.claimMissingError(nodeId, session, error);
+				}
+				await clearRelayFault(root, nodeId);
+			}
+			const receipt = {
+				action: "opened",
+				cycle: cycleId,
+				node_id: nodeId,
+				node_title: nodeTitle,
+				prompt: material.prompt,
+				prompt_text: material.prompt_text,
+				session
+			};
+			setWarnings(receipt, warnings);
+			return receipt;
+		},
+		/**
+		* The rehearsal of one dispatch: the same gates (a dispatch-time block is reported, not thrown) and the same
+		* resolution chains, with the material only *named*. Nothing is claimed, nothing is landed, and the executor is
+		* not asked for a session — a rehearsal is a reading of what the real call would hand over.
+		*/
+		dispatchPreview: async (input) => {
+			const { cycle, cycleId, nodeId, known, material: cell } = await ctx.dispatchScene(input);
+			await ctx.refuseBlockedSchedule(cycle);
+			const { assembly, folders, ctx: pluginContextValue, warnings } = await ctx.pluginContext({
+				cycle,
+				nodeId,
+				preview: true
+			});
+			const blocked = await collectGates("dispatch", pluginContextValue, folders, warnings, true, assembly);
+			const prompt = launchPromptPath(paths, cycleId, nodeId);
+			const host = await ctx.hostOf(cycle, nodeId, input?.host);
+			const model = await ctx.modelOf(cycle, nodeId, input?.model, host);
+			return {
+				action: "dispatch",
+				dry_run: true,
+				cycle: cycleId,
+				node_id: nodeId,
+				node_title: String(known.title ?? ""),
+				prompt,
+				prompt_text: promptTextOf(nodeId),
+				material: cell.prompt_on_disk ? "on_disk" : "to_land",
+				...model === void 0 ? {} : { model },
+				...host === void 0 ? {} : { host },
+				blocked,
+				warnings
+			};
+		},
+		startedHolding: async (input) => {
+			assertLedgerInitialized(paths);
+			const cycle = await ctx.resolveCycle(input?.cycle);
+			const cycleId = String(cycle.id ?? "");
+			return cycleHoldingIds(cycle).filter((nodeId) => isFileThere(startedMarkerPath(paths, cycleId, nodeId)));
+		}
+	};
+}
+// src/conductor/settle.ts
+/** The settlement verbs: `settle` (one node's end), `settlePreview` (its rehearsal) and `close` (settle then the applier's steps with no session). */
+function conductorSettleVerbs(ctx) {
+	const { root, options, cycles } = ctx;
+	return {
+		settle: async (input) => {
+			const settled = await ctx.settleNode(input);
+			const settledNode = input?.node;
+			if (typeof settledNode === "string" && settledNode !== "") await clearRelayFault(root, settledNode);
+			return settled;
+		},
+		settlePreview: async (input) => {
+			const { cycle, cycleId, nodeId, sig } = await ctx.settleScene(input);
+			const { assembly, folders, ctx: pluginContextValue, warnings } = await ctx.pluginContext({
+				cycle,
+				nodeId,
+				sig,
+				preview: true
+			});
+			const settle = await settleClose(root, cycle, nodeId, sig, { homeDir: options.homeDir });
+			const target = settle.filled[0]?.id ?? null;
+			const offers = await collectOffers("close", pluginContextValue, folders, warnings, true, assembly);
+			const plan = await planNext(root, {
+				cycle: cycleId,
+				after: nodeId
+			}, { homeDir: options.homeDir });
+			return {
+				action: "settle",
+				dry_run: true,
+				cycle: cycleId,
+				node_id: nodeId,
+				result: settle.outcome,
+				delivered: settle.delivered,
+				graph: settle.delivered ? "completed" : "shelved",
+				target,
+				filled: settle.filled.map((row) => row.id),
+				seam: offers.map((offer) => ({
+					plugin: offer.plugin,
+					title: offer.title,
+					identity: offer.identity,
+					note: offer.note,
+					why: offer.why
+				})),
+				warnings,
+				plan
+			};
+		},
+		close: async (input) => {
+			const settled = await ctx.settleNode(input);
+			if (typeof input?.node === "string" && input.node !== "") await clearRelayFault(root, input.node);
+			const cycleId = String(settled.id ?? "");
+			await ctx.applySteps(cycleId, { openSessions: false });
+			const after = await cycles.show(cycleId);
+			setWarnings(after, warningsOf(settled));
+			return after;
+		}
+	};
+}
+// src/conductor/handoff.ts
+/** The ticket verbs: writing one handoff ticket and reading the ticket shape this line asks for. */
+function conductorHandoffVerbs(ctx) {
+	const { root, paths, options } = ctx;
+	return {
+		handoff: async (input) => {
+			assertLedgerInitialized(paths);
+			const cycleId = input?.cycle;
+			const nodeId = input?.node;
+			if (typeof cycleId !== "string" || cycleId === "" || typeof nodeId !== "string" || nodeId === "") throw new TypeError("conductor.handoff needs { cycle, node, status, summary } (outputs optional)");
+			const status = input.status;
+			if (!VALID_NODE_RESULTS.includes(status)) throw new Error(`a ticket's status must be one of ${JSON.stringify([...VALID_NODE_RESULTS].sort())}; a \`pending\` ticket is the mark a retry leaves behind (ledger.cycles.retry), not one a session files`);
+			const summary = input.summary;
+			if (typeof summary !== "string") throw new TypeError("conductor.handoff needs a one-line summary (a string)");
+			const outputs = input.outputs ?? {};
+			if (!isJsonObject(outputs)) throw new TypeError("conductor.handoff outputs must be a JSON object");
+			const cycle = await ctx.resolveCycle(cycleId);
+			if (!cycleHoldingIds(cycle).includes(nodeId)) throw notHoldingError(paths, cycle, nodeId, "; nothing was written. A node this line already closed out is the usual reason: put it back in play and pin the line on it again.");
+			return writeHandoffTicket(paths, cycleId, nodeId, {
+				status,
+				summary,
+				outputs
+			});
+		},
+		handoffForm: async (input) => {
+			const cycle = await ctx.resolveCycle(input?.cycle);
+			const cycleId = String(cycle.id ?? "");
+			const nodeId = input?.node === void 0 || input.node === "" ? void 0 : String(input.node);
+			const folders = await pluginAssemblyOf(root, options.pluginsDir, void 0, options.disabledPlugins).folders();
+			return {
+				cycle: cycleId,
+				readings: (await ticketReadings(root, folders, {
+					homeDir: options.homeDir,
+					cycle: cycleId,
+					...nodeId === void 0 ? {} : { node: nodeId }
+				})).map((slot) => ({
+					key: slot.key,
+					ask: slot.ask
+				}))
+			};
+		}
+	};
+}
+// src/legacy.ts
+/**
+* The one module that still knows the old record directory: a workspace that ran the pipeline before
+* the rename holds its records under `.pf`, and this module is the only place that spelling is
+* written — the three readers that must act on it ask here rather than spelling the directory
+* themselves:
+*
+* - the wake (`src/host/wake.ts`), because a workspace with only the old directory has to reach
+*   `migrate` and `doctor` before it can reach anything else;
+* - the panel's record read (`src/host/records.ts`), because "there is an old directory here" is a
+*   reading of its own and not a blank panel;
+* - `doctor` and `migrate` themselves, which are the only two words allowed to name it back to a
+*   person.
+*
+* Nothing here reads a record, and nothing here writes one. This module answers three questions
+* about a workspace root — is there one, can it be recognised, may it be moved — and carries the
+* sentence the panel's link hands to a person.
+*/
+/**
+* The record directory as it was spelled before the rename. This is the only copy of that literal
+* in the tree: a second copy is a second answer to "which directory is the old one".
+*/
+const LEGACY_DIR_NAME = ".pf";
+/** The old record directory of one workspace root. */
+function legacyRecordDir(root) {
+	return join(root, ".pf");
+}
+/**
+* Whether this root holds a directory under the old name at all. A path that cannot be stat-ed is
+* not one: a root that is not there answers as the workspace that never had a record (a directory
+* that is there but cannot be read is thrown — the foundation's one reading, `isDirectoryThere`).
+*/
+function hasLegacyRecord(root) {
+	return isDirectoryThere(legacyRecordDir(root));
+}
+/**
+* Whether the old directory is one `init` laid down: the same marks every record directory carries,
+* `.gitignore` and `.gitattributes`. A `.pf` that is not marked is somebody else's directory that
+* happens to share the name, and the pipeline treats it as absent every place but `migrate`, which
+* says so rather than guessing.
+*
+* The marks are asked by the layout's one reading (`carriesInitMarks`, over the table's `INIT_MARKERS`),
+* not restated here: the day a third mark lands, both readings learn it at once.
+*/
+function isRecognizableLegacyRecord(root) {
+	return hasLegacyRecord(root) && carriesInitMarks(legacyRecordDir(root));
+}
+/**
+* The one sentence per refusal, beside the type it is exhaustive over: `migrate` folds it into the
+* error a refused move throws, and `doctor`'s record-directory cell says the same fact — one table,
+* so a sixth refusal lands in both at once instead of falling quietly into two privately-written
+* fallback sentences. Each entry spells its fact with the two record directories of the workspace
+* it refused; the caller adds its own half (what to do next, what did not happen).
+*/
+const MIGRATION_REFUSAL_SENTENCES = {
+	absent: () => "there is nothing to move here",
+	"both-present": ({ oldDir, newDir }) => `both ${oldDir} and ${newDir} are here, and which records are the true ones is a judgement no word can make`,
+	unrecognizable: ({ oldDir }) => `${oldDir} is here but does not carry the marks an init lays down, so it may not be a record directory of this pipeline at all`,
+	"tracked-by-git": ({ oldDir }) => `${oldDir} is tracked by this project's git, and renaming it would half-remove it from the repository's history`,
+	locked: ({ oldDir }) => `${oldDir} holds the record lock, so a run is in flight and the records must not move under it`,
+	worktrees: ({ oldDir }) => `${oldDir} holds a parallel-mode worktree, and a worktree's git metadata carries absolute paths`
+};
+/** The sentence one refusal is said with, spelled with this workspace's two record directories. */
+function migrationRefusalSentence(refusal, dirs) {
+	return MIGRATION_REFUSAL_SENTENCES[refusal](dirs);
+}
+/**
+* Whether one record directory an `init` laid down holds a worktree of the parallel mode. The
+* directory is the record tree's own, not a repository's: an empty `worktrees/` is a worktree
+* reading of zero. The location comes from `paths.ts` (`worktreesIn`), the one module that spells it.
+*/
+function holdsWorktrees(recordDir) {
+	const dir = worktreesIn(recordDir);
+	return isDirectoryThere(dir) && readdirSync(dir, { withFileTypes: true }).length > 0;
+}
+/** Whether the cross-process lock is present: a run that holds it is a run that must not be moved. */
+function lockHeld(recordDir) {
+	return isFileThere(ledgerLockIn(recordDir));
+}
+/**
+* Whether the project's git tracks the old record directory. Asked through the injected runner and
+* nothing else: the engine starts no process, the argv and the reading of the answer come from the
+* one git-facts table (`initledger.trackedDirArgs` / `saysTracked`), and a git that cannot answer is
+* read as "not tracked" — the migration then proceeds and the tracked-directory check `init` performs
+* catches the mistake before a byte lands.
+*/
+async function trackedByProjectGit(root, git) {
+	if (git === void 0) return false;
+	try {
+		return saysTracked(await git.run(root, trackedDirArgs(".pf")));
+	} catch {
+		return false;
+	}
+}
+/**
+* The one reading of "may this workspace's records be moved", shared by `doctor` and `migrate`.
+*
+* The order is the order a person needs: what is here, whether it is ours, whether git or a running
+* process is holding it. A refusal says which of those it was and stops; there is no partial
+* readiness.
+*/
+async function migrationPreconditions(root, git) {
+	const legacyDir = legacyRecordDir(root);
+	const recordDir = join(root, RECORD_DIR_NAME);
+	if (!hasLegacyRecord(root)) return {
+		ready: false,
+		refusal: "absent"
+	};
+	if (!isRecognizableLegacyRecord(root)) return {
+		ready: false,
+		refusal: "unrecognizable"
+	};
+	if (isOccupied(recordDir)) return {
+		ready: false,
+		refusal: "both-present"
+	};
+	if (await trackedByProjectGit(root, git)) return {
+		ready: false,
+		refusal: "tracked-by-git"
+	};
+	if (lockHeld(legacyDir)) return {
+		ready: false,
+		refusal: "locked"
+	};
+	if (holdsWorktrees(legacyDir)) return {
+		ready: false,
+		refusal: "worktrees"
+	};
+	return {
+		ready: true,
+		legacyDir,
+		recordDir
+	};
+}
+/**
+* The first thing the panel's link sends into a new session: a person clicks "let an agent finish
+* this", and the agent arrives already knowing which directory moved and what it is being asked to
+* do with it. It is a fixed sentence rather than a composed one — a prompt assembled from the
+* workspace would be a second place that spells both directories.
+*/
+const CONSULT_PROMPT = "/sw-route 本工作区的记录目录已由 .pf 更名为 .superworker。请先解释这次变更的影响，再完成迁移。";
+/**
+* The standing corner's unassigned-classification sentence, spelled here beside the migration
+* consult's so the panel carries no copy of it: one fixed instruction the host hands a fresh
+* session when the overview's unassigned gate is pressed, naming the tool and the two reading
+* words it may run. It judges nothing here — proposing how each unassigned node is handled is the
+* session's own conversation with its reader.
+*/
+const UNASSIGNED_PROMPT = "Inspect the unassigned nodes in this workspace using the `superworker` tool (run `dag --help` / `cycle --help` if needed, then `dag list` and `cycle list`). Review their titles, dependencies, and existing cycles, and propose to the user how to handle each unassigned node — assign into an existing cycle, open a new cycle, or shelve/remove it — and wait for user confirmation before mutating the record.";
+// src/doctor.ts
+/**
+* The three-cell check-up of the record face: the records are complete, no reference dangles, nothing cycles.
+*
+* A project with no `.superworker/` does not count as red — a new project has not set up a record directory yet, and
+* this cell only says it should run `init` once. While the record directory is there, one missing file of
+* `init`'s layout is named (the names come from the one layout table, `LAYOUT_FILE_NAMES`, so the doctor
+* and `init` cannot disagree about what the layout is); the graph goes through the criteria of
+* `ledger.dag.validate` (cycles, dangling dependencies); and the nodes a line holds must still be on the
+* graph, with unrecognised ones named.
+*/
+async function recordChecks(paths, dag) {
+	const gaps = [];
+	const initialized = isDirectoryThere(paths.recordDir);
+	if (initialized) {
+		for (const name of LAYOUT_FILE_NAMES) if (!isFileThere(join(paths.recordDir, name))) gaps.push(`${RECORD_DIR_NAME}/${name} is missing`);
+	}
+	const graph = await dag.validate();
+	const snapshot = await readGraphSnapshot(paths);
+	const cycles = (await readStateLedger(paths)).cycles;
+	const dangling = [];
+	for (const cycle of cycles) {
+		for (const id of cycleHoldingIds(cycle)) if (!ownsKey(snapshot.nodes, id)) dangling.push(`cycle "${cycle.id}" holds ${id}, which is not on the graph`);
+		for (const id of cycleNodesOf(cycle)) if (!ownsKey(snapshot.nodes, id)) dangling.push(`cycle "${cycle.id}" colors ${id}, which is not on the graph`);
+	}
+	return [
+		{
+			name: "records",
+			ok: gaps.length === 0,
+			detail: !initialized ? `there is no ${RECORD_DIR_NAME} here yet (a new project runs ledger.init)` : gaps.length === 0 ? `the layout (${LAYOUT_FILE_NAMES.join(", ")}) is all in place` : gaps.join("\n")
+		},
+		{
+			name: "graph",
+			ok: graph.ok,
+			detail: graph.ok ? `${graph.total} node(s), no cycles and no dangling references` : graph.problems.map((problem) => problem.text).join("\n")
+		},
+		{
+			name: "cycles",
+			ok: dangling.length === 0,
+			detail: dangling.length === 0 ? cycles.length === 0 ? "no cycles yet" : `${cycles.length} cycle(s), every held node is on the graph` : dangling.join("\n")
+		}
+	];
+}
+/**
+* One question put to git with a bound on the wait: the answer, or `null` when nothing came back in time.
+*
+* The bound cancels nothing — a git is left to run to its own end, this call merely stops waiting on it,
+* which is the whole point: the check-up must be able to come back even when a git does not. The
+* milliseconds really waited are handed back so the red cell can say how long it was.
+*/
+function boundedGitAnswer(git, root, args, timeoutMs) {
+	return new Promise((resolve, reject) => {
+		const startedAt = Date.now();
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			resolve({
+				result: null,
+				waitedMs: Date.now() - startedAt
+			});
+		}, timeoutMs);
+		git.run(root, args).then((result) => {
+			clearTimeout(timer);
+			if (settled) return;
+			settled = true;
+			resolve({
+				result,
+				waitedMs: Date.now() - startedAt
+			});
+		}, (error) => {
+			clearTimeout(timer);
+			if (settled) return;
+			settled = true;
+			reject(error);
+		});
+	});
+}
+/**
+* The red cell of a git question that stayed unanswered within the bound: which question it was and how
+* long was waited, why that reds this cell, and what to do about it. A registration that was never read
+* is not certified as there — certifying it would tell a person to keep a line nothing has confirmed.
+*/
+function unansweredCell(args, waitedMs, timeoutMs) {
+	return {
+		name: "merge-driver",
+		ok: false,
+		detail: `git did not answer within ${timeoutMs} ms (waited ${waitedMs} ms) for \`git ${args.join(" ")}\`: the registration of the merge driver cannot be read here, and a registration that was never read is not certified as there, so this cell is red -- two branches that both changed a record may still come back as a plain git conflict; find out what git is waiting on in this project and run ledger.register`
+	};
+}
+/**
+* The merge-driver cell of the check-up: git's `merge.superworker.driver` is registered, and the
+* registration is one this machine can actually answer.
+*
+* - not a git checkout, or no git handed in: **not red** — a project outside git has nowhere to
+*   register a driver, and a reading that cannot be taken is never read as zero.
+* - one of the questions put to git unanswered within `timeoutMs`: **red** — the registration is not
+*   certified on a reading that never came back, and the cell names the question and the wait.
+* - `merge.superworker.driver` absent: **red**, the same tier as an incomplete layout — merges of records
+*   come back as plain git conflicts until it is registered. The driver is the key git runs.
+* - `merge.superworker.driver` there but `merge.superworker.name` absent: **not red** — `merge.superworker.name` is only the
+*   label git shows for the driver, so a merge is driven all the same; the detail still says the
+*   pair `ledger.register` writes is incomplete.
+* - registered in the absolute form (the quoted node path plus the quoted built entry), and both
+*   those paths are files here: **not red**, but said out loud — the two paths it names are here,
+*   and a moved checkout or another machine breaks them, so it should be re-registered then.
+* - registered in that absolute form but pointing at paths that are not here (a moved checkout):
+*   **red**, and the sentence names the paths that are gone.
+* - registered as anything else — that is, a string this tree no longer writes at all, including the
+*   command forms an older release wrote: **red**, with the value named and the re-register advice,
+*   because nothing answers it and a merge of records still comes back as a plain git conflict.
+*/
+async function mergeDriverCheck(root, git, timeoutMs) {
+	if (git === void 0) return {
+		name: "merge-driver",
+		ok: true,
+		detail: "not asked: no git was handed in, so where the driver is registered cannot be read"
+	};
+	try {
+		const checkout = await boundedGitAnswer(git, root, CHECKOUT_PROBE_ARGS, timeoutMs);
+		if (checkout.result === null) return unansweredCell(CHECKOUT_PROBE_ARGS, checkout.waitedMs, timeoutMs);
+		if (!isCheckoutAnswer(checkout.result)) return {
+			name: "merge-driver",
+			ok: true,
+			detail: "not a git checkout: there is nowhere to register a merge driver, so nothing is missing"
+		};
+		const nameArgs = configKeyArgs("merge.superworker.name");
+		const nameRead = await boundedGitAnswer(git, root, nameArgs, timeoutMs);
+		if (nameRead.result === null) return unansweredCell(nameArgs, nameRead.waitedMs, timeoutMs);
+		const driverArgs = configKeyArgs("merge.superworker.driver");
+		const driverRead = await boundedGitAnswer(git, root, driverArgs, timeoutMs);
+		if (driverRead.result === null) return unansweredCell(driverArgs, driverRead.waitedMs, timeoutMs);
+		const name = configValueOf(nameRead.result);
+		const driver = configValueOf(driverRead.result);
+		if (driver === null) return {
+			name: "merge-driver",
+			ok: false,
+			detail: `the merge driver is not registered (${name === null ? "merge.superworker.driver and merge.superworker.name" : "merge.superworker.driver"} missing): two branches that both changed a record come back as a plain git conflict -- run ledger.register`
+		};
+		const incompletePair = name === null ? ". The pair ledger.register writes is incomplete: merge.superworker.name (the label git shows for the driver, not what drives a merge) is not set -- run ledger.register to write the pair" : "";
+		if (driverRunsHere(driver)) return {
+			name: "merge-driver",
+			ok: true,
+			detail: `registered in the absolute form (${driver}): both quoted paths are here, but a moved checkout or another machine breaks that, and then a merge of records comes back as a plain git conflict -- re-register with ledger.register after a move${incompletePair}`
+		};
+		const absolute = readAbsoluteForm(driver);
+		if (absolute.shaped) return {
+			name: "merge-driver",
+			ok: false,
+			detail: `registered as ${driver}: the absolute form points at ${absolute.missing.join(" and ")}, which ${absolute.missing.length === 1 ? "is" : "are"} not on this machine any more (a moved checkout leaves its paths behind), so nothing answers a merge of records -- re-register it with ledger.register`
+		};
+		return {
+			name: "merge-driver",
+			ok: false,
+			detail: `registered as ${driver}: that is not the absolute form this package writes (the quoted node path, the quoted built entry, then git's arguments), so nothing answers it and a merge of records comes back as a plain git conflict -- re-register it with ledger.register`
+		};
+	} catch {
+		return {
+			name: "merge-driver",
+			ok: true,
+			detail: "not asked: git answered nothing this time, so the registration is not judged"
+		};
+	}
+}
+/**
+* The cells about which directory holds this workspace's records, and whether a move is possible.
+*
+* A workspace that has not been
+* moved forward is not broken — its records are all there — but this plugin reads one directory only,
+* so the panel is blank and the agent's words answer about records that are not the ones on disk. The
+* cell says which of the two situations the workspace is in and what moves it forward.
+*
+* A move is a judgement, not a button, and the doctor is not the place that makes it: the refusals
+* come from the same reading `migrate` uses (`migrationPreconditions`), so the two words cannot
+* disagree about whether this workspace can be moved. A directory under the older name that this
+* pipeline never laid down is not ours to judge and gets no cell at all — the reading treats it as
+* absent everywhere.
+*
+* The second cell is red: a record directory tracked by the project's own git is a state `init`
+* refuses and no word can undo, because taking it back out of history is a person's decision.
+*/
+async function migrationChecks(root, git, timeoutMs) {
+	const cells = [];
+	if (hasLegacyRecord(root) && isRecognizableLegacyRecord(root)) {
+		const reading = await migrationPreconditions(root, git);
+		if (!reading.ready) cells.push({
+			name: "record-directory",
+			ok: true,
+			detail: `${migrationRefusalSentence(reading.refusal, {
+				oldDir: legacyRecordDir(root),
+				newDir: join(root, RECORD_DIR_NAME)
+			})} — consult an agent`
+		});
+		else cells.push({
+			name: "record-directory",
+			ok: true,
+			detail: `the records are still under the older directory name, and this plugin reads ${RECORD_DIR_NAME}/ only: run \`migrate 0.1.0\` to move them forward`
+		});
+	}
+	if (git !== void 0 && isOccupied(join(root, ".superworker"))) {
+		const tracked = await boundedGitAnswer(git, root, trackedDirArgs(RECORD_DIR_NAME), timeoutMs);
+		if (tracked.result !== null && saysTracked(tracked.result)) cells.push({
+			name: "record-tracked",
+			ok: false,
+			detail: `this project's git tracks ${RECORD_DIR_NAME}/: the records belong to the machine that runs the pipeline and must not be in the repository -- consult an agent, since taking them back out of history is not this plugin's call`
+		});
+	}
+	return cells;
+}
+/**
+* The migration hint a line record carries when it still names the retired per-line kit kind. The
+* sentence is fixed (the one wording every reader of this state hands over); the cell is a hint, not
+* a red — an old record is read fine (unknown keys are skipped), it just says something the engine no
+* longer writes back.
+*/
+const LEGACY_CYCLE_KIND_HINT = "Legacy cycle field \"kind\" detected; cycle.kind has been retired — manage code-engineering plugins via the \"code\" knob.";
+/**
+* The migration hint for a project config that states no explicit `code` setting. Fixed sentence,
+* and again a hint: the chain answers from the factory cells until the project states its own.
+*/
+const MISSING_CODE_HINT = "Project config has no explicit \"code\" setting; set \"code\" (on/off) or apply a starter preset to decouple from global defaults.";
+/**
+* The two starter-preset migration cells, each present only when the state it names is here:
+*
+* - `cycle-kind` — a line record in `state.json` still carries a `kind` key (a field the engine
+*   retired). The record is read fine, so the cell is green and its detail is the fixed hint.
+* - `config-code` — the project config states no explicit `code` setting. Same shape: green, fixed
+*   hint, and the host's one-click apply is what moves it forward. A config this standing cannot
+*   take — a file that is there but reads no document — earns no such hint: "no explicit code" is
+*   then a guess over bytes nobody read, and the hint's advice names writes that cannot land while
+*   the file stays unparsable. The settings verbs are what name that state, not this cell.
+*
+* Both cells stay out of the report until the record directory is there at all: a project that never
+* ran `init` has no project config to speak of, and the `records` cell is the one that says to run
+* it. A `state.json` this reading cannot take is no cell here either — the cells that own those
+* files name them.
+*/
+async function presetChecks(root, options = {}) {
+	const cells = [];
+	const paths = recordPaths(root);
+	if (!isDirectoryThere(paths.recordDir)) return cells;
+	try {
+		if ((await readStateLedger(paths)).cycles.some((record) => Object.hasOwn(record, "kind"))) cells.push({
+			name: "cycle-kind",
+			ok: true,
+			detail: LEGACY_CYCLE_KIND_HINT
+		});
+	} catch {}
+	if ((await starterPresetStanding(root, { homeDir: options.homeDir })).hintApplies) cells.push({
+		name: "config-code",
+		ok: true,
+		detail: MISSING_CODE_HINT
+	});
+	return cells;
+}
+/** The hint a settings layer carries while its route is still stored in the one-word shape. */
+const LEGACY_MODEL_STRING_HINT = "A model route is stored as one bare word, from before routes were keyed by host. It is still read — as the route of the host reading it, and of no other — so this project keeps working. Rewrite it once with `config set model <route> --host <host>` (adding --cycle / --node / --global for that layer) to say whose word it is.";
+/** The hint a route stored under a host that will never read it earns. */
+const MODEL_HOST_MISMATCH_HINT = "A model route is stored under a host key this cell does not open on. Nothing fails — the host that really runs the work finds no route and opens on its own default — but the entry is doing no work. State it under the host that runs that work.";
+/** Read one layer file for this check-up: `null` when it is absent or unreadable (another cell owns that). */
+async function modelCellOfFile(path) {
+	try {
+		const read = await readJsonFile(path);
+		if (read.kind !== "present") return null;
+		const data = read.value;
+		return isJsonObject(data) ? data : null;
+	} catch {
+		return null;
+	}
+}
+/** The host names one `model` map states, in the order the file lists them. */
+function routeHostsOf(value) {
+	if (!isJsonObject(value)) return [];
+	return Object.entries(value).filter(([, route]) => typeof route === "string").map(([host]) => host);
+}
+/**
+* The two model-shape cells, each present only when the state it names is here:
+*
+* - `model-legacy-string` — a settings layer still stores `model` as one bare word. The value is read
+*   fine (as the route of the host reading the record, and of no other — `routeForHostOf`), so the cell
+*   is green and its detail is the fixed hint. That reading *is* the whole compatibility promise: an old
+*   file never crashes and never hands one harness another's word, and the person is told how to move it on.
+* - `model-host-mismatch` — a `model` map names hosts, and none of them is a host its cells open on.
+*   This one is red, not because anything breaks (the real host opens on its own default, which is the
+*   designed answer) but because a route somebody wrote is silently doing no work — the one mistake the
+*   per-host shape makes possible, and therefore the one worth a red cell.
+*
+* Both criteria are local: a stored key against the host names this project's own records resolve to.
+* Neither asks any harness what a route means; a route is an opaque word here.
+*/
+async function modelChecks(root, options = {}) {
+	const cells = [];
+	const paths = recordPaths(root);
+	if (!isDirectoryThere(paths.recordDir)) return cells;
+	const found = [];
+	const take = async (where, cycle, path) => {
+		const data = await modelCellOfFile(path);
+		if (data === null || !Object.hasOwn(data, "model")) return;
+		found.push({
+			where,
+			cycle,
+			value: data["model"]
+		});
+	};
+	await take(`${RECORD_DIR_NAME}/config.json`, null, paths.configJson);
+	await take("~/.superworker/config.json", null, globalConfigPath(options.homeDir));
+	try {
+		const { nodes } = await readNodeTable(paths);
+		for (const id of Object.keys(nodes)) await take(`${RECORD_DIR_NAME}/nodes/${id}/config.json`, null, nodeConfigPath(paths, id));
+	} catch {}
+	/** The hosts one line's cells resolve to, read off the records: the line's own, and each held node's. */
+	const hostsOfCycle = async (record) => {
+		const hosts = /* @__PURE__ */ new Set();
+		const policies = record.policies;
+		if (isJsonObject(policies)) {
+			const stated = policies["host"];
+			if (typeof stated === "string" && stated !== "") hosts.add(stated);
+		}
+		try {
+			for (const nodeId of cycleHoldingIds(record)) {
+				const nodeHost = (await modelCellOfFile(nodeConfigPath(paths, nodeId)))?.["host"];
+				if (typeof nodeHost === "string" && nodeHost !== "") hosts.add(nodeHost);
+			}
+		} catch {}
+		return [...hosts];
+	};
+	const hostsByCycle = /* @__PURE__ */ new Map();
+	try {
+		const ledger = await readStateLedger(paths);
+		for (const record of ledger.cycles) {
+			const id = typeof record.id === "string" ? record.id : "";
+			const policies = record.policies;
+			if (policies !== void 0 && policies !== null && Object.hasOwn(policies, "model")) found.push({
+				where: `${RECORD_DIR_NAME}/state.json line ${JSON.stringify(id)}`,
+				cycle: id,
+				value: policies["model"]
+			});
+			hostsByCycle.set(id, await hostsOfCycle(record));
+		}
+	} catch {}
+	for (const cell of found) {
+		if (typeof cell.value === "string") {
+			if (cell.value.trim().length > 0) cells.push({
+				name: "model-legacy-string",
+				ok: true,
+				detail: `${LEGACY_MODEL_STRING_HINT}\n  at ${cell.where}`
+			});
+			continue;
+		}
+		const hosts = routeHostsOf(cell.value);
+		if (hosts.length === 0) continue;
+		const used = cell.cycle === null ? [...new Set([...hostsByCycle.values()].flat())] : hostsByCycle.get(cell.cycle) ?? [];
+		if (used.length === 0) continue;
+		if (hosts.some((host) => used.includes(host))) continue;
+		cells.push({
+			name: "model-host-mismatch",
+			ok: false,
+			detail: `${MODEL_HOST_MISMATCH_HINT}\n  at ${cell.where}: stores ${hosts.join(", ")}; the cells it governs open on ${used.join(", ")}`
+		});
+	}
+	return cells;
 }
 // src/plugins/skills.ts
 /**
@@ -9717,1034 +11353,99 @@ async function doorProblems(name, door, call, decl, standIn) {
 	if (door.startsWith("offer") && (typeof answer !== "object" || Array.isArray(answer))) return [`plugin ${JSON.stringify(name)}: ${wrongAnswer(door, answer).sentence}`];
 	return [];
 }
-// src/planner.ts
+// src/preflight.ts
+function worstSeverity(severities) {
+	if (severities.includes("block")) return "block";
+	if (severities.includes("warn")) return "warn";
+	return "ok";
+}
 /**
-* The planner layer: read the graph, the lines and the dispatch pieces, and hand back "what
-* the next step is" — a plan, not one byte written.
-*
-* This module is the whole of planning, and its reading is:
-*
-* - **read-only**: it holds no lock, passes no init gate and writes not one byte. The write-side verbs
-*   (closing, claiming, landing the prompt) are not in this module; the plan only answers "who to dispatch /
-*   why it stopped / whether to ask a person".
-* - **derived values do not land**: `ready` = todo, every dependency delivered (a dangling dependency counts
-*   as delivered), and no other line holding it; `running` = a todo some line is holding right now. Both are
-*   labels computed when read; on disk there are only the three states (todo / shelved / completed) and the
-*   line's `holding`; the two things each keep a field of their own and neither explains the other.
-* - **ordering has one place**: the full ordering comes from the graph side (`dag.list`'s urgency ×
-*   importance and its tie order), and this module only deletes rows by readiness, by the line's picking range
-*   and by another line's holdings — it never rewrites the scoring.
-* - **stopping has one place**: the node's own `mode` speaks (`checkpoint` stops at the close, `manual`'s gate
-*   is inside the session, `auto` opens the next one at the close), and the line's own `when_shelved`
-*   decides whether the line goes on after "this node did not deliver". Those are the only two stop
-*   points there are, and both are laid down before the line runs: a count in the settings could only
-*   add a hidden third one.
-* - **the bytes of a plan are fixed byte for byte**: the action bag's key order is construction order (the
-*   corpus compares directly against the output of `plan --json`), and the preview keeps the "mechanical steps not
-*   run yet" outside the action, leaving only one `settling` note — that is the preview rule: **when the
-*   preview is in hand, the mechanical steps are still behind it**.
+* Read-only preflight over all unfinished nodes in a cycle, grouped by effective host.
+* Never mutates records or starts sessions; external host checks run only through the
+* caller-supplied `preflightHost` probe.
 */
-/** A record read as a table at the top level: empty, an array or absent all read as an empty table — the read side tolerates. */
-function asObject(value) {
-	if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
-	return value;
-}
-async function readRecord(path, label) {
-	const read = await readJsonFile(path, label);
-	return read.kind === "present" ? asObject(read.value) : null;
-}
-/** The node table the planner works on: the graph's one reading of ideas.json (`readNodeTable`), with the mode cell normalized — a missing `mode` reads `auto`, the same default the graph side gives it. */
-async function loadNodes(paths) {
-	const { nodes } = await readNodeTable(paths);
-	for (const node of Object.values(nodes)) node.mode = normalizeMode(node.mode);
-	return nodes;
-}
-/** One handoff ticket; absent or still `pending` both read as "no answer". */
-async function loadSignal(paths, cycleId, nodeId) {
-	return readRecord(signalPath(paths, cycleId, nodeId), `signals/${cycleId}/${nodeId}.json`);
-}
-/** Read one cell's material and claim (`CellMaterial`): two presence questions (`fs-helpers.isFileThere`), no record read. */
-async function materialOf(root, cycleId, nodeId) {
+async function preflightCycle(root, cycle, options = {}) {
 	const paths = recordPaths(root);
-	return {
-		prompt_on_disk: isFileThere(launchPromptPath(paths, cycleId, nodeId)),
-		started: isFileThere(startedMarkerPath(paths, cycleId, nodeId))
+	const cycleId = String(cycle.id ?? "");
+	const graph = await readGraphSnapshot(paths);
+	const chainOpts = {
+		homeDir: options.homeDir,
+		cycle: cycleId
 	};
-}
-/** Read one cell's state (`CellState`): the material and the claim, plus the ticket. */
-async function cellState(root, cycleId, nodeId) {
-	return {
-		...await materialOf(root, cycleId, nodeId),
-		ticket: await loadSignal(recordPaths(root), cycleId, nodeId)
-	};
-}
-/**
-* The one gate of "is there a verdict to settle": a ticket that is absent, or one still stating
-* `pending` (the mark a re-run leaves), has said nothing — and this is also the one sentence that says
-* so. The write side folds it into its refusal (`nothing_to_settle`) and the plan folds it into a
-* `wait`; the criterion, the sentence and the reading of what an open gate carries are not written a
-* second time on either side.
-*/
-function settleGate(cycleId, nodeId, ticket) {
-	if (ticket !== null && ticket.status !== "pending") return {
-		ok: true,
-		ticket
-	};
-	return {
-		ok: false,
-		reason: `${short$1(nodeId)} has not handed in a verdict yet (signals/${cycleId}/${short$1(nodeId)}….json is absent, or still pending) -- there is nothing to settle`
-	};
-}
-/** The node's own `mode`, a missing key meaning `auto`; an unrecognised word is read as it is (only the write side refuses it). */
-function normalizeMode(mode) {
-	return (typeof mode === "string" ? mode : "") || "auto";
-}
-/**
-* The single running line by default: the explicit pointer first (`state.json`'s top-level
-* `current`), the single line holding nodes underneath it; a named line that is not on the account
-* hands back null.
-*/
-function findCycle(ledger, cycleId) {
-	if (cycleId !== null) return ledger.cycles.find((cycle) => cycle.id === cycleId) ?? null;
-	const pick = resolveDefaultCycle(ledger);
-	return pick.kind === "one" ? pick.cycle : null;
-}
-/** {node: line}: one node appears on only one line's roster at a time (the first to register keeps it). */
-function nodeHolders(cycles) {
-	const holders = /* @__PURE__ */ new Map();
-	for (const cycle of cycles) for (const node of cycleHoldingIds(cycle)) if (!holders.has(node)) holders.set(node, String(cycle.id));
-	return holders;
-}
-/** The quoted spelling of one string: single quotes by default; when the string already has a single quote and no double one, double quotes are used instead. */
-function pyQuote(text) {
-	const quote = text.includes("'") && !text.includes("\"") ? "\"" : "'";
-	return `${quote}${text.split("\\").join("\\\\").split(quote).join(`\\${quote}`).split("\n").join("\\n").split("\r").join("\\r").split("	").join("\\t")}${quote}`;
-}
-/** The spelling of a list of words (or an empty table): `['a', 'b']` / `[]`. The run doc quotes a holding list the same way. */
-function pyList$1(items) {
-	return `[${items.map(pyQuote).join(", ")}]`;
-}
-/**
-* The ready set, ordered by the graph's ordering: the graph layer's one ready criterion (`nodeReady`)
-* with the closing moment's `assumeCompleted`, and — this is all this layer adds — the named
-* exclusions.
-*
-* The holding and the subgraph deletions are left to the three readers below, each deleting its
-* own rows: one ordering serves three uses (what can be picked, what the subgraph keeps out, what
-* another line holds), and the ordering is computed once, from the node table already in hand.
-*/
-function readyRows(nodes, options = {}) {
-	const assumed = new Set((options.assumeCompleted ?? []).filter((id) => id !== ""));
-	const scores = rankScores(nodes);
-	const drop = new Set(options.excludeMany ?? []);
-	if (options.exclude !== void 0 && options.exclude !== null) drop.add(options.exclude);
-	const rows = [];
-	for (const [uid, node] of Object.entries(nodes)) {
-		if (drop.has(uid)) continue;
-		if (!nodeReady(uid, nodes, { assumeCompleted: assumed })) continue;
-		rows.push({
-			id: uid,
-			title: node.title ?? "",
-			mode: normalizeMode(node.mode)
+	const fallbackHost = options.drivingHost ?? "default";
+	const groups = /* @__PURE__ */ new Map();
+	for (const nodeId of cycle.nodes ?? []) {
+		const node = graph.nodes[nodeId];
+		if (node === void 0) continue;
+		if (node.status === "completed" || node.status === "shelved") continue;
+		const host = await cycleHost(root, {
+			...chainOpts,
+			node: nodeId
+		}) ?? fallbackHost;
+		const model = await cycleModel(root, {
+			...chainOpts,
+			node: nodeId,
+			host,
+			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
 		});
-	}
-	const byId = new Map(rows.map((row) => [row.id, row]));
-	return eisenhowerOrder(rows.map((row) => row.id), scores).map((id) => byId.get(id));
-}
-/**
-* The ready set this line can pick right now, ordered by the graph's order.
-*
-* Four deletions, none of them touching the ordering: the readiness criteria (`nodeReady`), the named
-* exclusions, **nodes another line holds right now** (that line has it, so this one cannot pick it),
-* and everything outside this line's own subgraph (which only deletes rows, never reorders).
-* `limit` counts slots: it cuts a stretch as wide as the slots this line can occupy at once (the
-* line's own `parallel`), and the graph's order still runs from the top.
-*/
-function rankedReady(nodes, cycles, options = {}) {
-	const ready = readyRows(nodes, options);
-	if (ready.length === 0) return [];
-	const drop = new Set(options.excludeMany ?? []);
-	if (options.exclude !== void 0 && options.exclude !== null) drop.add(options.exclude);
-	const scope = new Set(options.scope ?? []);
-	const holders = nodeHolders(cycles);
-	const visible = ready.filter((row) => scope.has(row.id) && (drop.has(row.id) || !holders.has(row.id)));
-	return options.limit === void 0 ? visible : visible.slice(0, options.limit);
-}
-/**
-* How many cells this line may still pin: the width the chain answers for (`cycleParallel`) minus what it
-* holds right now. A line wider than that cap (a record edited by hand) answers 0 rather than a negative.
-*/
-async function freeSlots(root, cycle, options = {}) {
-	const cap = await cycleParallel(root, {
-		...options,
-		cycle: String(cycle.id)
-	});
-	return Math.max(cap - cycleHoldingIds(cycle).length, 0);
-}
-/**
-* The nodes this line should pin right now, in the graph's ordering: as many as it has **free slots**,
-* one per slot — the same reading the plan's `open_node` carries, asked of a line that may already hold
-* cells (a close that freed one slot, a line that started on a sparse graph).
-*
-* Read-only: the caller claims them (`ledger.cycles.hold`). The nodes a line already holds do not come
-* back here (the claim table drops them), and neither does a node another line holds, nor one outside
-* the line's picking range, nor one whose dependencies are not delivered.
-*/
-async function pinSlots(root, cycle, options = {}) {
-	const slots = await freeSlots(root, cycle, options);
-	if (slots === 0) return [];
-	const view = await readLedger(recordPaths(root));
-	const line = view.cycles.find((row) => String(row.id) === String(cycle.id)) ?? cycle;
-	const whenShelved = await cycleWhenShelved(root, {
-		...options,
-		cycle: String(line.id)
-	});
-	if (lineStopGate(line, view.nodes, whenShelved) !== null) return [];
-	if (cycleScheduleBlock(line, view.nodes) !== null) return [];
-	return rankedReady(view.nodes, view.cycles, {
-		limit: slots,
-		scope: cycleNodesOf(line)
-	});
-}
-/** The ready nodes another line holds right now: this one cannot pick them, whatever its own subgraph says. */
-function holdingReady(nodes, cycles, options = {}) {
-	const holders = nodeHolders(cycles);
-	return readyRows(nodes, options).filter((row) => holders.has(row.id));
-}
-/** The reading of one node's graph row (the row carries the id); when it is not on the graph, an empty row with only the id. */
-function nodeRow(nodes, nodeId) {
-	const row = nodes[nodeId];
-	return row === void 0 ? { id: nodeId } : {
-		...row,
-		id: nodeId
-	};
-}
-function lineStopGate(cycle, nodes, whenShelved) {
-	const path = Array.isArray(cycle.path) ? cycle.path : [];
-	const last = path[path.length - 1];
-	const effectiveWhenShelved = whenShelved ?? (cycle.policies?.when_shelved === "continue" ? "continue" : "stop");
-	if (last !== void 0 && typeof last.node === "string" && last.node !== "") {
-		const node = nodes[last.node];
-		if (last.result === "completed" && node !== void 0 && node.status === "completed" && normalizeMode(node.mode) === "checkpoint" && !deliveryApproved(node)) return {
-			kind: "checkpoint",
-			nodeId: last.node,
-			reason: `node mode=checkpoint (${short$1(last.node)}): this round is done, and the next node opens only once you approve it; to carry on: dag approve ${last.node}, then advance --cycle ${cycle.id}`
-		};
-		if (last.result !== "completed" && effectiveWhenShelved !== "continue" && node !== void 0 && node.status === "shelved") return {
-			kind: "shelved",
-			nodeId: last.node,
-			reason: `node ${short$1(last.node)} did not deliver (${last.result}) and is shelved; to carry on: dag revive ${last.node}, then advance --cycle ${cycle.id}`
-		};
-	}
-	return null;
-}
-/**
-* Derived state word of a cycle — on disk there is none of it. Checked in this order: the explicit
-* pause bit (`paused` dominates: a paused line claims nothing new, whatever else is true), the
-* derived archive (its subgraph is fully delivered and nothing is held), holding nodes (`running`),
-* a human gate (`waiting`), and `idle` underneath.
-*/
-function cycleDerivedState(cycle, nodes, whenShelved) {
-	if (cyclePaused(cycle)) return "paused";
-	if (cycleArchived(cycle, nodes)) return "archived";
-	if (cycleHoldingIds(cycle).length > 0) return "running";
-	if (lineStopGate(cycle, nodes, whenShelved) !== null) return "waiting";
-	return "idle";
-}
-/** Whether closing this node ends the round, and why: only the node's own `mode` speaks here. */
-function stopCriterion(node) {
-	if (normalizeMode(node?.mode) === "checkpoint") return [true, "node mode=checkpoint: this round is done, and the next node opens only once you say continue"];
-	return [false, ""];
-}
-/**
-* One cell read as a string, with "not there" reading as the empty string: a missing key and an empty
-* string mean the same thing on every read side. The one reader of such a cell — the planner's own
-* sentences and the closing reason both come through it.
-*/
-function stringCellOf(value) {
-	return typeof value === "string" ? value : "";
-}
-/** The "stop" action bag: the reason it stopped is for a reader, and `attention` is what a person should look at on this sheet. */
-function stopAction(nodes, cycle, reason, options = {}) {
-	const stopLine = options.stopLine ?? true;
-	return {
-		action: "stop_pipeline",
-		cycle: String(cycle.id),
-		node_id: options.nodeId ?? null,
-		reason,
-		note: stopLine ? "cycle parked; nothing more to do without a human" : "the line stays in service: the nodes still in hand carry it on when their own closes run",
-		attention: attentionItems(nodes, cycle, options.shelvedNodes ?? []),
-		settling: true
-	};
-}
-/**
-* The loose ends a person should look at: the nodes this action is about to shelve, plus the ones already
-* shelved on the graph.
-*
-* The node just closed is still todo on disk (the command that marks the graph has not run), so it is named in
-* by the caller — otherwise the one sheet that should explain this stop the most would be the only place not
-* mentioning it. Delivered nodes **deliberately stay off this sheet**: the sheet reads as "go look at these",
-* and naming a success would send the reader off to revive work that is already done.
-*/
-function attentionItems(nodes, cycle, shelvedNodes) {
-	const shelved = [];
-	for (const id of [...shelvedNodes, ...Object.keys(nodes).filter((uid) => nodes[uid].status === "shelved")]) {
-		if (id === "" || shelved.includes(id)) continue;
-		shelved.push(id);
-	}
-	return shelved.map((uid) => ({
-		kind: "node_shelved",
-		cycle: String(cycle.id),
-		node_id: uid,
-		node_title: nodes[uid]?.title ?? "",
-		hint: `dag revive ${uid} puts it back to todo (shelved → todo), or handle it by hand and restart the cycle`
-	}));
-}
-/** Ask a person: the state cannot explain itself, or there is no line to push at all. */
-function askAction(question, extra = {}) {
-	return {
-		action: "ask_user",
-		cycle: null,
-		question,
-		...extra
-	};
-}
-/** The two lines of "no line to push": none at all, and lines that exist but none is currently holding a node. */
-function noLineAction(cycles) {
-	const running = cycles.filter((cycle) => cycleHoldingIds(cycle).length > 0).map((cycle) => String(cycle.id));
-	if (running.length > 1) return askAction("several running cycles: continue which one?", { candidates: running });
-	if (cycles.length === 0) return {
-		action: "no_cycle",
-		cycle: null,
-		note: "no cycle yet. Creating one needs human intent (which nodes, unattended or not); this planner will not invent it.",
-		known_cycles: []
-	};
-	const idle = cycles.map((cycle) => String(cycle.id));
-	if (idle.length === 1) {
-		const only = idle[0];
-		return askAction(`no cycle is currently running; name ${pyQuote(only)} with --cycle to continue it`, {
-			requested: only,
-			candidates: idle,
-			known_cycles: idle,
-			hint: `advance --cycle ${only}`
-		});
-	}
-	return askAction(`no cycle is currently running; known cycles: ${pyList$1(idle)}`, {
-		candidates: idle,
-		known_cycles: idle,
-		hint: "advance --cycle <cycle>"
-	});
-}
-/** The one line handed to the session at dispatch: `/sw-conduct <node id> [pipeline]`, with nothing after it. */
-function promptTextOf(nodeId) {
-	return `/sw-conduct ${nodeId} [pipeline]\n`;
-}
-/** One node's cell in one dispatch: id, title, mode, the prompt's location and its body. */
-function nodeEntry(paths, cycle, row) {
-	return {
-		node_id: row.id,
-		node_title: row.title,
-		mode: normalizeMode(row.mode),
-		prompt: launchPromptPath(paths, String(cycle.id), row.id),
-		prompt_text: promptTextOf(row.id)
-	};
-}
-/**
-* The answer when nodes are in hand and their sessions are not open yet: as many cells as the line is wide, one
-* node per cell.
-*
-* On a multi-node line every cell has its own prompt file, its own session and its own close; a single-node line
-* gets the same shape, with only one cell in `nodes`.
-*/
-function dispatchAction(paths, cycle, nodeIds, nodes) {
-	const entries = nodeIds.map((nodeId) => nodeEntry(paths, cycle, {
-		id: nodeId,
-		title: nodes[nodeId]?.title ?? "",
-		mode: normalizeMode(nodes[nodeId]?.mode)
-	}));
-	const head = entries[0];
-	return {
-		action: "dispatch",
-		cycle: String(cycle.id),
-		node_id: head.node_id,
-		node_title: head.node_title,
-		nodes: entries,
-		mode: head.mode,
-		prompt: entries.length === 1 ? head.prompt : "",
-		prompt_text: entries.length === 1 ? head.prompt_text : "",
-		steps: [`write each node's prompt text to its own prompt.txt under ${launchDir(paths, String(cycle.id))}`, "DSH: spawn one session per node (`dispatch <cycle>` does all of them; `advance --cycle <cycle>` is the one-shot spelling: pin the free slots, then dispatch)"]
-	};
-}
-/**
-* Pinning: when the line holds no node, the first few nodes the ordering picked (as many as the line is wide)
-* are handed to `apply` to pin down.
-*
-* Several ready rows are arbitrated by the ordering directly: the ordering decides unattended at every close (it
-* takes the first row), and the first pick when a line opens uses the same ordering. The line fills the slots
-* `parallel` allows — one pin per slot, in ordering order.
-*/
-function openAction(cycle, chosen) {
-	const head = chosen[0];
-	const titles = chosen.map((row) => row.title || row.id).join(", ");
-	return {
-		action: "open_node",
-		cycle: String(cycle.id),
-		node_id: head.id,
-		node_title: head.title ?? "",
-		nodes: chosen.map((row) => row.id),
-		note: `the next pick is ${titles}`,
-		settling: true
-	};
-}
-/**
-* The tail a wait sentence or a stop reason ends with when the line still has other nodes in hand:
-* `closed` says whether those nodes' own closes are what will collect their notes (the ticket is on disk
-* and the node is being closed) or whether their sessions simply keep running. One wording, one pair of
-* brackets, one home.
-*/
-function holdingTail(others, closed) {
-	if (others.length === 0) return "";
-	const state = closed ? "their notes are collected as they arrive" : "they keep running";
-	return ` (still holding ${others.map(short$1).join(", ")}, ${state})`;
-}
-/**
-* The one sentence for "these nodes of the subgraph are ready, but another line holds them": one line per
-* row, naming the line holding it. The plan's stop reason (`pickNext`) and the close's answer
-* (`settleAnswers`) both read it, so one situation reads one way.
-*/
-function blockedByOtherCycles(rows, holders) {
-	return "These nodes of this line's subgraph are ready, but another cycle already occupies them, so this line cannot pick them:\n" + rows.map((row) => `  - ${row.title || "(untitled)"} (${row.id}): cycle ${holders.get(row.id) ?? "?"} is holding it`).join("\n") + "\nTo get them, wait for that line to run them out (another line being busy is not a fault of this line).";
-}
-/**
-* The one sentence for "these nodes of the subgraph are still waiting on their dependencies": the
-* count and the ids, and then whatever tail the caller's own situation adds — the plan names what
-* unblocks the pick (`pickNext`), the close just stops at the sentence (`settleAnswers`). One body,
-* one home: the plan's stop reason and the close's answer cannot drift into two wordings.
-*/
-function unfinishedReason(ids, tail = "") {
-	const body = `this cycle's subgraph still has ${ids.length} unfinished node(s) waiting on their dependencies: ${ids.map(short$1).join(", ")}.`;
-	return tail === "" ? body : `${body} ${tail}`;
-}
-/**
-* The node's work is handed back and the close has not run — that stable state.
-*
-* It always has to be a path with an exit: whoever lands here takes the closing command from `note` (and
-* `close_with`), and asking any number of times answers the same line. The step that opens the next session is
-* deliberately left outside `close_with`: closing the node and opening the next session are two steps, and the
-* session doing the work still has to commit and push first — only after the push does the next session start
-* on the same tree.
-*/
-function ticketWait(cycle, nodeId, holding) {
-	const settleCommand = `settle ${nodeId}`;
-	const tail = holdingTail(holding.filter((id) => id !== nodeId), true);
-	return {
-		action: "wait",
-		cycle: String(cycle.id),
-		node_id: nodeId,
-		close_with: settleCommand,
-		note: `The note for ${short$1(nodeId)} is already on disk, but this node has not been closed out yet -- do not poll, and do not move the state yourself. Closing it out is one command: ${settleCommand} (the tool reads this node's note, records it in the line and on the graph, and runs the close-time plugin seam; it pins nothing and opens nothing).${tail} The next session comes after this run's commit and push: \`advance --cycle ${cycle.id}\` pins the free slots and dispatches them (the host does that by itself when it runs this line).`
-	};
-}
-/** Every cell in hand already has its session open: there is nothing to dispatch, so wait for their tickets — never poll. */
-function sessionsWait(cycle, nodeIds, holding) {
-	const tail = holdingTail(holding.filter((id) => !nodeIds.includes(id)), false);
-	const names = nodeIds.map(short$1).join(", ");
-	return {
-		action: "wait",
-		cycle: String(cycle.id),
-		node_id: nodeIds[0],
-		note: `${names}: their sessions are already open (the \`started\` stamp is on disk) -- there is nothing to dispatch, so wait for their notes and never poll. Their own closes: settle <node id>.${tail}`
-	};
-}
-/** A ticket still `pending` is a blocker: wait, and name the commands that unwind it. */
-function retryWait(cycle, nodeId, holding) {
-	const tail = holdingTail(holding.filter((id) => id !== nodeId), false);
-	return {
-		action: "wait",
-		cycle: String(cycle.id),
-		node_id: nodeId,
-		note: `The note for ${short$1(nodeId)} is still pending (no verdict yet, or somebody cleared the note to retry); do not poll. Three commands unwind it: cycle retry ${cycle.id} ${nodeId} --drop --summary "retry", then hold ${nodeId} --cycle ${cycle.id}, then dispatch ${cycle.id}.${tail}`
-	};
-}
-/** Read the two records on disk in one go (graph, lines; tickets are read per node when needed). */
-async function readLedger(paths) {
-	const ledger = await readStateLedger(paths);
-	return {
-		nodes: await loadNodes(paths),
-		cycles: ledger.cycles,
-		ledger
-	};
-}
-/**
-* When the line holds no node: name the next one (or several), or stop at a place whose reason can be read.
-*
-* The ordering decides unattended at every close, so a line's first pick and its slot-filling use the same rows.
-* The reading answers only within the line's own subgraph: the pause and archive bits stop first with their own
-* sentence, then whatever is ready inside the subgraph, then — nothing ready — the two honest reasons left:
-* another line holds the ready ones, or the unfinished ones still wait on their dependencies.
-*/
-async function pickNext(cycle, view, parallel, whenShelved) {
-	const blocked = cycleScheduleBlock(cycle, view.nodes);
-	if (blocked !== null) return stopAction(view.nodes, cycle, blocked);
-	const gate = lineStopGate(cycle, view.nodes, whenShelved);
-	if (gate !== null) return stopAction(view.nodes, cycle, gate.reason, { nodeId: gate.nodeId });
-	const scope = cycleNodesOf(cycle);
-	if (scope.length === 0) return stopAction(view.nodes, cycle, cycleEmptySubgraphReason(cycle));
-	const slots = parallel;
-	const ready = rankedReady(view.nodes, view.cycles, {
-		limit: slots,
-		scope
-	});
-	if (ready.length > 0) return openAction(cycle, ready);
-	const holders = nodeHolders(view.cycles);
-	const holding = holdingReady(view.nodes, view.cycles).filter((row) => scope.includes(row.id));
-	if (holding.length > 0) return stopAction(view.nodes, cycle, blockedByOtherCycles(holding, holders));
-	const unfinished = cycleUnfinished(cycle, view.nodes).filter((id) => !holders.has(id));
-	if (unfinished.length > 0) return stopAction(view.nodes, cycle, unfinishedReason(unfinished, "Deliver the blockers (on this line or another) and it picks again."));
-	return stopAction(view.nodes, cycle, "the DAG has no ready node left");
-}
-async function settleClose(root, cycle, nodeId, signal, options = {}) {
-	return settleAnswers(cycle, nodeId, signal, await readLedger(recordPaths(root)), await cycleParallel(root, {
-		...options,
-		cycle: String(cycle.id)
-	}), await cycleWhenShelved(root, {
-		...options,
-		cycle: String(cycle.id)
-	}));
-}
-/**
-* The body of the settlement criteria: the deciding block exists only here — `closeOwnNode` folds it into an
-* action bag (the closing rehearsal of the plan), `conductor.settle` folds it into mechanical steps on the
-* records, and neither side copies a second one.
-*/
-async function settleAnswers(cycle, nodeId, signal, view, parallel, whenShelved) {
-	const nodes = view.nodes;
-	const delivered = signal.status === "completed";
-	const policyCarries = whenShelved === "continue";
-	const carryOn = delivered || policyCarries;
-	const others = cycleHoldingIds(cycle).filter((id) => id !== nodeId);
-	let decision = carryOn ? "continue" : "stop";
-	const scope = cycleNodesOf(cycle);
-	const slots = Math.max(parallel - others.length, 0);
-	const several = parallel > 1;
-	const assumed = delivered ? [nodeId] : [];
-	let filled = [];
-	if (carryOn && decision === "continue" && slots > 0) filled = rankedReady(nodes, view.cycles, {
-		limit: slots,
-		exclude: nodeId,
-		excludeMany: others,
-		assumeCompleted: assumed,
-		scope
-	});
-	let stopWhy = "";
-	if (carryOn) {
-		const [mustStop, why] = stopCriterion(nodeRow(nodes, nodeId));
-		if (mustStop) {
-			decision = "stop";
-			stopWhy = why;
-			filled = [];
+		let group = groups.get(host);
+		if (group === void 0) {
+			group = {
+				nodeIds: [],
+				models: /* @__PURE__ */ new Set()
+			};
+			groups.set(host, group);
 		}
+		group.nodeIds.push(nodeId);
+		if (model !== void 0 && model !== "") group.models.add(model);
 	}
-	const outcome = delivered ? "completed" : String(signal.status ?? "failed");
-	if (decision === "stop" || filled.length === 0) {
-		const openNotes = decision === "stop" ? holdingTail(others, true) : "";
-		let reason;
-		if (!delivered && !policyCarries) reason = `this node did not deliver (${outcome}): ${stringCellOf(signal.summary) || "(no reason written)"}`;
-		else if (stopWhy !== "") {
-			reason = stopWhy;
-			if (normalizeMode(nodes[nodeId]?.mode) === "checkpoint") reason += `; to carry on: dag approve ${nodeId}, then advance --cycle ${cycle.id}`;
-		} else if (filled.length === 0 && carryOn) {
-			if (others.length > 0) reason = `${short$1(nodeId)} is closed; still holding ${others.map(short$1).join(", ")}, their notes are collected as they arrive (settle <node id>) -- the remaining held nodes carry this line on when their own closes run.`;
-			else {
-				const assumedForBlocked = several ? [] : assumed;
-				const holding = holdingReady(nodes, view.cycles, {
-					exclude: nodeId,
-					excludeMany: others,
-					assumeCompleted: assumedForBlocked
-				}).filter((row) => scope.includes(row.id));
-				if (holding.length > 0) reason = blockedByOtherCycles(holding, nodeHolders(view.cycles));
-				else {
-					const unfinished = cycleUnfinished(cycle, nodes, delivered ? nodeId : void 0);
-					reason = unfinished.length > 0 ? unfinishedReason(unfinished) : "the graph has no ready node left";
-				}
-			}
-		} else reason = "stopping at the close";
-		if (openNotes !== "") reason += openNotes;
-		return {
-			cycleId: String(cycle.id),
-			nodeId,
-			outcome,
-			delivered,
-			decision: "stop",
-			filled: [],
-			reason
-		};
-	}
-	return {
-		cycleId: String(cycle.id),
-		nodeId,
-		outcome,
-		delivered,
-		decision: "continue",
-		filled: filled.map((row) => ({
-			id: row.id,
-			title: row.title
-		})),
-		reason: ""
-	};
-}
-async function closeOwnNode(cycle, nodeId, signal, view, parallel, whenShelved) {
-	const settle = await settleAnswers(cycle, nodeId, signal, view, parallel, whenShelved);
-	const nodes = view.nodes;
-	const several = parallel > 1;
-	const others = cycleHoldingIds(cycle).filter((id) => id !== nodeId);
-	if (settle.decision === "stop" || settle.filled.length === 0) return stopAction(nodes, cycle, settle.reason, {
-		nodeId,
-		shelvedNodes: settle.delivered ? [] : [nodeId],
-		stopLine: others.length === 0
-	});
-	const head = settle.filled[0];
-	const opening = several ? settle.filled.map((row) => row.title || row.id).join(", ") : head.title ?? "";
-	return {
-		action: "open_node",
-		cycle: String(cycle.id),
-		node_id: head.id,
-		node_title: head.title ?? "",
-		...several ? { nodes: settle.filled.map((row) => row.id) } : {},
-		note: `${short$1(nodeId)} closed; opening ${opening}`,
-		follow: {
-			action: "dispatch",
-			cycle: String(cycle.id),
-			node_id: head.id,
-			node_title: head.title ?? ""
-		},
-		settling: true
-	};
-}
-/**
-* The one entry of planning: read the records and hand back "what the next step is", writing not one byte.
-*
-* Two entries, two things:
-* - without `after`: the reading that drives the next step — with a node in hand, dispatch it / wait for its
-*   ticket; with an empty hand, pick the next one off the graph, and if nothing can be picked, say clearly why it
-*   stopped.
-* - with `after`: **the closing rehearsal** — that node's work is already handed back (its ticket is on disk), and
-*   settling on it, where would this line go. This is only computation; settling and dispatching still belong to
-*   the write side (`conductor.close` / `conductor.dispatch`).
-*
-* Both paths answer with the same action bag (the closing rehearsal goes through another read-only pure function,
-* and the caller is the one hooking it onto the closing action).
-*/
-async function planNext(root, query = {}, options = {}) {
-	const paths = recordPaths(root);
-	const view = await readLedger(paths);
-	const requested = query.cycle ?? null;
-	const cycle = findCycle(view.ledger, requested);
-	if (cycle === null) {
-		if (requested !== null) return askAction(`no cycle named ${pyQuote(requested)}; known cycles: ${pyList$1(view.cycles.map((row) => String(row.id)))}`, { requested });
-		return noLineAction(view.cycles);
-	}
-	const selfVerified = query.after !== void 0 && query.after !== null;
-	const holding = cycleHoldingIds(cycle);
-	if (cyclePaused(cycle) && !selfVerified) return stopAction(view.nodes, cycle, cycleScheduleBlock(cycle, view.nodes) ?? "");
-	const parallel = options.parallel ?? await cycleParallel(root, {
-		homeDir: options.homeDir,
-		cycle: String(cycle.id)
-	});
-	const whenShelved = options.whenShelved ?? await cycleWhenShelved(root, {
-		homeDir: options.homeDir,
-		cycle: String(cycle.id)
-	});
-	if (holding.length === 0) return pickNext(cycle, view, parallel, whenShelved);
-	if (selfVerified) {
-		const closing = query.after ?? (holding.length === 1 ? holding[0] : null);
-		if (closing === null || !holding.includes(closing)) return {
-			action: "wait",
-			cycle: String(cycle.id),
-			note: `${closing === null ? "(unnamed)" : short$1(closing)} is not in the hand of ${cycle.id} (it is holding ${holding.map(short$1).join(", ")}) -- there is nothing to settle.`
-		};
-		const cell = await cellState(root, String(cycle.id), closing);
-		const gate = settleGate(String(cycle.id), closing, cell.ticket);
-		if (!gate.ok) return {
-			action: "wait",
-			cycle: String(cycle.id),
-			node_id: closing,
-			note: `${gate.reason}.`
-		};
-		return closeOwnNode(cycle, closing, gate.ticket, view, parallel, whenShelved);
-	}
-	const cells = /* @__PURE__ */ new Map();
-	for (const nodeId of holding) cells.set(nodeId, await cellState(root, String(cycle.id), nodeId));
-	const terminal = holding.filter((nodeId) => {
-		const status = cells.get(nodeId).ticket?.status;
-		return status !== void 0 && status !== null && status !== "pending";
-	});
-	if (terminal.length > 0) return ticketWait(cycle, terminal[0], holding);
-	const fresh = holding.filter((nodeId) => cells.get(nodeId).ticket === null);
-	const waiting = fresh.filter((nodeId) => !cells.get(nodeId).started);
-	if (waiting.length > 0) return dispatchAction(paths, cycle, waiting, view.nodes);
-	if (fresh.length > 0) return sessionsWait(cycle, fresh, holding);
-	return retryWait(cycle, holding[0], holding);
-}
-// src/prepare.ts
-/**
-* The field sheet of a handoff ticket: the three cells every ticket carries — `deliverable` /
-* `acceptance` / `touched` — then one `reading` cell per named slot, in declaration order (nothing
-* to measure means no `reading` cell). The one spelling of the sheet: `handoffTemplate` prints it
-* inside its `outputs:` line, and the `handoff --form` word prints the same bytes inside the `-o`
-* argument of the command line it shows.
-*/
-function handoffFieldSheet(readings = []) {
-	return "\"deliverable\":\"<path to the thing this node is meant to produce>\",\"acceptance\":[\"<key acceptance point 1>\",\"<key acceptance point 2>\"],\"touched\":[\"<files you changed under this node>\"]" + (readings.length > 0 ? ",\"reading\":{" + readings.map((slot) => `"${slot.key}":<${slot.ask !== "" ? slot.ask : slot.key}>`).join(",") + "}" : "");
-}
-/**
-* The handoff template: the fields this line wants and the verdict words, as one block of text.
-*
-* The fields and verdict words follow the shape `handoff --form` prints, word for word (the three cells
-* `deliverable` / `acceptance` / `touched`, the verdicts `completed | failed | stopped`); nothing in
-* this library prints a command line (the engine has none), so the same sheet is written as text here
-* from the library's three
-* inputs (the verdict, a one-line account, the outputs object). `readings` are the cells this line is
-* configured to measure (a plugin-declared reading with `source: ticket`, whose declaring plugin may ask
-* this round — its own switch and every `requires` ancestor in force — and whose `when_knob` has a value
-* in force on the chain); when there are any, one more
-* cell `"reading"` is carried at the end in declaration order — nothing to measure means nobody reports a
-* number (`_reading_slots`: the question in the cell comes from the declaration's own `ask`, and the key
-* name is used when it states none).
-*/
-function handoffTemplate(cycleId, nodeId, readings = []) {
-	const outputs = handoffFieldSheet(readings);
-	return `the ticket this line (${cycleId}) asks for${nodeId ? ` (${nodeId})` : ""}:\n\nstatus: completed | failed | stopped
-summary: "<one-line summary>"
-outputs: {${outputs}}\n`;
-}
-/**
-* The cells this line is configured to measure: the readings declared with `source: ticket` (only the
-* session that ran the verification can measure those), in declaration order, that pass two gates on
-* one resolved chain.
-*
-* - **The declaring plugin may ask this round.** The same judgment the plugin host's door makes, read
-*   off the chain instead of a live context: the declaring plugin's own switch is on, and every parent
-*   its `requires` names — transitively, with a visited set so a hand-written cycle costs one pass —
-*   is installed, usable, and on with its own switch. A workspace whose kit is off asks nobody to
-*   measure a code-engineering number: the slot's question would hang in a template no plugin of this
-*   line can judge, so `code = off` silences it with the rest.
-* - **The value is in force.** The `when_knob` gate reads the settings chain's one in-force rule
-*   (`config.ts` `knobInForce`): `off`, `0`, and an unstated value — no layer says anything and no
-*   factory default stands under it — all leave the slot out, because measuring it would be judged
-*   by no one.
-*
-* `chain` is the whole-chain reading the caller already resolved (a dispatch preparation reads the chain
-* once for all its slots): handed in, the chain is not read again here and only the named node's own layer
-* — the one layer that differs per slot — is laid on top (`withNodeLayer`); without it the whole chain is
-* read here, as before.
-*/
-async function ticketReadings(root, folders, options) {
-	const entries = readingsOf(folders).filter((entry) => entry.source === "ticket");
-	if (entries.length === 0) return [];
-	const byName = new Map(folders.map((folder) => [folder.name, folder]));
-	const declaredKnobs = declaredKnobSpecs(folders);
-	const effective = options.chain === void 0 ? await resolveConfig(root, {
-		homeDir: options.homeDir,
-		declaredKnobs,
-		cycle: options.cycle,
-		node: options.node
-	}) : options.node === void 0 ? options.chain : await withNodeLayer(root, options.chain, {
-		homeDir: options.homeDir,
-		declaredKnobs,
-		node: options.node
-	});
-	const holds = /* @__PURE__ */ new Map();
-	const mayAsk = (name) => {
-		const known = holds.get(name);
-		if (known !== void 0) return known;
-		const visited = /* @__PURE__ */ new Set();
-		const pending = [name];
-		let answer = true;
-		while (pending.length > 0 && answer) {
-			const current = pending.pop();
-			if (visited.has(current)) continue;
-			visited.add(current);
-			const folder = byName.get(current);
-			if (folder === void 0 || !usable(folder)) {
-				answer = false;
-				break;
-			}
-			const key = switchKeyOf(folder);
-			if (key !== "" && !pluginGateOn(effective[key]?.value)) {
-				answer = false;
-				break;
-			}
-			pending.push(...requiresOf(folder));
-		}
-		holds.set(name, answer);
-		return answer;
-	};
-	const out = [];
-	for (const entry of entries) {
-		if (!mayAsk(entry.plugin)) continue;
-		if (entry.whenKnob !== "") {
-			if (!knobInForce(effective[entry.whenKnob]?.value)) continue;
-		}
-		out.push({
-			key: entry.key,
-			ask: entry.ask
-		});
-	}
-	return out;
-}
-/** The switch a declaration enables (`enable_knob`); the empty word when it states none and is always on. */
-function switchKeyOf(folder) {
-	const key = folder.decl?.enable_knob;
-	return typeof key === "string" ? key : "";
-}
-/** The `method: <skill name>` line in the spec text; a missing or unreadable file has no such line to cite. */
-async function readSpecMethod(specPath) {
-	let bytes;
-	try {
-		bytes = await readFile(specPath);
-	} catch {
-		return null;
-	}
-	const text = new TextDecoder("utf-8").decode(bytes);
-	const match = /^[ \t]*method:[ \t]*(\S[^\r\n]*)$/m.exec(text);
-	return match === null ? null : match[1].trim();
-}
-/**
-* The body of the run doc: four fixed sections, "verified facts" filled from the record readings, the
-* other three left for this round's session.
-*
-* **Nothing here restates a setting.** The values in force are the settings chain's to answer, and a
-* copy written into this document would be the second spelling of them: it carries no source layer,
-* so a stale copy and a live one are the same bytes, and the session reads it back beside the record
-* it could have asked. The section therefore carries what no command can answer — which node this is,
-* where its spec sits, which `method:` line it declares, and the line's own policy folded into one
-* sentence — and the reading a setting needs is asked of `config` by whoever needs it, in the scope
-* it is asked from.
-*/
-function buildRunDoc(input) {
-	const { cycle, node, nodeId, specPath, method } = input;
-	const title = typeof node?.title === "string" ? node.title : "";
-	const mode = typeof node?.mode === "string" ? node.mode : "auto";
-	const weight = node?.weight ?? "standard";
-	const policyText = Object.entries({
-		...cyclePolicy(cycle),
-		when_shelved: input.whenShelved,
-		parallel: input.parallel,
-		...input.model === void 0 ? {} : { model: input.model }
-	}).map(([key, value]) => `${key}=${String(value)}`).join(", ");
-	const holding = cycleHoldingIds(cycle).map(short$1);
-	return `${[
-		`# run.md — node ${short$1(nodeId)} (cycle ${cycle.id}: ${title})`,
-		"",
-		"## What I did",
-		"",
-		"## Autonomous decisions",
-		"",
-		"## Known unresolved",
-		"",
-		"## Facts checked",
-		"",
-		`- node: ${short$1(nodeId)} (mode=${mode}, weight=${weight})`,
-		`- spec: ${specPath}`,
-		...method === null ? [] : [`- method: ${method}`],
-		`- cycle ${cycle.id}: Policy: ${policyText}, holding=${pyList$1(holding)}`
-	].join("\n")}\n`;
-}
-/**
-* Prepare the material of one dispatch. It reads a read-only plan first: only when the plan hands back a
-* dispatch does it land the prompt of every node in hand that has no session open yet at that prompt's
-* location (atomic write, the same bytes on a repeated preparation, no second copy), set up this round's run
-* doc in the node directory (the first preparation writes it, and once written it belongs to the session),
-* and hand the handoff template back with the material. When the plan hands back something other than a
-* dispatch it says so on the spot with nothing written — read `conductor.next`'s answer first.
-*/
-async function prepareDispatch(root, target = {}, options = {}) {
-	const paths = recordPaths(root);
-	const folders = await (options.assembly ?? pluginAssemblyOf(root, options.pluginsDir, void 0, options.disabledPlugins)).folders();
-	const declaredKnobs = declaredKnobSpecs(folders);
-	const earlyChain = target.cycle === void 0 || target.cycle === null ? null : await resolveConfig(root, {
-		homeDir: options.homeDir,
-		declaredKnobs,
-		cycle: target.cycle
-	});
-	const plan = await planNext(root, { cycle: target.cycle }, {
-		homeDir: options.homeDir,
-		...earlyChain === null || typeof earlyChain["parallel"]?.value !== "number" ? {} : { parallel: earlyChain["parallel"].value },
-		...earlyChain === null ? {} : { whenShelved: earlyChain["when_shelved"]?.value === "continue" ? "continue" : "stop" }
-	});
-	if (plan.action !== "dispatch") throw new Error(`the preparation of conductor.dispatch only accepts a dispatch plan; the plan hands back ${plan.action} right now. Read the answer of conductor.next first: the line has to have pinned nodes and no session opened yet, and only then is there material to prepare.`);
-	const slots = target.node === void 0 || target.node === null ? plan.nodes : plan.nodes.filter((entry) => entry.node_id === target.node);
-	if (slots.length === 0) throw new Error(`node ${JSON.stringify(String(target.node))} is not on the list of this dispatch: it is not on the dispatch cell the plan names (not in hand, its session was already opened, or its handoff ticket is already in).`);
-	assertLedgerInitialized(paths);
-	const dag = createDagNamespace(root);
-	const cycle = await createCyclesNamespace(root).show(plan.cycle);
-	const chain = earlyChain ?? await resolveConfig(root, {
-		homeDir: options.homeDir,
-		declaredKnobs,
-		cycle: plan.cycle
-	});
-	const prepared = [];
-	for (const entry of slots) {
-		const record = await dag.get(entry.node_id);
-		const specPath = nodeSpecPath(paths, entry.node_id);
-		const method = await readSpecMethod(specPath);
-		const nodeChain = await withNodeLayer(root, chain, {
-			homeDir: options.homeDir,
-			declaredKnobs,
-			node: entry.node_id
-		});
-		const doc = buildRunDoc({
-			cycle,
-			node: record,
-			nodeId: entry.node_id,
-			specPath,
-			method,
-			whenShelved: nodeChain["when_shelved"]?.value === "continue" ? "continue" : "stop",
-			parallel: typeof nodeChain["parallel"]?.value === "number" ? nodeChain["parallel"].value : 1,
-			model: routeForHostOf(nodeChain["model"]?.value, typeof nodeChain["host"]?.value === "string" && nodeChain["host"].value !== "" ? nodeChain["host"].value : options.drivingHost, options.drivingHost)
-		});
-		const runDocPath = nodeRunDocPath(paths, entry.node_id);
-		try {
-			await exclusiveCreateBytes(runDocPath, textBytes(doc));
+	const hosts = [];
+	for (const [host, group] of groups) {
+		const models = [...group.models];
+		const checks = [];
+		if (options.preflightHost !== void 0) try {
+			const probed = await options.preflightHost({
+				host,
+				workspaceRoot: root,
+				models,
+				nodeIds: group.nodeIds
+			});
+			checks.push(...probed);
 		} catch (error) {
-			if (!isExistingPath(error)) throw error;
+			checks.push({
+				check: "probe-error",
+				severity: "warn",
+				summary: `host preflight probe failed for "${host}": ${messageOf(error)}`
+			});
 		}
-		const promptPath = launchPromptPath(paths, plan.cycle, entry.node_id);
-		await atomicWriteBytes(promptPath, textBytes(promptTextOf(entry.node_id)));
-		const readings = await ticketReadings(root, folders, {
-			homeDir: options.homeDir,
-			cycle: plan.cycle,
-			chain: nodeChain
+		else if (host !== "default" && host !== options.drivingHost) checks.push({
+			check: "host-probe-unavailable",
+			severity: "warn",
+			summary: `no host probe is wired in this process for "${host}"`,
+			remediation: `Verify "${host}" is running and accepts this workspace before launching.`
 		});
-		prepared.push({
-			node_id: entry.node_id,
-			node_title: entry.node_title,
-			mode: entry.mode,
-			prompt: promptPath,
-			prompt_text: entry.prompt_text,
-			run_doc: runDocPath,
-			handoff_template: handoffTemplate(plan.cycle, entry.node_id, readings)
+		else checks.push({
+			check: "host-static",
+			severity: "ok",
+			summary: `static check passed for "${host}" (${group.nodeIds.length} unfinished node(s))`
+		});
+		hosts.push({
+			host,
+			nodes: group.nodeIds,
+			models,
+			checks
 		});
 	}
+	const status = worstSeverity(hosts.flatMap((entry) => entry.checks.map((check) => check.severity)));
 	return {
-		cycle: plan.cycle,
-		nodes: prepared
+		cycle: cycleId,
+		ok: status !== "block",
+		status,
+		workspaceRoot: root,
+		hosts
 	};
 }
-// src/relay-faults.ts
-const FAULT_VERSION = 1;
-const FAULT_SUFFIX = ".json";
-function parseFault(raw, expectedNode) {
-	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
-	const record = raw;
-	if (record.v !== FAULT_VERSION) return null;
-	const node = record.node;
-	const cycle = record.cycle;
-	const code = record.code;
-	const source = record.source;
-	const at = record.at;
-	if (typeof node !== "string" || node === "") return null;
-	if (expectedNode !== void 0 && node !== expectedNode) return null;
-	if (typeof cycle !== "string" || cycle === "") return null;
-	if (typeof code !== "string" || code === "") return null;
-	if (typeof source !== "string" || source === "") return null;
-	if (typeof at !== "string" || at === "") return null;
-	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
-	return {
-		v: FAULT_VERSION,
-		node,
-		cycle,
-		code,
-		...typeof record.detail === "string" && record.detail !== "" ? { detail: record.detail } : {},
-		source,
-		...typeof record.host === "string" && record.host !== "" ? { host: record.host } : {},
-		count,
-		at
-	};
-}
-/**
-* Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
-*/
-async function recordRelayFault(projectRoot, input) {
-	const paths = recordPaths(projectRoot);
-	const file = relayFaultPath(paths, input.node);
-	return withLedgerLock(paths, async () => {
-		let prevCount = 0;
-		try {
-			const read = await readJsonFile(file);
-			const existing = read.kind === "present" ? parseFault(read.value, input.node) : null;
-			if (existing !== null) prevCount = existing.count;
-		} catch {}
-		const next = {
-			v: FAULT_VERSION,
-			node: input.node,
-			cycle: input.cycle,
-			code: input.code,
-			...input.detail !== void 0 && input.detail !== "" ? { detail: input.detail } : {},
-			source: input.source,
-			...input.host !== void 0 && input.host !== "" ? { host: input.host } : {},
-			count: prevCount + 1,
-			at: nowSeconds()
-		};
-		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
-		return next;
-	});
-}
-/**
-* Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
-* Fast-paths when no fault file exists so normal dispatches take no ledger lock.
-*/
-async function clearRelayFault(projectRoot, nodeId) {
-	const paths = recordPaths(projectRoot);
-	const file = relayFaultPath(paths, nodeId);
-	if (!isFileThere(file)) return;
-	await withLedgerLock(paths, async () => {
-		await rm(file, { force: true });
-	});
-}
-/**
-* Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
-* Missing directories or corrupted individual files are skipped silently.
-*/
-async function readRelayFaults(projectRoot) {
-	const paths = recordPaths(projectRoot);
-	let entries;
-	try {
-		entries = await readdir(paths.relayFaultsDir);
-	} catch {
-		return {};
-	}
-	const out = {};
-	for (const name of entries.sort()) {
-		if (!name.endsWith(FAULT_SUFFIX)) continue;
-		const nodeId = name.slice(0, -5);
-		if (nodeId === "") continue;
-		try {
-			const read = await readJsonFile(relayFaultPath(paths, nodeId));
-			const parsed = read.kind === "present" ? parseFault(read.value, nodeId) : null;
-			if (parsed !== null) out[nodeId] = parsed;
-		} catch {}
-	}
-	return out;
-}
-// src/conductor.ts
-/** The verdict words a handoff ticket takes: these three only (`pending` is the marker a re-run leaves, coming from the re-run verb, not from a session). */
-const HANDOFF_RESULTS = [
-	"completed",
-	"failed",
-	"stopped"
-];
-/**
-* The exit for WARNING lines on the tolerant path: close / dispatch hang each line a broken plugin folds
-* into on the **return value** (a module-level WeakMap, the record object itself keeps every byte), and
-* `warningsOf` reads it back out. The frozen surface has no warning channel (the return types may not
-* change), and this is the way to get warnings out to the caller without touching the types.
-*/
-const warningsByResult = /* @__PURE__ */ new WeakMap();
-function warningsOf(result) {
-	return warningsByResult.get(result) ?? [];
-}
+// src/conductor/doctor.ts
 /**
 * Why the check-up carries this note: nothing else in the surface says how fresh a plugin reading is, and
 * a person who changed a plugin without seeing the change take effect has nowhere else to read it. (The
@@ -10752,582 +11453,10 @@ function warningsOf(result) {
 * re-read on every scan.)
 */
 const PLUGIN_LOAD_NOTE = "a plugin's implementation entry is read once, when the plugin first loads in this process, and a copy of the declaration the implementation reads for itself stays with it: an edit on disk takes effect after a restart. The declaration file (plugin.json) is not read once: every scan reads it off the folder again, so a plugin installed or removed, or a knob, a command word or a reading changed on disk, is in force on the next call without a restart";
-/**
-* Assemble the conductor namespace: how the ten verbs are wired.
-*
-* - `prepare` **lands the material** of one dispatch without the session — the write-side half of the step
-*   that pins a node, so the shell can land the prompt on the pinning call and open the session on the
-*   next one. The line is resolved (an id that is not on the record is refused like every verb), the plan
-*   is read, and only a dispatch plan has material — the prompt at its location, the run doc in the node
-*   directory, the handoff template with them; any other plan is answered on the spot with not one byte
-*   written.
-* - `dispatch` reads the claim of an earlier dispatch first: a `started` marker already on disk for this
-*   (line, node) answers `already_open` with no executor call and no write. Otherwise the line's own
-*   schedule gate is asked before any plugin gate (a paused or archived line opens nothing new), then:
-*   the plugin blocking seam (a blocker lists every reason and throws `dispatch_blocked`) → dispatch
-*   preparation → the `DispatchRequest` (identities carried as they are, `role` carried by the request,
-*   the prompt being the one line preparation handed back) → the injected executor → the `OpenedSession`
-*   as the receipt → the claim (`started`) landed, after which the plan treats the cell as in flight and
-*   never dispatches it a second time. Preparation is skipped for a cell whose prompt is **already on
-*   disk**: prompt there with no `started` stamp is a dispatch of its own (the dispatch gate), so only
-*   the claim is written. An executor that throws means no session was opened — no marker lands, no
-*   record moves. A claim that cannot be written is **not** a warning: the call throws with the session
-*   id in the message (dispatching again would open a second session) — success is never handed back
-*   without the claim.
-* - `close` runs the closing settle and the applier's steps under the record tree's lock: the blockers
-*   refuse first (no ticket, or one still `pending`), the criteria are shared with the plan
-*   (`settleClose`) — the verdict into path, the claim laid down, the node `completed` / `shelved`, the
-*   filled slots pinned one by one, a stopped line reading as parked (a derived reading; a stop records
-*   nothing on the line itself); the records that moved get a byte snapshot first and a mid-way failure
-*   puts them back (no half record is left); the close seams run inside that same lock, in the settle's
-*   four serial steps. A broken plugin's WARNING hangs on the returned line record (read with
-*   `warningsOf`).
-* - `handoff` refuses, writing nothing, unless the line exists and the node is on its claim list; the
-*   ticket's six keys land in `signals/<line>/<node>.json` in a fixed shape and key order (atomic write;
-*   a second ticket for the same node is legitimate and overwrites the whole file).
-* - `doctor` lists the installed plugins one by one (folder name, summary, knobs with kind and default,
-*   requires, methods, sources, commands — all read off the declarations), then the bad spots one by
-*   one (declaration, implementation load, skills, sources, a real question against a stand-in project),
-*   plus two tables — a knob shadowing a built-in name, a command claiming a core word. The **record
-*   face** has four cells (`init`'s four layout files, graph cycles and dangling references, held nodes
-*   still on the graph, the merge driver's two git-config keys); that last cell is asked with the git
-*   handed in on this one call (`doctor({ git })`), never one kept on the handle, and every git question
-*   carries a bound (`DOCTOR_GIT_TIMEOUT_MS`, narrowed through the namespace options): an unanswered
-*   question reds its cell and names the question and the wait instead of holding the check-up open.
-*   Between the record cells and the migration cells sit the two starter-preset hints, each present
-*   only when the state it names is here.
-*
-* The executor is taken on the green-light path of `dispatch` only; `next` is still a read-only plan,
-* and `prepare` needs no executor at all.
-*/
-function createConductorNamespace(root, executor, options = {}) {
-	const paths = recordPaths(root);
-	const dag = createDagNamespace(root);
-	const cycles = createCyclesNamespace(root, { homeDir: options.homeDir });
-	const chainOptions = { homeDir: options.homeDir };
-	/**
-	* The reading of a line record: the named id via the engine's one find-and-refuse (`cycleRecordOrRefuse`),
-	* or the default line via `resolveDefaultCycle` (explicit pointer first, then the single line holding
-	* nodes; none and several refuse). The table is `readStateLedger`'s — normalized once, so a hand-edited
-	* entry cannot crash this reader.
-	*/
-	async function resolveCycle(targetCycle) {
-		const ledger = await readStateLedger(paths);
-		if (targetCycle !== void 0) return cycleRecordOrRefuse(paths, ledger, targetCycle);
-		const pick = resolveDefaultCycle(ledger);
-		if (pick.kind === "none") throw new RecordError("cycle_not_found", paths.stateJson, "no running cycle to act on (name one with { cycle }); nothing was changed");
-		if (pick.kind === "several") throw new RecordError("cycle_not_found", paths.stateJson, `several running cycles: continue which one? ${JSON.stringify(pick.ids)} (name one with { cycle }); nothing was changed`);
-		return pick.cycle;
-	}
-	function heldNodeId(cycle, targetNode) {
-		if (targetNode !== void 0 && targetNode !== "") return targetNode;
-		const [first] = cycleHoldingIds(cycle);
-		if (first !== void 0) return first;
-		throw new Error(`cycle "${String(cycle.id ?? "")}" holds no node to act on; name one with { node }`);
-	}
-	/** The ticket of one cell as it is on disk, or `null` when absent or not an object — the read side presumes no shape (`pending` is not a verdict). */
-	async function ticketOf(cycleId, nodeId) {
-		const read = await readJsonFile(signalPath(paths, cycleId, nodeId), `signals/${cycleId}/${nodeId}.json`);
-		return read.kind === "present" && read.value !== null && typeof read.value === "object" ? read.value : null;
-	}
-	/** The refusal of a close with nothing to settle: no verdict on disk (absent ticket, or the `pending` mark a re-run leaves) — the criterion and sentence come from `settleGate`. */
-	function nothingToSettle(cycleId, nodeId, reason) {
-		return new RecordError("nothing_to_settle", signalPath(paths, cycleId, nodeId), `${reason}; nothing was changed.`);
-	}
-	/** The claim of a dispatch that opened a session: this cell's `started` marker, so the plan no longer counts it as dispatchable. */
-	async function writeStartedMarker(cycleId, nodeId) {
-		const text = `${process.pid} started ${nowSeconds()}\n`;
-		await atomicWriteBytes(startedMarkerPath(paths, cycleId, nodeId), textBytes(text));
-	}
-	function claimMissingError(nodeId, session, error) {
-		const reason = messageOf(error);
-		const opened = session.sessionId === void 0 ? "the session" : `session ${session.sessionId}`;
-		return new Error(`the \`started\` claim for ${short$1(nodeId)} could not be written (${reason}). ${opened} is out already, but the claim that says so is missing: dispatching this cell again would open a second session. Write the claim before anything else.`, { cause: error });
-	}
-	/**
-	* The opening of one dispatch-shaped call, shared by the dispatch, its rehearsal and the settle scene:
-	* the line, the node, the node's graph record, and the cell's disk facts (`node … not found` is the one
-	* refusal of a node absent from the graph).
-	*/
-	async function dispatchScene(input) {
-		const cycle = await resolveCycle(input?.cycle);
-		const cycleId = String(cycle.id ?? "");
-		const nodeId = heldNodeId(cycle, input?.node);
-		const known = await dag.get(nodeId);
-		if (known === null) throw new Error(`node ${nodeId} not found`);
-		return {
-			cycle,
-			cycleId,
-			nodeId,
-			known,
-			material: await materialOf(root, cycleId, nodeId)
-		};
-	}
-	/**
-	* The line's own schedule gate (`cycleScheduleBlock`): a paused or an archived line opens nothing new.
-	* A dispatch and its rehearsal ask it before any plugin gate — a landed prompt with no `started` stamp
-	* counts as a dispatch by the material gate, and without this question such a cell would pull a fresh
-	* session out of a line that has none to give. The block's own sentence is the refusal (it already
-	* names the way back).
-	*/
-	async function refuseBlockedSchedule(cycle) {
-		const block = cycleScheduleBlock(cycle, (await readGraphSnapshot(paths)).nodes);
-		if (block !== null) throw new RecordError("dispatch_blocked", paths.stateJson, `${block}; nothing was opened`);
-	}
-	/**
-	* The two gates of a settle, and the scene they read: the line must hold the node, and the ticket on disk must
-	* state a verdict. The write and its rehearsal share this one block — a rehearsal refuses exactly what the write
-	* refuses (refusing is not a write), and neither copies the other's sentences.
-	*/
-	async function settleScene(input) {
-		assertLedgerInitialized(paths);
-		const { cycle, cycleId, nodeId } = await dispatchScene(input);
-		if (!cycleHoldingIds(cycle).includes(nodeId)) throw notHoldingError(paths, cycle, nodeId, "; there is nothing to settle");
-		const gate = settleGate(cycleId, nodeId, await ticketOf(cycleId, nodeId));
-		if (!gate.ok) throw nothingToSettle(cycleId, nodeId, gate.reason);
-		return {
-			cycle,
-			cycleId,
-			nodeId,
-			sig: gate.ticket
-		};
-	}
-	/**
-	* The one factory of a plugin round's context: the folders, the context itself (built on the scene
-	* the caller already read) and where its WARNING lines land.
-	*
-	* Every door a plugin is asked through goes through here — the three timings (`offer` / `check` on
-	* the close and the dispatch, and their rehearsals) and the command word, which hands an empty line
-	* and node in. A rehearsal asks the same scene with `preview: true`, and there `run` refuses — the
-	* plugin may read (`knob`, `reading`, `capture`), and an effect waits for the real timing.
-	*/
-	async function pluginContext(scene, assembly = pluginAssemblyOf(root, options.pluginsDir, CORE_COMMAND_WORDS, options.disabledPlugins)) {
-		const warnings = [];
-		const folders = await assembly.folders();
-		return {
-			assembly,
-			folders,
-			ctx: createContext({
-				root,
-				folders,
-				assembly,
-				homeDir: options.homeDir,
-				warnings,
-				cycle: scene.cycle ?? {},
-				nodeId: scene.nodeId,
-				sig: scene.sig ?? null,
-				dag: await readGraphSnapshot(paths),
-				target: null,
-				...scene.preview === true ? { preview: true } : {}
-			}),
-			warnings
-		};
-	}
-	/**
-	* Land every offer one seam collected, inside the settle's transaction: each insertion is applied with
-	* the seam's own anchors (the close seam's closed node and the node this close would have opened next,
-	* the drain seam's sinks), its node colors into this line's subgraph, and a landing that fails after the
-	* node was added is contained here — a landed node is this line's work, never left reading `unassigned`,
-	* and the failure folds to one WARNING line.
-	*
-	* `onInserted` is the caller's count: it is called the moment `dag.add` lands the node, because a node on
-	* the graph is an insertion even when the rest of that landing fails, so the drain gate must see it.
-	*/
-	async function landOffers(cycleId, offers, anchors, warnings, onInserted) {
-		for (const offer of offers) {
-			const landed = [];
-			try {
-				const applied = await applyInsertion(root, dag, offer, anchors.closed, anchors.target, { onAdded: (id) => {
-					onInserted();
-					landed.push(id);
-				} });
-				await cycles.attach(cycleId, applied.nodeId);
-			} catch (error) {
-				for (const id of landed) await cycles.attach(cycleId, id);
-				warnings.push(warnLine(offer.plugin, "failed", error));
-			}
-		}
-	}
-	/**
-	* The settle: one node's end, recorded — and the whole close-time seam under the same lock.
-	*
-	* The gates first (the line must hold the node; the ticket must be on disk with a verdict), then one
-	* transaction holding the record tree's lock through **four steps, strictly serial**:
-	*
-	* 1. the settle itself: the verdict into `path`, the claim laid down, the graph node marked;
-	* 2. every ('close', 'insert') node-level plugin is asked and landed — an offer lands its node into
-	*    the graph and colors it into this line's subgraph. **Any insertion ends the round here**: the
-	*    subgraph is not drained, and the drain seam is not asked.
-	* 3. only when the line's subgraph has no unfinished node left and nothing is held, the
-	*    ('cycle_drain', 'insert') plugins are asked and landed the same way;
-	* 4. only when no drain plugin inserted anything (the subgraph is still fully delivered) the line
-	*    reads as archived from here on — a derived reading, not one byte: the milestone is the state.
-	*
-	* The seam is asked on a snapshot of the scene taken after the settle, inside the lock: the plugins
-	* judge the records as they now stand, and no writer can interleave between the insertions and the
-	* drain reading. No slot is filled, no line is parked, no material lands and no session opens — those
-	* are the applier's steps (`applySteps`), and which node they touch is the plan's answer.
-	*
-	* The close seam's target is the node this close **would have opened next** — the head of the
-	* slot-filling list the criteria name, read before anything is inserted. An offered node is wired in
-	* front of it, so the ordinary ranking picks the inserted node before the work that was going to run.
-	*/
-	const settleNode = async (input) => {
-		const { cycleId, nodeId } = await settleScene(input);
-		return withLedgerLock(paths, async () => {
-			const line = await resolveCycle(cycleId);
-			const ticket = await ticketOf(cycleId, nodeId);
-			const gate = settleGate(cycleId, nodeId, ticket);
-			if (!gate.ok) throw nothingToSettle(cycleId, nodeId, gate.reason);
-			const settle = await settleClose(root, line, nodeId, gate.ticket, { homeDir: options.homeDir });
-			const target = settle.filled[0]?.id ?? null;
-			return recordTransaction({
-				files: [paths.stateJson, paths.ideasJson],
-				dirs: [paths.nodesDir],
-				discard: (id) => {
-					rmSync(nodeDir(paths, id), {
-						recursive: true,
-						force: true
-					});
-					rmSync(sessionNotePath(paths, id), { force: true });
-				}
-			}, async () => {
-				await cycles.close(cycleId, {
-					node: nodeId,
-					result: settle.outcome
-				});
-				await dag.setStatus(nodeId, settle.delivered ? "completed" : "shelved");
-				let warnings = [];
-				let inserted = 0;
-				let current = await cycles.show(cycleId);
-				const seam = await pluginContext({
-					cycle: current,
-					nodeId,
-					sig: gate.ticket
-				});
-				{
-					warnings = seam.warnings;
-					const offers = await collectOffers("close", seam.ctx, seam.folders, seam.warnings, false, seam.assembly);
-					await landOffers(cycleId, offers, {
-						closed: nodeId,
-						target
-					}, warnings, () => {
-						inserted += 1;
-					});
-				}
-				current = await cycles.show(cycleId);
-				if (inserted === 0) {
-					const nodesNow = (await readGraphSnapshot(paths)).nodes;
-					if (cycleDrainReady(current, nodesNow)) {
-						const sinks = cycleSinkIds(current, nodesNow);
-						const drain = await pluginContext({
-							cycle: current,
-							nodeId: null
-						}, seam.assembly);
-						const drainOffers = await collectOffers("cycle_drain", drain.ctx, drain.folders, drain.warnings, false, drain.assembly);
-						warnings = [...warnings, ...drain.warnings];
-						await landOffers(cycleId, drainOffers, {
-							closed: sinks,
-							target: null
-						}, warnings, () => {
-							inserted += 1;
-						});
-						current = await cycles.show(cycleId);
-					}
-				}
-				warningsByResult.set(current, warnings);
-				return current;
-			});
-		});
-	};
-	/**
-	* Which model route this dispatch opens with, **for one host**: the call's own name > the chain's
-	* `model` map read for `host`, then nothing — and nothing leaves the target host's own default in
-	* charge.
-	*
-	* `host` is not a detail of the reading, it is its subject: the `model` cell is a map of host to
-	* route, and a route one harness spells one way is a word another may not resolve. So the host is
-	* resolved **first** (`hostOf`) and handed in here; a reading that named no host would be answering
-	* for no host, which is the leak this shape closes.
-	*
-	* `named` (the call's own `--model`) still wins outright: it is the person saying "this one, now",
-	* and that is an instruction rather than an inheritance.
-	*/
-	async function modelOf(line, nodeId, named, host) {
-		if (named !== void 0 && named !== "") return named;
-		const target = host ?? options.drivingHost;
-		const policy = await cycleModel(root, {
-			homeDir: options.homeDir,
-			cycle: String(line.id ?? ""),
-			node: nodeId,
-			...target === void 0 ? {} : { host: target },
-			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
-		});
-		if (policy !== void 0) return policy;
-		const fromEnv = envModel();
-		if (fromEnv === void 0) return void 0;
-		return target === void 0 || options.drivingHost === void 0 || target === options.drivingHost ? fromEnv : void 0;
-	}
-	/** Which harness opens this cell: call override > node > cycle > project; absent leaves the driving host in charge. */
-	async function hostOf(line, nodeId, named) {
-		if (named !== void 0 && named !== "") return named;
-		return cycleHost(root, {
-			homeDir: options.homeDir,
-			cycle: String(line.id ?? ""),
-			node: nodeId
-		});
-	}
-	/**
-	* The mechanical steps behind a plan, in one place: claim the nodes the line has free slots for, hand the
-	* cells in hand to the executor, and park a line that stopped with nothing left to run.
-	*
-	* One reading, then the steps in this order: `pinSlots` says who may be claimed (the head of the graph's
-	* ordering within the line's own subgraph, as many as the line's `parallel` has room for), the claims are
-	* written, the plan is read on that state (a `dispatch` is the cells in hand whose session is not out yet),
-	* and the executor is called when this caller opens sessions. A stop with nothing in hand parks the line
-	* only as a reading — a paused or archived line answers its own stop, and nothing is recorded for it.
-	*
-	* The executor is handed in as a function by the caller (`advance` passes the namespace's own dispatch),
-	* so this one implementation serves `close` (no session) and `advance` (with sessions) alike.
-	*/
-	async function applySteps(cycleId, options) {
-		const line = await resolveCycle(cycleId);
-		const pinned = [];
-		for (const pick of await pinSlots(root, line, chainOptions)) {
-			await cycles.hold(cycleId, pick.id);
-			pinned.push(pick.id);
-		}
-		const plan = await planNext(root, { cycle: cycleId }, chainOptions);
-		const dispatches = [];
-		const failures = [];
-		if (plan.action === "dispatch" && options.openSessions && options.dispatch !== void 0) for (const cell of plan.nodes) try {
-			dispatches.push({
-				node_id: cell.node_id,
-				receipt: await options.dispatch(cell.node_id)
-			});
-		} catch (error) {
-			failures.push({
-				node_id: cell.node_id,
-				error: messageOf(error)
-			});
-		}
-		const after = await planNext(root, { cycle: cycleId }, chainOptions);
-		return {
-			cycle: cycleId,
-			pinned,
-			dispatches,
-			...failures.length > 0 ? { failures } : {},
-			plan: after
-		};
-	}
-	const base = {
-		next: async (input) => {
-			const plan = await planNext(root, input ?? {}, { homeDir: options.homeDir });
-			const faults = await readRelayFaults(root);
-			const faultNodeId = ["node_id" in plan && typeof plan.node_id === "string" ? plan.node_id : void 0, ..."nodes" in plan && Array.isArray(plan.nodes) ? plan.nodes.map((item) => typeof item === "object" && item !== null && "node_id" in item && typeof item.node_id === "string" ? item.node_id : void 0).filter((id) => id !== void 0) : []].find((id) => id !== void 0 && faults[id] !== void 0);
-			if (faultNodeId !== void 0) return {
-				...plan,
-				last_relay_fault: faults[faultNodeId]
-			};
-			return plan;
-		},
-		prepare: async (input) => {
-			const cycle = await resolveCycle(input?.cycle);
-			return prepareDispatch(root, {
-				cycle: String(cycle.id ?? ""),
-				...input?.node === void 0 || input.node === "" ? {} : { node: input.node }
-			}, {
-				homeDir: options.homeDir,
-				pluginsDir: options.pluginsDir,
-				disabledPlugins: options.disabledPlugins,
-				...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
-			});
-		},
-		handoff: async (input) => {
-			assertLedgerInitialized(paths);
-			const cycleId = input?.cycle;
-			const nodeId = input?.node;
-			if (typeof cycleId !== "string" || cycleId === "" || typeof nodeId !== "string" || nodeId === "") throw new TypeError("conductor.handoff needs { cycle, node, status, summary } (outputs optional)");
-			const status = input.status;
-			if (!HANDOFF_RESULTS.includes(status)) throw new Error(`a ticket's status must be one of ${JSON.stringify([...HANDOFF_RESULTS].sort())}; a \`pending\` ticket is the mark a retry leaves behind (ledger.cycles.retry), not one a session files`);
-			const summary = input.summary;
-			if (typeof summary !== "string") throw new TypeError("conductor.handoff needs a one-line summary (a string)");
-			const outputs = input.outputs ?? {};
-			if (outputs === null || typeof outputs !== "object" || Array.isArray(outputs)) throw new TypeError("conductor.handoff outputs must be a JSON object");
-			const cycle = await resolveCycle(cycleId);
-			if (!cycleHoldingIds(cycle).includes(nodeId)) throw notHoldingError(paths, cycle, nodeId, "; nothing was written. A node this line already closed out is the usual reason: put it back in play and pin the line on it again.");
-			const record = {
-				cycle: cycleId,
-				node: nodeId,
-				status,
-				summary,
-				outputs,
-				timestamp: nowSeconds()
-			};
-			await atomicWriteJson(signalPath(paths, cycleId, nodeId), record, jsonOptionsForRecord("signal"));
-			return record;
-		},
-		dispatch: async (input) => {
-			const { cycle, cycleId, nodeId, known, material: cell } = await dispatchScene(input);
-			const nodeTitle = String(known.title ?? "");
-			if (cell.started) return {
-				action: "already_open",
-				cycle: cycleId,
-				node_id: nodeId,
-				node_title: nodeTitle,
-				prompt: launchPromptPath(paths, cycleId, nodeId),
-				prompt_text: promptTextOf(nodeId)
-			};
-			await refuseBlockedSchedule(cycle);
-			const { assembly, folders, ctx, warnings } = await pluginContext({
-				cycle,
-				nodeId
-			});
-			const reasons = await collectGates("dispatch", ctx, folders, warnings, false, assembly);
-			if (reasons.length > 0) throw new RecordError("dispatch_blocked", paths.stateJson, `dispatch of node "${nodeId}" is blocked by plugin gate(s):\n` + reasons.map((reason) => `  - ${reason}`).join("\n"));
-			if (executor === void 0) throw new Error("conductor.dispatch needs an injected executor (RecordOpenOptions.executor)");
-			const promptPath = launchPromptPath(paths, cycleId, nodeId);
-			let material;
-			if (cell.prompt_on_disk) material = {
-				prompt: promptPath,
-				prompt_text: promptTextOf(nodeId)
-			};
-			else {
-				const slot = (await prepareDispatch(root, {
-					cycle: cycleId,
-					node: nodeId
-				}, {
-					homeDir: options.homeDir,
-					pluginsDir: options.pluginsDir,
-					assembly,
-					...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
-				})).nodes[0];
-				if (slot === void 0 || slot.node_id !== nodeId) throw new Error(`node ${nodeId} is not on this dispatch's list (not in hand, its session is already out, or it already filed a ticket); nothing was prepared`);
-				material = slot;
-			}
-			const host = await hostOf(cycle, nodeId, input?.host);
-			const model = await modelOf(cycle, nodeId, input?.model, host);
-			const dryRun = envSpawnDryRun();
-			const request = {
-				cycle: cycleId,
-				node: nodeId,
-				role: "execute",
-				...known.inserted_by === void 0 ? {} : { inserted_by: known.inserted_by },
-				prompt: material.prompt_text,
-				...model === void 0 ? {} : { model },
-				...host === void 0 ? {} : { host },
-				...dryRun ? { dryRun: true } : {}
-			};
-			const session = await executor.dispatch(request);
-			if (!dryRun) {
-				try {
-					await writeStartedMarker(cycleId, nodeId);
-				} catch (error) {
-					throw claimMissingError(nodeId, session, error);
-				}
-				await clearRelayFault(root, nodeId);
-			}
-			const receipt = {
-				action: "opened",
-				cycle: cycleId,
-				node_id: nodeId,
-				node_title: nodeTitle,
-				prompt: material.prompt,
-				prompt_text: material.prompt_text,
-				session
-			};
-			warningsByResult.set(receipt, warnings);
-			return receipt;
-		},
-		/**
-		* The rehearsal of one dispatch: the same gates (a dispatch-time block is reported, not thrown) and the same
-		* resolution chains, with the material only *named*. Nothing is claimed, nothing is landed, and the executor is
-		* not asked for a session — a rehearsal is a reading of what the real call would hand over.
-		*/
-		dispatchPreview: async (input) => {
-			const { cycle, cycleId, nodeId, known, material: cell } = await dispatchScene(input);
-			await refuseBlockedSchedule(cycle);
-			const { assembly, folders, ctx, warnings } = await pluginContext({
-				cycle,
-				nodeId,
-				preview: true
-			});
-			const blocked = await collectGates("dispatch", ctx, folders, warnings, true, assembly);
-			const prompt = launchPromptPath(paths, cycleId, nodeId);
-			const host = await hostOf(cycle, nodeId, input?.host);
-			const model = await modelOf(cycle, nodeId, input?.model, host);
-			return {
-				action: "dispatch",
-				dry_run: true,
-				cycle: cycleId,
-				node_id: nodeId,
-				node_title: String(known.title ?? ""),
-				prompt,
-				prompt_text: promptTextOf(nodeId),
-				material: cell.prompt_on_disk ? "on_disk" : "to_land",
-				...model === void 0 ? {} : { model },
-				...host === void 0 ? {} : { host },
-				blocked,
-				warnings
-			};
-		},
-		settle: async (input) => {
-			const settled = await settleNode(input);
-			const settledNode = input?.node;
-			if (typeof settledNode === "string" && settledNode !== "") await clearRelayFault(root, settledNode);
-			return settled;
-		},
-		startedHolding: async (input) => {
-			assertLedgerInitialized(paths);
-			const cycle = await resolveCycle(input?.cycle);
-			const cycleId = String(cycle.id ?? "");
-			return cycleHoldingIds(cycle).filter((nodeId) => isFileThere(startedMarkerPath(paths, cycleId, nodeId)));
-		},
-		settlePreview: async (input) => {
-			const { cycle, cycleId, nodeId, sig } = await settleScene(input);
-			const { assembly, folders, ctx, warnings } = await pluginContext({
-				cycle,
-				nodeId,
-				sig,
-				preview: true
-			});
-			const settle = await settleClose(root, cycle, nodeId, sig, { homeDir: options.homeDir });
-			const target = settle.filled[0]?.id ?? null;
-			const offers = await collectOffers("close", ctx, folders, warnings, true, assembly);
-			const plan = await planNext(root, {
-				cycle: cycleId,
-				after: nodeId
-			}, { homeDir: options.homeDir });
-			return {
-				action: "settle",
-				dry_run: true,
-				cycle: cycleId,
-				node_id: nodeId,
-				result: settle.outcome,
-				delivered: settle.delivered,
-				graph: settle.delivered ? "completed" : "shelved",
-				target,
-				filled: settle.filled.map((row) => row.id),
-				seam: offers.map((offer) => ({
-					plugin: offer.plugin,
-					title: offer.title,
-					identity: offer.identity,
-					note: offer.note,
-					why: offer.why
-				})),
-				warnings,
-				plan
-			};
-		},
-		close: async (input) => {
-			const settled = await settleNode(input);
-			if (typeof input?.node === "string" && input.node !== "") await clearRelayFault(root, input.node);
-			const cycleId = String(settled.id ?? "");
-			await applySteps(cycleId, { openSessions: false });
-			const after = await cycles.show(cycleId);
-			warningsByResult.set(after, warningsOf(settled));
-			return after;
-		},
+/** The check-up and plugin-surface verbs: `doctor`, the plugin command route/listing and `preflight`. */
+function conductorDoctorVerbs(ctx) {
+	const { root, paths, options } = ctx;
+	return {
 		pluginCommand: async (input) => {
 			const word = String(input?.word ?? "");
 			const argv = [word, ...(input?.argv ?? []).map(String)];
@@ -11343,11 +11472,11 @@ function createConductorNamespace(root, executor, options = {}) {
 				answer.error = "a plugin command needs a word";
 				return answer;
 			}
-			const { assembly, folders, ctx, warnings } = await pluginContext({
+			const { assembly, folders, ctx: pluginContextValue, warnings } = await ctx.pluginContext({
 				cycle: null,
 				nodeId: null
 			}, input?.assembly);
-			const route = await routeCommand(argv, folders, ctx, warnings, await assembly.routable());
+			const route = await routeCommand(argv, folders, pluginContextValue, warnings, await assembly.routable());
 			answer.plugin = route.plugin;
 			answer.ran = route.ran;
 			answer.text = route.text;
@@ -11356,22 +11485,6 @@ function createConductorNamespace(root, executor, options = {}) {
 			return answer;
 		},
 		pluginCommands: async () => await pluginAssemblyOf(root, options.pluginsDir, CORE_COMMAND_WORDS, options.disabledPlugins).routable(),
-		handoffForm: async (input) => {
-			const cycle = await resolveCycle(input?.cycle);
-			const cycleId = String(cycle.id ?? "");
-			const nodeId = input?.node === void 0 || input.node === "" ? void 0 : String(input.node);
-			return {
-				cycle: cycleId,
-				readings: (await ticketReadings(root, await pluginAssemblyOf(root, options.pluginsDir, void 0, options.disabledPlugins).folders(), {
-					homeDir: options.homeDir,
-					cycle: cycleId,
-					...nodeId === void 0 ? {} : { node: nodeId }
-				})).map((slot) => ({
-					key: slot.key,
-					ask: slot.ask
-				}))
-			};
-		},
 		doctor: async (input) => {
 			const assembly = pluginAssemblyOf(root, options.pluginsDir, void 0, options.disabledPlugins);
 			const folders = await assembly.folders();
@@ -11406,7 +11519,7 @@ function createConductorNamespace(root, executor, options = {}) {
 					ok: clashes.length === 0,
 					detail: clashes.length === 0 ? "no plugin command claims a core word" : clashes.join("\n")
 				},
-				...await recordChecks(paths, dag),
+				...await recordChecks(paths, ctx.dag),
 				...await presetChecks(root, { homeDir: options.homeDir }),
 				...await modelChecks(root, { homeDir: options.homeDir }),
 				...await migrationChecks(root, input?.git, options.gitTimeoutMs ?? 1e4),
@@ -11419,29 +11532,33 @@ function createConductorNamespace(root, executor, options = {}) {
 		},
 		preflight: async (input) => {
 			assertLedgerInitialized(paths);
-			return preflightCycle(root, await resolveCycle(input?.cycle), {
+			const cycle = await ctx.resolveCycle(input?.cycle);
+			return preflightCycle(root, cycle, {
 				homeDir: options.homeDir,
 				drivingHost: options.drivingHost,
 				preflightHost: options.preflightHost
 			});
 		}
 	};
-	/**
-	* The whole step: fill the line's free slots, hand the cells in hand to the executor, and park a line that
-	* stopped with nothing left. This is the one composed word of this namespace, and its name says so — it is
-	* `close`'s steps plus the session, called as one thing by a person, the relay and the shell alike.
-	*
-	* It does not settle anything: a line advances on the state it reads, and the node whose work ended is
-	* recorded by `settle` (or by `close`, which settles and then takes these same steps without a session).
-	*/
-	const advance = async (input) => {
-		const cycle = await resolveCycle(input?.cycle);
+}
+// src/conductor/advance.ts
+/**
+* The whole step: fill the line's free slots, hand the cells in hand to the executor, and park a line that
+* stopped with nothing left. This is the one composed word of this namespace, and its name says so — it is
+* `close`'s steps plus the session, called as one thing by a person, the relay and the shell alike.
+*
+* It does not settle anything: a line advances on the state it reads, and the node whose work ended is
+* recorded by `settle` (or by `close`, which settles and then takes these same steps without a session).
+*/
+function createAdvanceVerb(ctx, base) {
+	return async (input) => {
+		const cycle = await ctx.resolveCycle(input?.cycle);
 		const cycleId = String(cycle.id ?? "");
 		const shared = {
 			...input?.model === void 0 ? {} : { model: input.model },
 			...input?.host === void 0 ? {} : { host: input.host }
 		};
-		return applySteps(cycleId, {
+		return ctx.applySteps(cycleId, {
 			openSessions: input?.openSessions !== false,
 			dispatch: (nodeId) => base.dispatch({
 				cycle: cycleId,
@@ -11450,9 +11567,86 @@ function createConductorNamespace(root, executor, options = {}) {
 			})
 		});
 	};
+}
+// src/conductor.ts
+/**
+* Assemble the conductor namespace: how the verbs are wired.
+*
+* The implementation is split by verb group under `conductor/`: the planning and dispatch-side verbs
+* (`conductor/dispatch.ts`), the settlement and close-time seam verbs (`conductor/settle.ts`), the
+* ticket verbs (`conductor/handoff.ts`), the check-up and plugin-surface verbs (`conductor/doctor.ts`),
+* and the composed `advance` (`conductor/advance.ts`), over the shared scenes and gates
+* (`conductor/context.ts`) and the WARNING seam (`conductor/warnings.ts`). This entry only captures the
+* project root, builds the graph and line namespaces and the context, and wires the verbs back together.
+*
+* - `prepare` **lands the material** of one dispatch without the session — the write-side half of the step
+*   that pins a node, so the shell can land the prompt on the pinning call and open the session on the
+*   next one. The line is resolved (an id that is not on the record is refused like every verb), the plan
+*   is read, and only a dispatch plan has material — the prompt at its location, the run doc in the node
+*   directory, the handoff template with them; any other plan is answered on the spot with not one byte
+*   written.
+* - `dispatch` reads the claim of an earlier dispatch first: a `started` marker already on disk for this
+*   (line, node) answers `already_open` with no executor call and no write. Otherwise the line's own
+*   schedule gate is asked before any plugin gate (a paused or archived line opens nothing new), then:
+*   the plugin blocking seam (a blocker lists every reason and throws `dispatch_blocked`) → dispatch
+*   preparation → the `DispatchRequest` (identities carried as they are, `role` carried by the request,
+*   the prompt being the one line preparation handed back) → the injected executor → the `OpenedSession`
+*   as the receipt → the claim (`started`) landed, after which the plan treats the cell as in flight and
+*   never dispatches it a second time. Preparation is skipped for a cell whose prompt is **already on
+*   disk**: prompt there with no `started` stamp is a dispatch of its own (the dispatch gate), so only
+*   the claim is written. An executor that throws means no session was opened — no marker lands, no
+*   record moves. A claim that cannot be written is **not** a warning: the call throws with the session
+*   id in the message (dispatching again would open a second session) — success is never handed back
+*   without the claim.
+* - `close` runs the closing settle and the applier's steps under the record tree's lock: the blockers
+*   refuse first (no ticket, or one still `pending`), the criteria are shared with the plan
+*   (`settleClose`) — the verdict into path, the claim laid down, the node `completed` / `shelved`, the
+*   filled slots pinned one by one, a stopped line reading as parked (a derived reading; a stop records
+*   nothing on the line itself); the close seams run inside that same lock, in the settle's four serial
+*   steps. A broken plugin's WARNING hangs on the returned line record (read with `warningsOf`).
+* - `handoff` refuses, writing nothing, unless the line exists and the node is on its claim list; the
+*   ticket's six keys land in `signals/<line>/<node>.json` in a fixed shape and key order (atomic write;
+*   a second ticket for the same node is legitimate and overwrites the whole file).
+* - `doctor` lists the installed plugins one by one (folder name, summary, knobs with kind and default,
+*   requires, methods, sources, commands — all read off the declarations), then the bad spots one by
+*   one (declaration, implementation load, skills, sources, a real question against a stand-in project),
+*   plus two tables — a knob shadowing a built-in name, a command claiming a core word. The **record
+*   face** has four cells (`init`'s four layout files, graph cycles and dangling references, held nodes
+*   still on the graph, the merge driver's two git-config keys); that last cell is asked with the git
+*   handed in on this one call (`doctor({ git })`), never one kept on the handle, and every git question
+*   carries a bound (`DOCTOR_GIT_TIMEOUT_MS`, narrowed through the namespace options): an unanswered
+*   question reds its cell and names the question and the wait instead of holding the check-up open.
+*   Between the record cells and the migration cells sit the two starter-preset hints, each present
+*   only when the state it names is here.
+*
+* The executor is taken on the green-light path of `dispatch` only; `next` is still a read-only plan,
+* and `prepare` needs no executor at all.
+*/
+function createConductorNamespace(root, executor, options = {}) {
+	const context = createConductorContext(root, executor, options, recordPaths(root), createDagNamespace(root), createCyclesNamespace(root, { homeDir: options.homeDir }));
+	const dispatch = conductorDispatchVerbs(context);
+	const settle = conductorSettleVerbs(context);
+	const handoff = conductorHandoffVerbs(context);
+	const doctor = conductorDoctorVerbs(context);
+	const base = {
+		next: dispatch.next,
+		prepare: dispatch.prepare,
+		handoff: handoff.handoff,
+		dispatch: dispatch.dispatch,
+		dispatchPreview: dispatch.dispatchPreview,
+		settle: settle.settle,
+		startedHolding: dispatch.startedHolding,
+		settlePreview: settle.settlePreview,
+		close: settle.close,
+		pluginCommand: doctor.pluginCommand,
+		pluginCommands: doctor.pluginCommands,
+		handoffForm: handoff.handoffForm,
+		doctor: doctor.doctor,
+		preflight: doctor.preflight
+	};
 	return {
 		...base,
-		advance
+		advance: createAdvanceVerb(context, base)
 	};
 }
 // src/migrate.ts
@@ -11724,7 +11918,6 @@ async function cleanTemp(paths, options = {}) {
 		const entry = {
 			name,
 			node: name,
-			worktree: null,
 			dir,
 			...measure(dir)
 		};
@@ -11779,17 +11972,14 @@ function measure(dir) {
 	};
 }
 /**
-* The node ids the lines hold right now: the `holding` ids of every line in `state.json` (nothing held is
-* an empty set). The table comes from the engine's one reading of `state.json` (`readStateLedger`): a
-* record that will not read still refuses the whole clean through that reading (`parse_failure`), the
-* top-level shape gate included — refusing to read a document that is not an object is that reading's
-* job, not a second judgement here — and entries that cannot be line records are dropped there too.
+* The node ids the lines hold right now, through the line layer's one aggregation (`holdingIdsOfAll`).
+* The table comes from the engine's one reading of `state.json` (`readStateLedger`): a record that will
+* not read still refuses the whole clean through that reading (`parse_failure`), the top-level shape
+* gate included — refusing to read a document that is not an object is that reading's job, not a second
+* judgement here — and entries that cannot be line records are dropped there too.
 */
 async function heldNodeIds$1(paths) {
-	const ledger = await readStateLedger(paths);
-	const held = /* @__PURE__ */ new Set();
-	for (const cycle of ledger.cycles) for (const id of cycleHoldingIds(cycle)) held.add(id);
-	return held;
+	return holdingIdsOfAll((await readStateLedger(paths)).cycles);
 }
 // src/ledger.ts
 /**
@@ -11889,6 +12079,20 @@ const HELP_OPTION = {
 	kind: "help"
 };
 /**
+* The common option cells many rows carry, spelled once here: `--project` and `--json` repeat
+* across the table, and only the flags differ from row to row. The row keeps the flags — it still
+* declares which options it takes — and this table supplies the words the flags carry (the metavar
+* and the help line); a row that states its own keeps that cell as written, the way `HELP_OPTION`
+* stays where a row spells it out.
+*/
+const COMMON_OPTIONS = {
+	"--project": {
+		metavar: "PROJECT",
+		help: "Project root (default: current directory)"
+	},
+	"--json": { help: "Print raw JSON" }
+};
+/**
 * The settings a page lists when the run-time list could not be read (a folder with no record
 * directory of its own): the knobs that take only the wide layers, since the narrow ones live on a
 * line and a node such a folder does not have. Worked out from the settings table, so a new wide
@@ -11901,13 +12105,16 @@ function wideKnobNames() {
 function optionsOf(row) {
 	const options = [];
 	for (const cell of row.options ?? []) {
+		const shared = COMMON_OPTIONS[cell.flags[0]];
+		const help = cell.help ?? shared?.help ?? "";
+		const metavar = cell.metavar ?? shared?.metavar;
 		const option = {
 			kind: "option",
 			isHelp: cell.flags.some((flag) => flag === "--help"),
 			flags: cell.flags,
-			help: cell.help ?? "",
+			help,
 			...cell.dest === void 0 ? {} : { dest: cell.dest },
-			...cell.metavar === void 0 ? {} : { metavar: cell.metavar },
+			...metavar === void 0 ? {} : { metavar },
 			...cell.nargs === void 0 ? {} : { nargs: cell.nargs },
 			...cell.required === true ? { required: true } : {},
 			...cell.choices === void 0 ? {} : { choices: cell.choices },
@@ -12021,10 +12228,6 @@ const short = (id) => short$1(String(id));
 * second time; a cell that is not a string yet is spelled first, which is all this wrapper adds.
 */
 const posix = (path) => toPosixSlashes(String(path));
-/** The list spelling: `['coding', 'writing']`. */
-function pyList(words) {
-	return `[${words.map((word) => `'${word}'`).join(", ")}]`;
-}
 /** The scalar spelling: booleans spell `True` / `False`. */
 function pyScalar(value) {
 	if (value === true) return "True";
@@ -12648,6 +12851,12 @@ function cycleNodes(label, baseValue, oursValue, theirsValue, report) {
 *      wrong), a side is there but cannot be read at all, or there is no record tree at the position
 *      git named
 */
+/**
+* The one sentence naming the four arguments git hands a merge driver (`%O %A %B %P`): the usage
+* refusal of the process entry (`merge-ledger-bin.ts`) and the one of the word face (`merge-ledger`
+* in `words/verbs.ts`) both say it, so the two entrances cannot disagree about what the driver takes.
+*/
+const USAGE_SENTENCE = "(%O %A %B %P: the common side, this side, the other side, and the path in the repository)";
 const defaultIo = {
 	stdout: (text) => process.stdout.write(text),
 	stderr: (text) => process.stderr.write(text)
@@ -13059,7 +13268,7 @@ async function readOutputs(raw, io) {
 	} else if (text.startsWith("@")) payload = await readFile(text.slice(1), "utf8");
 	try {
 		const value = JSON.parse(payload);
-		if (value === null || typeof value !== "object" || Array.isArray(value)) return { error: "-o must be a JSON object" };
+		if (!isJsonObject(value)) return { error: "-o must be a JSON object" };
 		return { value };
 	} catch (error) {
 		return { error: `-o is not valid JSON: ${messageOf(error)}` };
@@ -13145,7 +13354,7 @@ const cycleRmVerb = run("cycle rm", async (call) => {
 	return { stdout: (await superworker.ledger.cycles.remove(ids)).map((record) => `REMOVED: cycle "${record.id}"`).join("\n") };
 });
 const cycleListVerb = run("cycle list", async (call) => {
-	const { superworker, root } = call;
+	const { superworker, root, io } = call;
 	const cycles = await superworker.ledger.cycles.list();
 	if (cycles.length === 0) return { stdout: "No cycles found." };
 	const { nodes } = await readNodeTable(recordPaths(root));
@@ -13155,18 +13364,24 @@ const cycleListVerb = run("cycle list", async (call) => {
 		let node = holding.length === 0 ? "-" : short(holding[0].id);
 		if (holding.length > 1) node += `+${holding.length - 1}`;
 		const steps = String((cycle.path ?? []).length);
-		const state = cycleDerivedState(cycle, nodes, await cycleWhenShelved(root, { cycle: String(cycle.id) }));
+		const state = cycleDerivedState(cycle, nodes, await cycleWhenShelved(root, {
+			homeDir: io.homeDir,
+			cycle: String(cycle.id)
+		}));
 		lines.push(`${String(cycle.id).padEnd(22)} ${String(cycle.title ?? "?").padEnd(34)} ${state.padEnd(12)} ${steps.padEnd(6)} ${node.padEnd(10)}`);
 	}
 	return { stdout: lines.join("\n") };
 });
 const cycleCurrentVerb = run("cycle current", async (call) => {
-	const { superworker, root } = call;
+	const { superworker, root, io } = call;
 	const cycles = await superworker.ledger.cycles.list();
 	const { nodes } = await readNodeTable(recordPaths(root));
 	const entries = [];
 	for (const cycle of cycles) {
-		const state = cycleDerivedState(cycle, nodes, await cycleWhenShelved(root, { cycle: String(cycle.id) }));
+		const state = cycleDerivedState(cycle, nodes, await cycleWhenShelved(root, {
+			homeDir: io.homeDir,
+			cycle: String(cycle.id)
+		}));
 		if (state !== "idle" && state !== "archived") entries.push({
 			cycle,
 			state
@@ -13503,10 +13718,7 @@ function nodeMarks(row, held) {
 * on the graph, and "is somebody already on this" is the one thing a reader must not get wrong.
 */
 async function heldNodeIds(superworker) {
-	const cycles = await superworker.ledger.cycles.list();
-	const out = /* @__PURE__ */ new Set();
-	for (const record of cycles) for (const id of cycleHoldingIds(record)) out.add(id);
-	return out;
+	return holdingIdsOfAll(await superworker.ledger.cycles.list());
 }
 function hiddenNote(hidden) {
 	return `(${hidden} completed node(s) hidden; pass --all or --status completed, or run dag search, to see them)`;
@@ -13552,14 +13764,14 @@ const dagValidateVerb = run("dag validate", async (call) => {
 	const { superworker } = call;
 	const report = await superworker.ledger.dag.validate();
 	const lines = [];
-	const cycleLines = report.problems.filter((problem) => problem.includes("check=no_cycles"));
-	const danglingLines = report.problems.filter((problem) => problem.includes("check=no_dangling"));
-	const otherLines = report.problems.filter((problem) => !problem.includes("check=no_cycles") && !problem.includes("check=no_dangling"));
+	const cycleLines = report.problems.filter((problem) => problem.kind === "no_cycles");
+	const danglingLines = report.problems.filter((problem) => problem.kind === "no_dangling");
+	const otherLines = report.problems.filter((problem) => problem.kind !== "no_cycles" && problem.kind !== "no_dangling");
 	if (cycleLines.length === 0) lines.push(`PASS  check=no_cycles  nodes=${report.total}`);
-	else lines.push(...cycleLines);
+	else lines.push(...cycleLines.map((problem) => problem.text));
 	if (danglingLines.length === 0) lines.push("PASS  check=no_dangling");
-	else lines.push(...danglingLines);
-	lines.push(...otherLines);
+	else lines.push(...danglingLines.map((problem) => problem.text));
+	lines.push(...otherLines.map((problem) => problem.text));
 	lines.push(`Total nodes: ${report.total}`);
 	for (const [status, count] of Object.entries(report.status_counts).sort(([a], [b]) => a < b ? -1 : 1)) lines.push(`  ${status}: ${count}`);
 	return {
@@ -13622,7 +13834,7 @@ function routeMapText(raw) {
 	} catch {
 		return null;
 	}
-	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+	if (!isJsonObject(parsed)) return null;
 	const out = {};
 	for (const [host, route] of Object.entries(parsed)) {
 		if (typeof route !== "string" || route.trim().length === 0) return null;
@@ -13669,7 +13881,7 @@ function readLayerOf(values) {
 function valueLines(reading, cycle, node) {
 	const value = reading?.value;
 	const sources = reading?.sources;
-	if (sources === void 0 || value === null || typeof value !== "object") return [`  value: ${shownValue(value ?? null)} (from ${layerLabel(reading?.source ?? "builtin", cycle, node)})`];
+	if (sources === void 0 || !isJsonObject(value)) return [`  value: ${shownValue(value ?? null)} (from ${layerLabel(reading?.source ?? "builtin", cycle, node)})`];
 	const hosts = Object.entries(value);
 	const width = hosts.reduce((wide, [host]) => Math.max(wide, host.length), 0);
 	return hosts.map(([host, route], index) => {
@@ -13763,7 +13975,7 @@ const configSetVerb = run("config set", async (call) => {
 		if (host === void 0 || host === "") throw new Error(`config set ${key} needs the host this route belongs to: pass --host <name> (a route is a word only the host that serves it can read, so one value cannot stand for every host)`);
 		const held = (await layerValuesOf(root, target.at, { homeDir: io.homeDir }))[key];
 		const map = {};
-		if (held !== null && held !== void 0 && typeof held === "object" && !Array.isArray(held)) {
+		if (isJsonObject(held)) {
 			for (const [name, route] of Object.entries(held)) if (typeof route === "string") map[name] = route;
 		}
 		await superworker.config.set(key, {
@@ -13786,7 +13998,7 @@ const configUnsetVerb = run("config unset", async (call) => {
 	if (namedHost !== "") refuseHostOnScalar(key, kind, values, "unset");
 	if (namedHost !== "" && kind === "routes") {
 		const held = (await layerValuesOf(root, target.at, { homeDir: io.homeDir }))[key];
-		if (held !== null && held !== void 0 && typeof held === "object" && !Array.isArray(held)) {
+		if (isJsonObject(held)) {
 			const kept = {};
 			for (const [name, route] of Object.entries(held)) if (name !== namedHost && typeof route === "string") kept[name] = route;
 			if (Object.keys(kept).length === 0) await superworker.config.unset(key, target.at);
@@ -13865,28 +14077,22 @@ const configDescribeVerb = run("config describe", async (call) => {
 		if (holder !== void 0) owner.set(key, holder.name);
 	}
 	const effective = await superworker.config.list(at);
-	const chainReasons = /* @__PURE__ */ new Map();
-	const chainReasonOf = (folder) => {
-		if (chainReasons.has(folder.name)) return chainReasons.get(folder.name);
-		const visited = /* @__PURE__ */ new Set([folder.name]);
-		const pending = [...requiresOf(folder)];
-		let reason;
-		while (pending.length > 0 && reason === void 0) {
-			const parentName = pending.pop();
-			if (visited.has(parentName)) continue;
-			visited.add(parentName);
-			const parent = byName.get(parentName);
-			if (parent === void 0) reason = `requires ${parentName} (not installed)`;
-			else if (!usable(parent)) reason = `requires ${parentName} (broken declaration)`;
-			else {
-				pending.push(...requiresOf(parent));
-				const key = enableKnobOf(parent.decl);
-				if (key !== void 0 && effective[key]?.value === "off") reason = `requires ${parentName} = off`;
-			}
-		}
-		chainReasons.set(folder.name, reason);
-		return reason;
+	const requiresBreakReason = (broken) => {
+		if (broken.kind === "missing") return `requires ${broken.name} (not installed)`;
+		if (broken.kind === "broken") return `requires ${broken.name} (broken declaration)`;
+		if (broken.kind === "off") return `requires ${broken.name} = off`;
+		return `requires ${broken.name} is unreadable`;
 	};
+	const chainReasons = /* @__PURE__ */ new Map();
+	for (const folder of folders) {
+		if (folder.decl === null) continue;
+		const broken = await requiresBreakOf(folder, {
+			folders: byName,
+			knobOf: (key) => effective[key]?.value
+		});
+		chainReasons.set(folder.name, broken === void 0 ? void 0 : requiresBreakReason(broken));
+	}
+	const chainReasonOf = (folder) => chainReasons.get(folder.name);
 	const dormantOf = (key) => {
 		const holder = owner.get(key);
 		if (holder === void 0) return mootOf(key, effective);
@@ -13896,7 +14102,7 @@ const configDescribeVerb = run("config describe", async (call) => {
 		const broken = chainReasonOf(folder);
 		if (broken !== void 0) return broken;
 		const own = enableKnobOf(folder.decl);
-		if (own !== void 0 && own !== key && effective[own]?.value === "off") return `${own} = off`;
+		if (own !== void 0 && own !== key && !pluginGateOn(effective[own]?.value)) return `${own} = off`;
 	};
 	const wanted = at === void 0 || "global" in at ? ["project", "global"] : "cycle" in at ? ["cycle"] : ["node"];
 	const disabledKeys = named.length > 0 || showAll ? [...owner.entries()].filter(([key, holder]) => {
@@ -13938,8 +14144,7 @@ const configDescribeVerb = run("config describe", async (call) => {
 	}
 	if (guideLines.length > 0) lines.push(...lines.length > 0 ? [""] : [], "guides:", ...guideLines);
 	if (at === void 0 || "project" in at) {
-		const standing = await starterPresetStanding(root, { homeDir: io.homeDir });
-		if (standing.missingCode && !standing.configUnreadable) lines.push(...lines.length > 0 ? [""] : [], `notice: ${MISSING_CODE_HINT} Confirm with the user whether this workspace is code-engineering (\`code = on\`) or general/office (\`code = off\`).`);
+		if ((await starterPresetStanding(root, { homeDir: io.homeDir })).hintApplies) lines.push(...lines.length > 0 ? [""] : [], `notice: ${MISSING_CODE_HINT} Confirm with the user whether this workspace is code-engineering (\`code = on\`) or general/office (\`code = off\`).`);
 	}
 	return { stdout: lines.join("\n") };
 });
@@ -14047,7 +14252,7 @@ const doctorVerb = run("doctor", async (call) => {
 */
 const mergeLedgerVerb = run("merge-ledger", async (call) => {
 	const [base, ours, theirs, path] = (call.positionals ?? []).flatMap((words) => [...words]);
-	if (base === void 0 || ours === void 0 || theirs === void 0) return refuse("the merge driver takes four paths (%O %A %B %P: the common side, this side, the other side, and the path in the repository)", EXIT.refused);
+	if (base === void 0 || ours === void 0 || theirs === void 0) return refuse(`the merge driver takes four paths ${USAGE_SENTENCE}`, EXIT.refused);
 	const out = [];
 	const err = [];
 	return {
@@ -14065,256 +14270,6 @@ const mergeLedgerVerb = run("merge-ledger", async (call) => {
 	};
 });
 // src/words/hosts.ts
-const PROBE_TIMEOUT_MS = 2e3;
-/** A `/models` query may wait for the host's own bounded listing (6 s) plus its own transport; 8 s tops it. */
-const MODELS_TIMEOUT_MS = 8e3;
-function pidIsAlive(pid) {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return error?.code === "EPERM";
-	}
-}
-function loopbackGet(address, port, path, token, timeoutMs = PROBE_TIMEOUT_MS) {
-	return new Promise((resolvePromise, rejectPromise) => {
-		const req = http.request({
-			host: address,
-			port,
-			path,
-			method: "GET",
-			agent: false,
-			headers: { authorization: `Bearer ${token}` },
-			timeout: timeoutMs
-		}, (res) => {
-			const chunks = [];
-			res.setEncoding("utf8");
-			res.on("data", (chunk) => chunks.push(chunk));
-			res.on("end", () => resolvePromise({
-				status: res.statusCode ?? 0,
-				text: chunks.join("")
-			}));
-		});
-		req.on("timeout", () => {
-			req.destroy(/* @__PURE__ */ new Error("timeout"));
-		});
-		req.on("error", rejectPromise);
-		req.end();
-	});
-}
-function nonEmptyString(value) {
-	return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-function loopbackAddressOf(value) {
-	const address = nonEmptyString(value);
-	if (address === null) return null;
-	return address === "127.0.0.1" || address === "::1" || address === "localhost" ? address : null;
-}
-async function readJsonSafe(filePath) {
-	try {
-		const parsed = JSON.parse(await readFile(filePath, "utf8"));
-		return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
-	} catch {
-		return null;
-	}
-}
-/**
-* One discovery record, read tolerantly: the kind is required only for the legacy locations, whose
-* shape was pinned before the unified directory existed; a record in the unified directory is judged
-* by the fields every door carries (`pid`, `port`, `token`), never by its host kind — that is what
-* lets a host this engine has never heard of join the scan without a core change.
-*/
-function candidateOf(record, requireKind, fallbackHost) {
-	if (record === null) return null;
-	if (requireKind !== null && record["kind"] !== requireKind) return null;
-	const pid = record["pid"];
-	const port = record["port"];
-	const token = record["token"];
-	if (typeof pid !== "number" || !Number.isInteger(pid) || pid < 1 || typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== "string" || token.length === 0) return null;
-	const declaredAddress = loopbackAddressOf(record["address"]);
-	const legacyHost = loopbackAddressOf(record["host"]);
-	const address = declaredAddress ?? legacyHost ?? (record["address"] === void 0 ? "127.0.0.1" : null);
-	if (address === null) return null;
-	const recordHost = nonEmptyString(record["host"]);
-	return {
-		pid,
-		port,
-		token,
-		address,
-		namedHost: (recordHost !== null && legacyHost === null ? recordHost : null) ?? fallbackHost,
-		startedAt: nonEmptyString(record["startedAt"]) ?? ""
-	};
-}
-async function probeCandidate(candidate) {
-	if (!pidIsAlive(candidate.pid)) return null;
-	let health;
-	try {
-		health = await loopbackGet(candidate.address, candidate.port, "/health", candidate.token);
-	} catch {
-		return null;
-	}
-	if (health.status !== 200) return null;
-	let body;
-	try {
-		const parsed = JSON.parse(health.text);
-		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-		body = parsed;
-	} catch {
-		return null;
-	}
-	if (body["ok"] !== true || body["pid"] !== candidate.pid) return null;
-	const host = nonEmptyString(body["host"]) ?? candidate.namedHost;
-	if (host === null) return null;
-	const rawDefault = body["defaultModel"];
-	const defaultModel = nonEmptyString(rawDefault) ?? (rawDefault !== null && typeof rawDefault === "object" && !Array.isArray(rawDefault) ? nonEmptyString(rawDefault["id"]) : null);
-	const capabilities = Array.isArray(body["capabilities"]) ? body["capabilities"].map(nonEmptyString).filter((word) => word !== null) : [];
-	const requireExplicitModel = typeof body["requireExplicitModel"] === "boolean" ? body["requireExplicitModel"] : null;
-	return {
-		capability: {
-			host,
-			pid: candidate.pid,
-			port: candidate.port,
-			modelFormat: nonEmptyString(body["modelFormat"]),
-			defaultModel,
-			capabilities,
-			requireExplicitModel
-		},
-		token: candidate.token,
-		address: candidate.address,
-		startedAt: candidate.startedAt
-	};
-}
-async function jsonFilesIn(dir) {
-	try {
-		return (await readdir(dir)).filter((name) => name.endsWith(".json")).map((name) => join(dir, name));
-	} catch {
-		return [];
-	}
-}
-/**
-* Every door record this machine holds, from the unified directory plus the two legacy locations
-* (the old DSH door directory and the Antigravity sidecar discovery files). A record double-written
-* to both locations has the same pid, port and token, so that shape is folded once before any
-* `/health` request is made; the host/process/port key folds the rest after the probes.
-*/
-async function collectCandidates(home, homeDir, env) {
-	const byIdentity = /* @__PURE__ */ new Map();
-	const add = (candidate) => {
-		if (candidate === null) return;
-		const key = `${candidate.pid}:${candidate.port}:${candidate.token}`;
-		if (!byIdentity.has(key)) byIdentity.set(key, candidate);
-	};
-	const unifiedDoorsDir = env === process.env ? globalDoorsDir(homeDir) : nonEmptyString(env.SW_DOORS_DIR) ?? join(homeDir ?? nonEmptyString(env.SUPERWORKER_HOME_DIR) ?? home, ".superworker", "doors");
-	for (const file of await jsonFilesIn(unifiedDoorsDir)) add(candidateOf(await readJsonSafe(file), null, null));
-	const explicitDshFile = nonEmptyString(env.SW_DSH_DOOR_FILE);
-	if (explicitDshFile !== null) add(candidateOf(await readJsonSafe(explicitDshFile), "superworker-dsh-door", "dsh"));
-	else {
-		const explicitDshDir = nonEmptyString(env.SW_DSH_DOORS_DIR);
-		const dshHome = nonEmptyString(env.DSH_HOME);
-		const dshDoorsDir = explicitDshDir ?? (dshHome !== null ? join(dshHome, "superworker", "doors") : join(home, ".dsh", "superworker", "doors"));
-		for (const file of await jsonFilesIn(dshDoorsDir)) add(candidateOf(await readJsonSafe(file), "superworker-dsh-door", "dsh"));
-	}
-	const explicitSidecar = nonEmptyString(env.SW_SIDECAR_DISCOVERY_FILE);
-	const sidecarFiles = explicitSidecar !== null ? [explicitSidecar] : [join(home, ".gemini", "antigravity", "plugin_data", "antigravity-superworker", "sidecar-discovery.json"), join(home, ".gemini", "config", "plugins", "antigravity-superworker", "data", "sidecar-discovery.json")];
-	for (const file of sidecarFiles) add(candidateOf(await readJsonSafe(file), "superworker-sidecar", "antigravity"));
-	return [...byIdentity.values()];
-}
-async function discoverProbedHosts(homeDir, env = process.env) {
-	const candidates = await collectCandidates(homeDir ?? nonEmptyString(env.HOME) ?? nonEmptyString(env.USERPROFILE) ?? homedir(), homeDir, env);
-	const probed = (await Promise.all(candidates.map((candidate) => probeCandidate(candidate)))).filter((item) => item !== null);
-	probed.sort((a, b) => a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0);
-	const seen = /* @__PURE__ */ new Set();
-	const out = [];
-	for (const host of probed) {
-		const key = `${host.capability.host}:${host.capability.pid}:${host.capability.port}`;
-		if (seen.has(key)) continue;
-		seen.add(key);
-		out.push(host);
-	}
-	return out;
-}
-function defaultModelOf(value) {
-	if (value === null || value === void 0) return null;
-	if (typeof value === "string") {
-		const id = nonEmptyString(value);
-		return id === null ? null : {
-			id,
-			label: id
-		};
-	}
-	if (typeof value !== "object" || Array.isArray(value)) return null;
-	const held = value;
-	const id = nonEmptyString(held["id"]);
-	if (id === null) return null;
-	return {
-		id,
-		label: nonEmptyString(held["label"]) ?? id
-	};
-}
-function modelsOf(value) {
-	if (!Array.isArray(value)) return [];
-	const out = [];
-	for (const entry of value) {
-		if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
-		const held = entry;
-		const id = nonEmptyString(held["id"]);
-		if (id === null) continue;
-		const group = nonEmptyString(held["group"]);
-		out.push({
-			id,
-			label: nonEmptyString(held["label"]) ?? id,
-			...group === null ? {} : { group }
-		});
-	}
-	return out;
-}
-/**
-* Ask one host for its live model list, only that host. A host that does not serve `/models`
-* (or refuses the answer) degrades to what its `/health` already said: its default model and the
-* format hint, with `supported: false` and `complete: false`.
-*/
-async function fetchHostModels(host, timeoutMs = MODELS_TIMEOUT_MS) {
-	const capability = host.capability;
-	const degraded = (detail) => ({
-		host: capability.host,
-		supported: false,
-		defaultModel: capability.defaultModel === null ? null : {
-			id: capability.defaultModel,
-			label: capability.defaultModel
-		},
-		models: [],
-		complete: false,
-		modelFormat: capability.modelFormat,
-		requireExplicitModel: capability.requireExplicitModel,
-		detail
-	});
-	let answer;
-	try {
-		answer = await loopbackGet(host.address, capability.port, "/models", host.token, timeoutMs);
-	} catch (error) {
-		return degraded(`GET /models did not answer: ${error instanceof Error ? error.message : String(error)}`);
-	}
-	if (answer.status === 404) return degraded("the host does not implement GET /models");
-	if (answer.status !== 200) return degraded(`GET /models answered HTTP ${answer.status}`);
-	let body;
-	try {
-		const parsed = JSON.parse(answer.text);
-		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return degraded("GET /models returned a non-object body");
-		body = parsed;
-	} catch {
-		return degraded("GET /models returned invalid JSON");
-	}
-	if (body["ok"] !== true) return degraded("GET /models refused the query");
-	return {
-		host: nonEmptyString(body["host"]) ?? capability.host,
-		supported: true,
-		defaultModel: defaultModelOf(body["defaultModel"]),
-		models: modelsOf(body["models"]),
-		complete: body["complete"] === true,
-		modelFormat: capability.modelFormat,
-		requireExplicitModel: capability.requireExplicitModel
-	};
-}
 function hostLines(host, lines, indent) {
 	if (host.modelFormat !== null) lines.push(`${indent}modelFormat:  ${host.modelFormat}`);
 	lines.push(`${indent}defaultModel: ${host.defaultModel ?? "(host default)"}`);
@@ -14326,7 +14281,7 @@ function modelLabelOf(model) {
 }
 const hostsVerb = run("hosts", async (call) => {
 	const { values, io } = call;
-	const probed = await discoverProbedHosts(io.homeDir);
+	const probed = io.hostsProbe === void 0 ? [] : await io.hostsProbe.discover(io.homeDir);
 	const hosts = probed.map((entry) => entry.capability);
 	const wanted = typeof values.models === "string" && values.models.trim().length > 0 ? values.models.trim() : void 0;
 	if (wanted !== void 0) {
@@ -14338,7 +14293,7 @@ const hostsVerb = run("hosts", async (call) => {
 			}) };
 			return { stdout: `no online host named ${wanted} was discovered on this machine.` };
 		}
-		const reading = await fetchHostModels(target);
+		const reading = await io.hostsProbe.fetchModels(target);
 		if (values.json === true) return { stdout: pyIndented({
 			hosts: [target.capability],
 			models: reading
@@ -14408,12 +14363,12 @@ function actionText(action) {
 		if (value !== void 0 && value !== null && value !== "") lines.push(`${`${key}:`.padEnd(9)} ${value}`);
 	}
 	if (action.node_id !== void 0 && action.node_id !== null) lines.push(`node:   ${action.node_title ?? ""}  (${action.node_id})`);
-	for (const item of action.nodes ?? []) if (typeof item === "object" && item !== null && item.node_id !== action.node_id) lines.push(`node:   ${item.node_title ?? ""}  (${item.node_id})`);
+	for (const item of action.nodes ?? []) if (isJsonObject(item) && item.node_id !== action.node_id) lines.push(`node:   ${item.node_title ?? ""}  (${item.node_id})`);
 	for (const step of action.steps ?? []) lines.push(`  - ${step}`);
 	if (action.prompt !== void 0) lines.push(`prompt: ${action.prompt}`);
 	if (action.spec !== void 0) lines.push(`spec:   ${action.spec}`);
 	if (action.action === "dispatch") lines.push(`mode:   ${action.mode}`);
-	if (action.last_relay_fault !== void 0 && typeof action.last_relay_fault === "object" && action.last_relay_fault !== null) {
+	if (isJsonObject(action.last_relay_fault)) {
 		const f = action.last_relay_fault;
 		const hostPart = typeof f.host === "string" && f.host !== "" ? ` host=${f.host}` : "";
 		const detailPart = typeof f.detail === "string" && f.detail !== "" ? ` — ${f.detail}` : "";
@@ -15007,4 +14962,4 @@ function normalize(answer) {
 		stderr: streamText(answer.stderr)
 	};
 }
-export { BUILTIN_KNOBS, everyRow as COMMANDS, CONSULT_PROMPT, DEFAULT_STARTER_PRESET, groupRows as GROUPS, LEGACY_DIR_NAME, LONG_RESULT_LIMIT, PLUGIN_SKILL_FILE, RECORD_DIR_NAME, SIGNALS_DIR_NAME, STARTER_PRESETS, STARTER_PRESET_KNOB, STARTER_PRESET_NAMES, SimulatedExecutor, UNASSIGNED_PROMPT, acceptedLayers, answer, clearRelayFault, declaredKnobSpecs, describe, effectiveGlobalStarterFields, globalDoorPath, globalDoorsDir, globalStarterPreset, hasLegacyRecord, helpText, isRecognizableLegacyRecord, knobSpecs, legacyRecordDir, loadPlugins, longResultPointerOf, migrationPreconditions, open, parse, projectRootOf, readRelayFaults, recordRelayFault, skillFolders, skillProblems, specOf, starterPresetStanding, topHelp, usageError };
+export { BUILTIN_KNOBS, everyRow as COMMANDS, CONSULT_PROMPT, DEFAULT_STARTER_PRESET, groupRows as GROUPS, LEGACY_DIR_NAME, LONG_RESULT_LIMIT, PLUGIN_SKILL_FILE, RECORD_DIR_NAME, SIGNALS_DIR_NAME, STARTER_PRESETS, STARTER_PRESET_KNOB, STARTER_PRESET_NAMES, SimulatedExecutor, UNASSIGNED_PROMPT, acceptedLayers, answer, clearRelayFault, declaredKnobSpecs, describe, effectiveGlobalStarterFields, globalDoorPath, globalDoorsDir, globalStarterPreset, hasLegacyRecord, helpText, isRecognizableLegacyRecord, knobSpecs, legacyDshDoorsDir, legacyRecordDir, loadPlugins, longResultPointerOf, migrationPreconditions, open, parse, projectRootOf, readRelayFaults, recordRelayFault, sidecarDiscoveryPaths, skillFolders, skillProblems, specOf, starterPresetStanding, topHelp, usageError };

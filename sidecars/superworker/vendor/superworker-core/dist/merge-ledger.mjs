@@ -42,6 +42,16 @@ function messageOf(error) {
 	return error instanceof Error ? error.message : String(error);
 }
 /**
+* Whether a value is a JSON object: not null, an object, and not an array. The one shape reading of
+* "this cell is a table" — records, declarations, tickets, layer files and plugin answers all ask it
+* — so the tree cannot drift into two spellings of the same judgement (an array or a bare word is
+* not an object anywhere). Only the shape question is shared here: each caller keeps its own
+* tolerance for what a shape that is not an object means (some swallow it, some throw).
+*/
+function isJsonObject(value) {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+/**
 * Whether two byte strings are the same: length first, then byte by byte. The one reading behind
 * both "is the file already the bytes we would write" (the layout repair) and "would the merged
 * result rewrite the file" (the merge driver) — one comparison, so the two judgements cannot change
@@ -294,7 +304,7 @@ function topLevelNumberLiterals(text) {
 		return value;
 	}));
 	const out = {};
-	if (annotated === null || typeof annotated !== "object" || Array.isArray(annotated)) return out;
+	if (!isJsonObject(annotated)) return out;
 	for (const [key, cell] of Object.entries(annotated)) if (isMarkedNumber(cell)) out[key] = cell[numberLiteralMark];
 	return out;
 }
@@ -802,7 +812,7 @@ function entryLabel(kind, key) {
 }
 /** A JSON object: records and entries both look like this (arrays and null are counted separately). */
 function isRecord(value) {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
+	return isJsonObject(value);
 }
 /** Use a record as a dictionary: hand back an empty record when there is no object in hand. */
 function asRecord(value) {
@@ -1525,6 +1535,12 @@ function cycleNodes(label, baseValue, oursValue, theirsValue, report) {
 *      wrong), a side is there but cannot be read at all, or there is no record tree at the position
 *      git named
 */
+/**
+* The one sentence naming the four arguments git hands a merge driver (`%O %A %B %P`): the usage
+* refusal of the process entry (`merge-ledger-bin.ts`) and the one of the word face (`merge-ledger`
+* in `words/verbs.ts`) both say it, so the two entrances cannot disagree about what the driver takes.
+*/
+const USAGE_SENTENCE = "(%O %A %B %P: the common side, this side, the other side, and the path in the repository)";
 const defaultIo = {
 	stdout: (text) => process.stdout.write(text),
 	stderr: (text) => process.stderr.write(text)
@@ -1765,7 +1781,7 @@ const argv = process.argv.slice(2);
 const dryRun = argv.includes("--dry-run");
 const [base, ours, theirs, path] = argv.filter((arg) => arg !== "--dry-run");
 if (base === void 0 || ours === void 0 || theirs === void 0) {
-	process.stderr.write("sw-merge-ledger: git hands a merge driver four arguments (%O %A %B %P: the common side, this side, the other side, and the path in the repository)\n");
+	process.stderr.write(`sw-merge-ledger: git hands a merge driver four arguments ${USAGE_SENTENCE}\n`);
 	procWithExitCode.exitCode = 2;
 } else procWithExitCode.exitCode = await runMergeDriver({
 	base,
