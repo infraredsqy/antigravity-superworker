@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
 import { defaultAntigravityDeps, projectIdForRoot } from '../../dsh-superworker/src/host/antigravity-adapter.ts'
 import { dispatchCell, installRelay } from '../../dsh-superworker/src/host/relay.ts'
 import { installStopBridge } from '../../dsh-superworker/src/host/stop-bridge.ts'
@@ -17,7 +18,7 @@ async function waitForLong(check, what, timeoutMs = 120_000) {
   throw new Error(`did not arrive within ${timeoutMs}ms: ${what}`)
 }
 
-const SANDBOX_ROOT = 'C:\\Users\\inf_NAS\\sw-e2e-sandbox'
+const SANDBOX_ROOT = process.env.SW_E2E_SANDBOX || join(homedir(), 'sw-e2e-sandbox')
 
 function fsPort(root) {
   const absent = (path) => Object.assign(new Error(`absent: ${path}`), { code: 'workspace-file/not-found' })

@@ -121,7 +121,7 @@ function jsonResponse(status, body) {
 test('workspaceSource handles async getWorkspaceUris, Windows file:///c%3A/... normalization, deduplication, and onWorkspaceChange', async (t) => {
   let changeListener = null
   const sandbox = await mountShellSandbox(t, {
-    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     onWorkspaceChange: (fn) => {
       changeListener = fn
     },
@@ -133,7 +133,7 @@ test('workspaceSource handles async getWorkspaceUris, Windows file:///c%3A/... n
         return jsonResponse(200, {
           ok: true,
           items: [
-            { path: 'C:\\Users\\inf_NAS\\dsh-superworker', title: 'dsh-superworker', sessionIds: ['s1'] },
+            { path: 'C:\\Users\\demo\\dsh-superworker', title: 'dsh-superworker', sessionIds: ['s1'] },
           ],
         })
       }
@@ -145,7 +145,7 @@ test('workspaceSource handles async getWorkspaceUris, Windows file:///c%3A/... n
   assert.equal(sandbox.mounted.host, 'antigravity')
   const items = sandbox.mounted.workspaces.getSnapshot().items
   assert.equal(items.length, 1, 'host Windows URI and registered backslash path deduplicate to one item')
-  assert.equal(items[0].path, 'c:/Users/inf_NAS/dsh-superworker')
+  assert.equal(items[0].path, 'c:/Users/demo/dsh-superworker')
   assert.deepEqual([...items[0].sessionIds], ['antigravity', 's1'])
   assert.equal(sandbox.mounted.knownSessions.has('antigravity'), true)
 
@@ -154,20 +154,20 @@ test('workspaceSource handles async getWorkspaceUris, Windows file:///c%3A/... n
     notifications += 1
   })
   assert.equal(typeof changeListener, 'function')
-  changeListener(['file:///c%3A/Users/inf_NAS/other-repo'])
+  changeListener(['file:///c%3A/Users/demo/other-repo'])
   await flushMicrotasks()
 
   assert.equal(notifications, 1, 'onWorkspaceChange updates snapshot and notifies subscribers')
   const updated = sandbox.mounted.workspaces.getSnapshot().items
   assert.equal(updated.length, 2)
-  assert.equal(updated[0].path, 'c:/Users/inf_NAS/other-repo')
+  assert.equal(updated[0].path, 'c:/Users/demo/other-repo')
   assert.deepEqual([...updated[0].sessionIds], ['antigravity'])
-  assert.equal(updated[1].path, 'C:\\Users\\inf_NAS\\dsh-superworker')
+  assert.equal(updated[1].path, 'C:\\Users\\demo\\dsh-superworker')
 })
 
 test('port write and open endpoints preserve Outcome code and detail on HTTP 200 refusals and map HTTP errors to tool-refused', async (t) => {
   const sandbox = await mountShellSandbox(t, {
-    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     fetchImpl: (path, init) => {
       if (path === '/api/ui/prefs') {
         return jsonResponse(200, { ok: true, doc: {}, revision: 1 })
@@ -195,23 +195,23 @@ test('port write and open endpoints preserve Outcome code and detail on HTTP 200
   assert.ok(sandbox.mounted)
   const { port } = sandbox.mounted
 
-  const sayOutcome = JSON.parse(JSON.stringify(await port.say('antigravity', 'c:/Users/inf_NAS/dsh-superworker', 'hello', 'bad')))
+  const sayOutcome = JSON.parse(JSON.stringify(await port.say('antigravity', 'c:/Users/demo/dsh-superworker', 'hello', 'bad')))
   assert.deepEqual(sayOutcome, { ok: false, code: 'scope-unknown', detail: 'bad scope' })
 
-  const openRefused = JSON.parse(JSON.stringify(await port.openNodeSession('antigravity', 'c:/Users/inf_NAS/dsh-superworker', 'c1', 'n1')))
+  const openRefused = JSON.parse(JSON.stringify(await port.openNodeSession('antigravity', 'c:/Users/demo/dsh-superworker', 'c1', 'n1')))
   assert.deepEqual(openRefused, { ok: false, code: 'dispatch-refused', detail: 'no door' })
 
-  const openOk = JSON.parse(JSON.stringify(await port.consultRoute('antigravity', 'c:/Users/inf_NAS/dsh-superworker')))
+  const openOk = JSON.parse(JSON.stringify(await port.consultRoute('antigravity', 'c:/Users/demo/dsh-superworker')))
   assert.deepEqual(openOk, { ok: true, text: '', session: { id: 'sess-1' } })
 
-  const configErr = JSON.parse(JSON.stringify(await port.setConfig('antigravity', 'c:/Users/inf_NAS/dsh-superworker', 'k', 'v')))
+  const configErr = JSON.parse(JSON.stringify(await port.setConfig('antigravity', 'c:/Users/demo/dsh-superworker', 'k', 'v')))
   assert.deepEqual(configErr, { ok: false, code: 'tool-refused', detail: 'boom' })
 })
 
 test('prefsSource keeps the last confirmed prefs while a write is unconfirmed and adopts the returned document only after success', async (t) => {
   let confirmWrite = null
   const sandbox = await mountShellSandbox(t, {
-    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     fetchImpl: (path, init) => {
       if (path === '/api/ui/prefs') {
         if (init && init.method === 'POST') {
@@ -259,7 +259,7 @@ test('prefsSource keeps the last confirmed prefs while a write is unconfirmed an
 
 test('a refused prefs write only sets refused and keeps the last confirmed prefs', async (t) => {
   const sandbox = await mountShellSandbox(t, {
-    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     fetchImpl: (path, init) => {
       if (path === '/api/ui/prefs') {
         if (init && init.method === 'POST') {
@@ -287,7 +287,7 @@ test('a refused prefs write only sets refused and keeps the last confirmed prefs
 
 test('prefsSource ignores legacy view fields in the document and keeps the new UI defaults', async (t) => {
   const sandbox = await mountShellSandbox(t, {
-    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     fetchImpl: (path) => {
       if (path === '/api/ui/prefs') {
         return jsonResponse(200, {
@@ -325,7 +325,7 @@ test('prefsSource ignores legacy view fields in the document and keeps the new U
 test('prefsSource maps document pinnedTabs to prefs.pinned on read and write, and falls back for non-array values', async (t) => {
   const posted = []
   const sandbox = await mountShellSandbox(t, {
-    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     fetchImpl: (path, init) => {
       if (path === '/api/ui/prefs') {
         if (init && init.method === 'POST') {
@@ -363,7 +363,7 @@ test('prefsSource maps document pinnedTabs to prefs.pinned on read and write, an
   assert.equal(Object.prototype.hasOwnProperty.call(prefsStore.getSnapshot().prefs, 'pinnedTabs'), false)
 
   const badSandbox = await mountShellSandbox(t, {
-    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     fetchImpl: (path) => {
       if (path === '/api/ui/prefs') {
         return jsonResponse(200, { ok: true, doc: { pinnedTabs: 'bad' }, revision: 1 })
@@ -381,7 +381,7 @@ test('prefsSource maps document pinnedTabs to prefs.pinned on read and write, an
 test('shell wires openSession to window.sidecar.ui.toggleConversation and loads /api/ui/sessions into sessions and knownSessions', async (t) => {
   const toggled = []
   const sandbox = await mountShellSandbox(t, {
-    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     toggleConversation: (id) => toggled.push(id),
     fetchImpl: (path) => {
       if (path === '/api/ui/prefs') return jsonResponse(200, { ok: true, doc: {}, revision: 0 })
@@ -408,7 +408,7 @@ test('shell wires openSession to window.sidecar.ui.toggleConversation and loads 
   assert.deepEqual(toggled, ['conv-123'])
 
   const noUiSandbox = await mountShellSandbox(t, {
-    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/inf_NAS/dsh-superworker']),
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     fetchImpl: (path) => {
       if (path === '/api/ui/prefs') return jsonResponse(200, { ok: true, doc: {}, revision: 0 })
       if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })

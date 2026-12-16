@@ -14,7 +14,7 @@ import { RECORD_DIR_NAME, answer, open } from '../sidecars/superworker/vendor/su
  * fixture schemas.
  */
 
-const DEFAULT_FIXTURES_DIR = resolve('c:/Users/inf_NAS/dsh-superworker/packages/superworker-core/fixtures/cross-harness')
+const DEFAULT_FIXTURES_DIR = fileURLToPath(new URL('../../dsh-superworker/packages/superworker-core/fixtures/cross-harness', import.meta.url))
 const fixturesDir = process.env.SW_FIXTURES_DIR ? resolve(process.env.SW_FIXTURES_DIR) : DEFAULT_FIXTURES_DIR
 
 test('the vendored engine imports, opens a workspace, and writes readable records', async (t) => {

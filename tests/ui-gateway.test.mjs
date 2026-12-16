@@ -23,7 +23,7 @@ const VENDOR_ROOT = fileURLToPath(new URL('../sidecars/superworker/vendor/superw
 const UI_VENDOR = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-ui', import.meta.url))
 const MAIN_SCRIPT = fileURLToPath(new URL('../sidecars/superworker/main.mjs', import.meta.url))
 
-const DEFAULT_FIXTURES_DIR = resolve('c:/Users/inf_NAS/dsh-superworker/packages/superworker-core/fixtures/cross-harness')
+const DEFAULT_FIXTURES_DIR = fileURLToPath(new URL('../../dsh-superworker/packages/superworker-core/fixtures/cross-harness', import.meta.url))
 const fixturesDir = process.env.SW_FIXTURES_DIR ? resolve(process.env.SW_FIXTURES_DIR) : DEFAULT_FIXTURES_DIR
 let validate = null
 if (existsSync(fixturesDir)) {
