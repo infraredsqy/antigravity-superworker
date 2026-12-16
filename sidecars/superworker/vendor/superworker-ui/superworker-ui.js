@@ -13482,7 +13482,7 @@ var SuperworkerUI = (function(exports) {
 		configWidth: 920,
 		dispatchHost: "dsh",
 		inboundDoor: true,
-		requireExplicitModel: false,
+		requireExplicitModel: true,
 		antigravityLaunchCommand: "",
 		antigravityApprovalHandling: "warn"
 	};

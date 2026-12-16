@@ -182,12 +182,15 @@ test('health and the five verbs ride the door with the bearer token and the pinn
     assert.equal(fake.state.health, 1)
     assert.deepEqual(await adapter.probe(), { ok: true }, 'a health answer proves the road alive')
 
-    const opened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'hold the next node' })
+    const opened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'hold the next node', model: 'deepseek/glm-5.3-flash' })
     assert.deepEqual(opened, { ok: true, sessionId: 'door-1', state: 'created' })
-    assert.deepEqual(fake.state.opens[0], { cwd: 'C:/demo/project', prompt: 'hold the next node' }, 'model is absent when none is named')
+    assert.deepEqual(fake.state.opens[0], { cwd: 'C:/demo/project', prompt: 'hold the next node', model: 'deepseek/glm-5.3-flash' }, 'a full route rides verbatim')
     const routed = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' })
     assert.equal(routed.ok, true)
     assert.deepEqual(fake.state.opens[1], { cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' }, 'a full route rides verbatim')
+    const unnamed = await adapter.open({ cwd: 'C:/demo/project', prompt: 'no model' })
+    assert.equal(unnamed.ok, false)
+    assert.equal(unnamed.code, 'model_required')
 
     const calls = []
     const counting = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]), calls })
@@ -214,7 +217,7 @@ test('two live doors: the later start wins while it lives, and its own token rid
     await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A, PID_B]) })
 
-    const opened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1' })
+    const opened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1', model: 'deepseek/glm-5.3-flash' })
     assert.equal(opened.ok, true)
     assert.deepEqual(later.state.opens.map((open) => open.prompt), ['go-1'], 'the later start took the call')
     assert.deepEqual(early.state.opens, [], 'the earlier start sat idle behind it')
@@ -236,13 +239,13 @@ test('the later door exits: the cached road fails once and the re-read falls bac
     const calls = []
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A, PID_B]), calls })
 
-    const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1' })
+    const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1', model: 'deepseek/glm-5.3-flash' })
     assert.equal(first.ok, true)
     assert.equal(later.state.opens.length, 1)
 
     await stopFake(later)
     await rm(join(doorsDir, `${PID_B}.json`), { force: false })
-    const second = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2' })
+    const second = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2', model: 'deepseek/glm-5.3-flash' })
     assert.equal(second.ok, true, JSON.stringify(second))
     assert.deepEqual(early.state.opens.map((open) => open.prompt), ['go-2'], 'the fallback rode the earlier live door')
     assert.equal(later.state.opens.length, 1, 'the closed door took no second call')
@@ -264,13 +267,13 @@ test('a crashed door leaves its file behind: the dead pid is filtered on the re-
     await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids })
 
-    const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1' })
+    const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1', model: 'deepseek/glm-5.3-flash' })
     assert.equal(first.ok, true)
     assert.equal(later.state.opens.length, 1)
 
     await stopFake(later)
     alivePids.delete(PID_B) // the crash: the file stays, the process behind the pid is gone
-    const second = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2' })
+    const second = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2', model: 'deepseek/glm-5.3-flash' })
     assert.equal(second.ok, true, JSON.stringify(second))
     assert.deepEqual(early.state.opens.map((open) => open.prompt), ['go-2'], 'the zombie-pid file was filtered and the earlier door took over')
     assert.ok(await (async () => {
@@ -291,12 +294,12 @@ test('a token rotation: the stale cached token earns one 401, the re-read rides 
   try {
     await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
-    const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1' })
+    const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1', model: 'deepseek/glm-5.3-flash' })
     assert.equal(first.ok, true)
 
     fake.retireToken(TOKEN_A)
     await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_B, startedAt: isoAt(30) }))
-    const second = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2' })
+    const second = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2', model: 'deepseek/glm-5.3-flash' })
     assert.equal(second.ok, true, JSON.stringify(second))
     assert.equal(fake.state.opens.length, 2, 'the retry rode the rotated token from the re-read file')
     assert.equal(fake.state.refusals, 1, 'exactly one 401 preceded the recovery')
@@ -312,13 +315,13 @@ test('a port rotation: the cached dead port earns one ECONNREFUSED, the re-read 
   try {
     await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: first.port(), token: TOKEN_A, startedAt: isoAt(0) }))
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
-    assert.equal((await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1' })).ok, true)
+    assert.equal((await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1', model: 'deepseek/glm-5.3-flash' })).ok, true)
     await stopFake(first)
 
     const second = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A }) // the restarted door: same pid word, new port
     try {
       await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: second.port(), token: TOKEN_A, startedAt: isoAt(30) }))
-      const reopened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2' })
+      const reopened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2', model: 'deepseek/glm-5.3-flash' })
       assert.equal(reopened.ok, true, JSON.stringify(reopened))
       assert.deepEqual(second.state.opens.map((open) => open.prompt), ['go-2'], 'the re-read found the rotated port')
     } finally {
@@ -400,7 +403,7 @@ test('a broken door answer is refused by word: not JSON, missing fields, and a r
     const notJson = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A, fault: () => 'not-json' })
     try {
       await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: notJson.port(), token: TOKEN_A, startedAt: isoAt(0) }))
-      const answer = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) }).open({ cwd: 'C:/demo/project', prompt: 'go' })
+      const answer = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) }).open({ cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' })
       assert.equal(answer.code, 'dsh-invalid-response')
       assert.match(answer.detail, /not JSON/)
     } finally {
@@ -410,7 +413,7 @@ test('a broken door answer is refused by word: not JSON, missing fields, and a r
     const wrongShape = await startFakeDshDoor({ pid: PID_B, token: TOKEN_A, fault: () => 'wrong-shape' })
     try {
       await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: wrongShape.port(), token: TOKEN_A, startedAt: isoAt(1) }))
-      const noId = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_B]) }).open({ cwd: 'C:/demo/project', prompt: 'go' })
+      const noId = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_B]) }).open({ cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' })
       assert.equal(noId.code, 'dsh-invalid-response')
       assert.match(noId.detail, /named no session id/)
     } finally {
@@ -420,7 +423,7 @@ test('a broken door answer is refused by word: not JSON, missing fields, and a r
     const refusing = await startFakeDshDoor({ pid: PID_B, token: TOKEN_A, fault: () => 'refuse' })
     try {
       await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: refusing.port(), token: TOKEN_A, startedAt: isoAt(2) }))
-      const refused = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_B]) }).open({ cwd: 'C:/demo/project', prompt: 'go' })
+      const refused = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_B]) }).open({ cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' })
       assert.equal(refused.code, 'dsh-refused')
       assert.match(refused.detail, /door\/refused/)
     } finally {
@@ -447,7 +450,7 @@ test('the loopback seam crosses no proxy: agent:false lands on the door with pro
     const answer = await dshLoopbackRequest(`${fake.url()}/open`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN_A}` },
-      body: JSON.stringify({ cwd: 'C:/demo/project', prompt: 'go' }),
+      body: JSON.stringify({ cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' }),
     })
     assert.equal(answer.status, 200, 'the loopback listener answered, no proxy in between')
     assert.equal(fake.state.opens.length, 1)

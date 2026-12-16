@@ -31,16 +31,16 @@ const MAX_BODY_BYTES = 1_000_000
 
 /**
  * Hot-read `requireExplicitModel` from `<dataDir>/ui-prefs.json` on each inbound request.
- * Defaults to `false` when absent, unreadable, or carrying a non-boolean value.
+ * Defaults to `true` when absent, unreadable, or carrying a non-boolean value.
  */
 export function readRequireExplicitModelPrefSync(dataDir) {
-  if (typeof dataDir !== 'string' || dataDir.length === 0) return false
+  if (typeof dataDir !== 'string' || dataDir.length === 0) return true
   try {
     const parsed = JSON.parse(readFileSync(join(dataDir, 'ui-prefs.json'), 'utf8'))
     const value = parsed?.fields?.requireExplicitModel
-    return typeof value === 'boolean' ? value : false
+    return typeof value === 'boolean' ? value : true
   } catch {
-    return false
+    return true
   }
 }
 

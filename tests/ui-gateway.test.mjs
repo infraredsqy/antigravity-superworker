@@ -477,7 +477,7 @@ test('global config/preset endpoints accept empty root and workspaces discovers 
   }
 })
 
-test('readRequireExplicitModelPrefSync defaults to false, reflects /api/ui/prefs writes, and falls back to false on bad values', async () => {
+test('readRequireExplicitModelPrefSync defaults to true, reflects /api/ui/prefs writes, and falls back to true on bad values', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-req-model-'))
   const dataDir = join(root, 'data')
   const gateway = createUiGateway({
@@ -490,7 +490,7 @@ test('readRequireExplicitModelPrefSync defaults to false, reflects /api/ui/prefs
     gateway.handle(method, path, new URLSearchParams(), bodyText, undefined).then((answer) => ({ status: answer.status, body: JSON.parse(answer.body) }))
 
   try {
-    assert.equal(readRequireExplicitModelPrefSync(dataDir), false)
+    assert.equal(readRequireExplicitModelPrefSync(dataDir), true)
 
     const off = await call('POST', '/api/ui/prefs', JSON.stringify({ field: 'requireExplicitModel', value: false }))
     assert.equal(off.status, 200)
@@ -505,10 +505,10 @@ test('readRequireExplicitModelPrefSync defaults to false, reflects /api/ui/prefs
 
     for (const bad of ['true', 1, null]) {
       await writeFile(join(dataDir, 'ui-prefs.json'), JSON.stringify({ revision: 9, fields: { requireExplicitModel: bad } }), 'utf8')
-      assert.equal(readRequireExplicitModelPrefSync(dataDir), false, `non-boolean ${JSON.stringify(bad)} falls back to false`)
+      assert.equal(readRequireExplicitModelPrefSync(dataDir), true, `non-boolean ${JSON.stringify(bad)} falls back to true`)
     }
     await writeFile(join(dataDir, 'ui-prefs.json'), '{not json', 'utf8')
-    assert.equal(readRequireExplicitModelPrefSync(dataDir), false, 'corrupt ui-prefs.json falls back to false')
+    assert.equal(readRequireExplicitModelPrefSync(dataDir), true, 'corrupt ui-prefs.json falls back to true')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

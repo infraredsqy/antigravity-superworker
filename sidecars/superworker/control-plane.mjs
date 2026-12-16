@@ -434,7 +434,7 @@ export function validConductBody(value) {
 export function createRequestHandler(ctx) {
   const { token, protocolVersion, registry, executor, readProjectRecords } = ctx
   const inboundEnabledOf = typeof ctx.inboundEnabledOf === 'function' ? ctx.inboundEnabledOf : () => true
-  const requireExplicitModelOf = typeof ctx.requireExplicitModelOf === 'function' ? ctx.requireExplicitModelOf : () => false
+  const requireExplicitModelOf = typeof ctx.requireExplicitModelOf === 'function' ? ctx.requireExplicitModelOf : () => true
   const modelsCatalogOf = typeof ctx.modelsCatalogOf === 'function'
     ? ctx.modelsCatalogOf
     : createModelCatalogReader({ env: process.env, defaultModelOf: ctx.defaultModelOf })

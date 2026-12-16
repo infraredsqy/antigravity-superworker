@@ -523,7 +523,7 @@ test('the host knob sends a line to DSH through the inbound door instead of agen
 
   const s = await sandbox(t, { env: { SW_CONDUCT_HOST: 'dsh', SW_DSH_DOOR_FILE: doorFile } })
   const { id, first } = await twoLegLine(s.engine)
-  const started = await s.conduct.advance({ root: s.project, cycle: id })
+  const started = await s.conduct.advance({ root: s.project, cycle: id, model: 'deepseek/glm-5.3-flash' })
   assert.equal(started.ok, true)
   assert.equal(started.host, 'dsh')
   assert.deepEqual(started.sessions, ['door-1'], 'the DSH door named the session')
@@ -533,7 +533,7 @@ test('the host knob sends a line to DSH through the inbound door instead of agen
   assert.ok(door.state.opens[0].prompt.includes(first.id))
 
   /* Rework on DSH opens a fresh session via `/open` (fire-and-forget, no cross-host wake). */
-  const rework = await s.conduct.dispatchCell({ root: s.project, cycle: id, node: first.id, rework: true })
+  const rework = await s.conduct.dispatchCell({ root: s.project, cycle: id, node: first.id, rework: true, model: 'deepseek/glm-5.3-flash' })
   assert.equal(rework.ok, true)
   assert.equal(rework.session, 'door-2')
   assert.equal(door.state.opens.length, 2, 'the rework opened a fresh DSH session')
@@ -785,6 +785,7 @@ test('cross-host rework skips mismatched wake and only antigravity sessions are 
     node: line.first.id,
     host: 'dsh',
     rework: true,
+    model: 'deepseek/glm-5.3-flash',
   })
   assert.equal(rework.ok, true)
   assert.equal(rework.host, 'dsh')
@@ -839,7 +840,7 @@ test('per-node and per-cycle host routing: node > cycle > project > driving host
   assert.equal(door.state.opens.length, 0)
 
   // nDsh overrides to 'dsh' at node layer: dispatches through DSH door.
-  const dshRes = await s.conduct.dispatchCell({ root: s.project, cycle: 'mixed', node: nDsh.id })
+  const dshRes = await s.conduct.dispatchCell({ root: s.project, cycle: 'mixed', node: nDsh.id, model: 'deepseek/glm-5.3-flash' })
   assert.equal(dshRes.ok, true)
   assert.equal(dshRes.session, 'door-1')
   assert.equal(door.state.opens.length, 1)

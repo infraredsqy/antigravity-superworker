@@ -35,7 +35,7 @@ export async function startFakeDshDoor(options = {}) {
   }
   const goneIds = new Set(options.goneSessionIds ?? [])
   const usageReading = options.usageReading ?? { input: 15, cacheRead: 100, output: 6 }
-  let requireExplicitModel = options.requireExplicitModel === true
+  let requireExplicitModel = options.requireExplicitModel !== false
   const server = createServer((req, res) => {
     const chunks = []
     req.on('data', (chunk) => chunks.push(chunk))

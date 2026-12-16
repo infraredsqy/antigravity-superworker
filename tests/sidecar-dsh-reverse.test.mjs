@@ -321,7 +321,7 @@ test('one sidecar, both directions: the DSH→AG and AG→DSH roads answer the s
     assert.equal(agSession.body.ok, true)
     assert.equal(agSession.body.session.state, 'idle')
     // The AG → DSH road: the adapter session envelope, the same pinned shape.
-    const dshSession = await request(port, token, 'POST', '/dsh/sessions/create', { path: project, prompt: 'hold the node on DSH' })
+    const dshSession = await request(port, token, 'POST', '/dsh/sessions/create', { path: project, prompt: 'hold the node on DSH', model: 'deepseek/glm-5.3-flash' })
     assert.equal(dshSession.body.ok, true)
     assert.equal(dshSession.body.session.state, 'created')
 

@@ -414,8 +414,8 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/SKILL.md",
-      "bytes": 20034,
-      "sha256": "3a6a23f3e5e46039b4d83927e24e0cb68cefc4eabd0f1a21bc91ac8ae72b09a8"
+      "bytes": 20377,
+      "sha256": "232c8ef9d177b1d51dfaf50311d6e5355767d985900fafa741f3133e557376c2"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/anti-patterns.md",
@@ -534,8 +534,8 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/SKILL.md",
-      "bytes": 18571,
-      "sha256": "81a98a221ff095d8ae2c91a89b7b7b52095e63a90f5541d36466af193a3f6602"
+      "bytes": 18931,
+      "sha256": "547f33350fbd0ca864f635c4882a9f3bb94193c44eac2dc07d1a6eaa767973c5"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/anti-patterns.md",
