@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createHostsProbe } from '../sidecars/superworker/hosts-probe.mjs'
 
 const DEFAULT_VENDOR_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -325,6 +326,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
           root,
           pluginsDir,
           drivingHost: 'antigravity',
+          hostsProbe: createHostsProbe(engine),
           ...(homeDir !== undefined ? { homeDir } : {}),
           readInput: () => Promise.reject(new Error('an agent tool call has no input stream')),
         })

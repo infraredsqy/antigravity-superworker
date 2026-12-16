@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { answer, open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
+import { hostsProbe } from '../sidecars/superworker/hosts-probe.mjs'
 
 /**
  * The sidecar control plane, driven end to end the way the host drives it: a real child process on
@@ -625,7 +626,11 @@ test('GET /models queries LS GetAvailableModels via env, filters non-text/image 
     process.env.SW_SIDECAR_DISCOVERY_FILE = discoveryFile
     process.env.SW_DSH_DOORS_DIR = join(root, 'no-dsh-doors')
     delete process.env.SW_DSH_DOOR_FILE
-    const hostsOut = await answer(['hosts', '--models', 'antigravity', '--json'], { root: project, homeDir: join(root, 'engine-home') })
+    const hostsOut = await answer(['hosts', '--models', 'antigravity', '--json'], {
+      root: project,
+      homeDir: join(root, 'engine-home'),
+      hostsProbe,
+    })
     assert.equal(hostsOut.code, 0)
     const parsedHosts = JSON.parse(hostsOut.stdout)
     assert.equal(parsedHosts.hosts.length, 1)
