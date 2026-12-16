@@ -14041,6 +14041,8 @@ var SuperworkerUI = (function(exports) {
 		"config.scope.global": "Global",
 		"config.scope.project": "Project defaults",
 		"config.scope.line": "One pipeline",
+		"config.scope.disabled.no-nodes": "Superworker is not enabled in this workspace yet",
+		"config.scope.disabled.no-lines": "No pipeline lines in this workspace yet",
 		"config.section.common": "Runtime",
 		"config.section.modules": "Modules",
 		"config.section.kit": "Code engineering kit",
@@ -14618,6 +14620,8 @@ var SuperworkerUI = (function(exports) {
 		"config.scope.global": "全局设置",
 		"config.scope.project": "项目默认",
 		"config.scope.line": "单条管线",
+		"config.scope.disabled.no-nodes": "当前工作区尚未启用 Superworker",
+		"config.scope.disabled.no-lines": "当前工作区暂无管线记录",
 		"config.section.common": "运行参数",
 		"config.section.modules": "模块配置",
 		"config.section.kit": "代码工程套件",
@@ -21046,8 +21050,9 @@ var SuperworkerUI = (function(exports) {
 		const [tick, setTick] = import_react.useState(0);
 		const [picked, setPicked] = import_react.useState(null);
 		const line = picked !== null && cycles.some((one) => one.id === picked) ? picked : (cycles.find((one) => one.state === "running") ?? cycles.find((one) => one.state === "waiting") ?? cycles[cycles.length - 1])?.id ?? null;
-		const availableScopes = includeGlobal ? noNodes ? ["global"] : cycles.length > 0 ? ["global", ...PROJECT_SCOPES] : ["global", "project"] : cycles.length > 0 ? PROJECT_SCOPES : ["project"];
-		const scopeNow = availableScopes.includes(scope) ? scope : availableScopes[0];
+		const enabledScopes = includeGlobal ? noNodes ? ["global"] : cycles.length > 0 ? ["global", ...PROJECT_SCOPES] : ["global", "project"] : cycles.length > 0 ? PROJECT_SCOPES : ["project"];
+		const displayedScopes = includeGlobal ? ["global", ...PROJECT_SCOPES] : enabledScopes;
+		const scopeNow = enabledScopes.includes(scope) ? scope : enabledScopes[0];
 		const projectScope = scopeNow === "line" ? "line" : "project";
 		const locks = useWriteLocks();
 		const readEpoch = import_react.useRef(0);
@@ -21248,17 +21253,25 @@ var SuperworkerUI = (function(exports) {
 		}), import_react.createElement("div", {
 			className: "superworker-cfg",
 			style: { ["--superworker-cfg-w"]: `${String(width)}px` }
-		}, import_react.createElement("div", { className: "superworker-cfgband" }, import_react.createElement("div", { className: "superworker-cfgband-top" }, availableScopes.length <= 1 ? import_react.createElement("span", { className: "superworker-cfgscope" }, t(ALL_SCOPE_WORDS[scopeNow])) : import_react.createElement("div", {
+		}, import_react.createElement("div", { className: "superworker-cfgband" }, import_react.createElement("div", { className: "superworker-cfgband-top" }, displayedScopes.length <= 1 ? import_react.createElement("span", { className: "superworker-cfgscope" }, t(ALL_SCOPE_WORDS[scopeNow])) : import_react.createElement("div", {
 			className: "superworker-seg",
 			role: "group",
 			"aria-label": t("config.scope.aria")
-		}, availableScopes.map((one) => import_react.createElement("button", {
-			key: one,
-			type: "button",
-			className: "superworker-segbtn",
-			"aria-pressed": scopeNow === one,
-			onClick: () => setScope(one)
-		}, t(ALL_SCOPE_WORDS[one])))), scopeNow === "line" && held !== null ? import_react.createElement(LinePicker, {
+		}, displayedScopes.map((one) => {
+			const isEnabled = enabledScopes.includes(one);
+			const disabledReason = isEnabled ? void 0 : noNodes ? t("config.scope.disabled.no-nodes") : t("config.scope.disabled.no-lines");
+			return import_react.createElement("button", {
+				key: one,
+				type: "button",
+				className: "superworker-segbtn",
+				"aria-pressed": scopeNow === one,
+				disabled: !isEnabled,
+				title: disabledReason,
+				onClick: () => {
+					if (isEnabled) setScope(one);
+				}
+			}, t(ALL_SCOPE_WORDS[one]));
+		})), scopeNow === "line" && held !== null ? import_react.createElement(LinePicker, {
 			cycles,
 			line,
 			onPick: setPicked
@@ -21270,10 +21283,10 @@ var SuperworkerUI = (function(exports) {
 			role: "region",
 			"aria-label": t("common.settings"),
 			tabIndex: 0
-		}, scopeNow === "global" ? import_react.createElement(SettingsSection, {
+		}, scopeNow === "global" ? import_react.createElement("div", { className: "superworker-cfg-global" }, import_react.createElement(SettingsSection, {
 			source: props.prefs,
 			port
-		}) : page === null ? null : import_react.createElement(import_react.Fragment, null, notice === null ? null : import_react.createElement("div", { className: "superworker-cfgnotice" }, import_react.createElement("span", null, notice.said), canComplete ? import_react.createElement("button", {
+		})) : page === null ? null : import_react.createElement(import_react.Fragment, null, notice === null ? null : import_react.createElement("div", { className: "superworker-cfgnotice" }, import_react.createElement("span", null, notice.said), canComplete ? import_react.createElement("button", {
 			type: "button",
 			className: `superworker-cfgpreset${pendingKeys.has("@backfill") ? " is-pending" : ""}`,
 			"aria-disabled": pendingKeys.has("@backfill") ? true : void 0,

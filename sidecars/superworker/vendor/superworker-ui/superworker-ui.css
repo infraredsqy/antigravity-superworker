@@ -437,12 +437,7 @@
 }
 
 .superworker-page .superworker-pick select:hover {
-  background: var(--dsw-alias-bg-layer-2);
-}
-
-.superworker-page .superworker-pick select optgroup {
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-tertiary);
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .superworker-page .superworker-pick select option {
@@ -563,8 +558,14 @@
   cursor: pointer;
 }
 
-.superworker-page .superworker-segbtn:hover {
+.superworker-page .superworker-segbtn:hover:not(:disabled) {
   color: var(--dsw-alias-label-primary);
+}
+
+.superworker-page .superworker-segbtn:disabled {
+  color: var(--dsw-alias-label-dimmed);
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .superworker-page .superworker-segbtn[aria-pressed='true'] {
@@ -4887,8 +4888,12 @@
   max-width: none;
 }
 
-.superworker-page .superworker-cfgpage > .superworker-settings-page {
-  padding: 8px 6px;
+.superworker-page .superworker-cfg-global {
+  padding: 0 6px;
+}
+
+.superworker-page .superworker-cfg-global > * {
+  max-width: none;
 }
 
 /* ---- section heads -------------------------------------------------------------------------
