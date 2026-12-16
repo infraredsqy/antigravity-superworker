@@ -33,6 +33,7 @@ const RECORD_SOURCES = {
 /** The record layers a frame's session side reads, relative to the record directory. */
 const SESSIONS_DIR = 'meta/sessions'
 const LAUNCH_DIR = 'meta/launch'
+const RELAY_FAULTS_DIR = 'meta/relay-faults'
 const SIGNALS_DIR = 'signals'
 
 /** One plugin's declared constants, read off its own storage module; cached per folder for the process. */
@@ -281,6 +282,18 @@ export function createRecordReader({ vendorRoot }) {
           }
         }
       }
+      const relayFaults = Object.create(null)
+      const faultFiles = await walkFiles(join(recordDir, ...RELAY_FAULTS_DIR.split('/')))
+      if (faultFiles !== null) {
+        for (const name of faultFiles) {
+          if (!name.endsWith('.json')) continue
+          try {
+            relayFaults[name] = await readFile(join(recordDir, ...RELAY_FAULTS_DIR.split('/'), ...name.split('/')), 'utf8')
+          } catch {
+            /* One unreadable fault file is skipped; the rest move. */
+          }
+        }
+      }
       return {
         workspaceRoot: root,
         recordPath: engine.RECORD_DIR_NAME,
@@ -288,6 +301,7 @@ export function createRecordReader({ vendorRoot }) {
         notes,
         claims,
         tickets,
+        relayFaults,
         alive: null,
       }
     },
@@ -333,6 +347,7 @@ export function createRecordReader({ vendorRoot }) {
       }
       await fingerprintFiles(SESSIONS_DIR)
       await fingerprintFiles(LAUNCH_DIR)
+      await fingerprintFiles(RELAY_FAULTS_DIR)
       await fingerprintFiles(SIGNALS_DIR)
       return createHash('sha256').update(lines.join('\n')).digest('hex')
     },

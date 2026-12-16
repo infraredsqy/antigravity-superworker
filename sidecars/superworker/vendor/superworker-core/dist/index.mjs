@@ -762,7 +762,8 @@ function recordPaths(projectRoot) {
 		nodesDir: join(recordDir, "nodes"),
 		worktreesDir: worktreesIn(recordDir),
 		metaDir: join(recordDir, "meta"),
-		sessionsDir: join(recordDir, "meta", "sessions")
+		sessionsDir: join(recordDir, "meta", "sessions"),
+		relayFaultsDir: join(recordDir, "meta", "relay-faults")
 	};
 }
 /**
@@ -867,6 +868,11 @@ function signalPath(paths, cycleId, nodeId) {
 function sessionNotePath(paths, nodeId) {
 	assertOneNodeId(paths, nodeId);
 	return join(paths.sessionsDir, `${nodeId}.json`);
+}
+/** The latest background relay-fault snapshot of one node: `<record>/meta/relay-faults/<node>.json`. */
+function relayFaultPath(paths, nodeId) {
+	assertOneNodeId(paths, nodeId);
+	return join(paths.relayFaultsDir, `${nodeId}.json`);
 }
 /**
 * The dispatch-piece directory of one line: `<record>/meta/launch/<line>/` — one subdirectory per node.
@@ -10626,6 +10632,102 @@ async function prepareDispatch(root, target = {}, options = {}) {
 		nodes: prepared
 	};
 }
+// src/relay-faults.ts
+const FAULT_VERSION = 1;
+const FAULT_SUFFIX = ".json";
+function parseFault(raw, expectedNode) {
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const record = raw;
+	if (record.v !== FAULT_VERSION) return null;
+	const node = record.node;
+	const cycle = record.cycle;
+	const code = record.code;
+	const source = record.source;
+	const at = record.at;
+	if (typeof node !== "string" || node === "") return null;
+	if (expectedNode !== void 0 && node !== expectedNode) return null;
+	if (typeof cycle !== "string" || cycle === "") return null;
+	if (typeof code !== "string" || code === "") return null;
+	if (typeof source !== "string" || source === "") return null;
+	if (typeof at !== "string" || at === "") return null;
+	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
+	return {
+		v: FAULT_VERSION,
+		node,
+		cycle,
+		code,
+		...typeof record.detail === "string" && record.detail !== "" ? { detail: record.detail } : {},
+		source,
+		...typeof record.host === "string" && record.host !== "" ? { host: record.host } : {},
+		count,
+		at
+	};
+}
+/**
+* Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
+*/
+async function recordRelayFault(projectRoot, input) {
+	const paths = recordPaths(projectRoot);
+	const file = relayFaultPath(paths, input.node);
+	return withLedgerLock(paths, async () => {
+		let prevCount = 0;
+		try {
+			const read = await readJsonFile(file);
+			const existing = read.kind === "present" ? parseFault(read.value, input.node) : null;
+			if (existing !== null) prevCount = existing.count;
+		} catch {}
+		const next = {
+			v: FAULT_VERSION,
+			node: input.node,
+			cycle: input.cycle,
+			code: input.code,
+			...input.detail !== void 0 && input.detail !== "" ? { detail: input.detail } : {},
+			source: input.source,
+			...input.host !== void 0 && input.host !== "" ? { host: input.host } : {},
+			count: prevCount + 1,
+			at: nowSeconds()
+		};
+		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
+		return next;
+	});
+}
+/**
+* Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
+* Fast-paths when no fault file exists so normal dispatches take no ledger lock.
+*/
+async function clearRelayFault(projectRoot, nodeId) {
+	const paths = recordPaths(projectRoot);
+	const file = relayFaultPath(paths, nodeId);
+	if (isMissingPath(file)) return;
+	await withLedgerLock(paths, async () => {
+		await rm(file, { force: true });
+	});
+}
+/**
+* Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
+* Missing directories or corrupted individual files are skipped silently.
+*/
+async function readRelayFaults(projectRoot) {
+	const paths = recordPaths(projectRoot);
+	let entries;
+	try {
+		entries = await readdir(paths.relayFaultsDir);
+	} catch {
+		return {};
+	}
+	const out = {};
+	for (const name of entries.sort()) {
+		if (!name.endsWith(FAULT_SUFFIX)) continue;
+		const nodeId = name.slice(0, -5);
+		if (nodeId === "") continue;
+		try {
+			const read = await readJsonFile(relayFaultPath(paths, nodeId));
+			const parsed = read.kind === "present" ? parseFault(read.value, nodeId) : null;
+			if (parsed !== null) out[nodeId] = parsed;
+		} catch {}
+	}
+	return out;
+}
 // src/conductor.ts
 /** The verdict words a handoff ticket takes: these three only (`pending` is the marker a re-run leaves, coming from the re-run verb, not from a session). */
 const HANDOFF_RESULTS = [
@@ -11020,7 +11122,14 @@ function createConductorNamespace(root, executor, options = {}) {
 	}
 	const base = {
 		next: async (input) => {
-			return planNext(root, input ?? {}, { homeDir: options.homeDir });
+			const plan = await planNext(root, input ?? {}, { homeDir: options.homeDir });
+			const faults = await readRelayFaults(root);
+			const faultNodeId = ["node_id" in plan && typeof plan.node_id === "string" ? plan.node_id : void 0, ..."nodes" in plan && Array.isArray(plan.nodes) ? plan.nodes.map((item) => typeof item === "object" && item !== null && "node_id" in item && typeof item.node_id === "string" ? item.node_id : void 0).filter((id) => id !== void 0) : []].find((id) => id !== void 0 && faults[id] !== void 0);
+			if (faultNodeId !== void 0) return {
+				...plan,
+				last_relay_fault: faults[faultNodeId]
+			};
+			return plan;
 		},
 		prepare: async (input) => {
 			const cycle = await resolveCycle(input?.cycle);
@@ -11110,10 +11219,13 @@ function createConductorNamespace(root, executor, options = {}) {
 				...dryRun ? { dryRun: true } : {}
 			};
 			const session = await executor.dispatch(request);
-			if (!dryRun) try {
-				await writeStartedMarker(cycleId, nodeId);
-			} catch (error) {
-				throw claimMissingError(nodeId, session, error);
+			if (!dryRun) {
+				try {
+					await writeStartedMarker(cycleId, nodeId);
+				} catch (error) {
+					throw claimMissingError(nodeId, session, error);
+				}
+				await clearRelayFault(root, nodeId);
 			}
 			const receipt = {
 				action: "opened",
@@ -11159,7 +11271,12 @@ function createConductorNamespace(root, executor, options = {}) {
 				warnings
 			};
 		},
-		settle: async (input) => await settleNode(input),
+		settle: async (input) => {
+			const settled = await settleNode(input);
+			const settledNode = input?.node;
+			if (typeof settledNode === "string" && settledNode !== "") await clearRelayFault(root, settledNode);
+			return settled;
+		},
 		startedHolding: async (input) => {
 			assertLedgerInitialized(paths);
 			const cycle = await resolveCycle(input?.cycle);
@@ -11204,6 +11321,7 @@ function createConductorNamespace(root, executor, options = {}) {
 		},
 		close: async (input) => {
 			const settled = await settleNode(input);
+			if (typeof input?.node === "string" && input.node !== "") await clearRelayFault(root, input.node);
 			const cycleId = String(settled.id ?? "");
 			await applySteps(cycleId, { openSessions: false });
 			const after = await cycles.show(cycleId);
@@ -14295,6 +14413,12 @@ function actionText(action) {
 	if (action.prompt !== void 0) lines.push(`prompt: ${action.prompt}`);
 	if (action.spec !== void 0) lines.push(`spec:   ${action.spec}`);
 	if (action.action === "dispatch") lines.push(`mode:   ${action.mode}`);
+	if (action.last_relay_fault !== void 0 && typeof action.last_relay_fault === "object" && action.last_relay_fault !== null) {
+		const f = action.last_relay_fault;
+		const hostPart = typeof f.host === "string" && f.host !== "" ? ` host=${f.host}` : "";
+		const detailPart = typeof f.detail === "string" && f.detail !== "" ? ` — ${f.detail}` : "";
+		lines.push(`fault:  ${String(f.code ?? "")}${hostPart} (x${String(f.count ?? 1)} at ${String(f.at ?? "")})${detailPart}`);
+	}
 	for (const item of action.attention ?? []) {
 		const who = item.node_id ? `${item.node_title} (${item.node_id})` : "?";
 		lines.push(`attention: ${item.kind}  ${who}`);
@@ -14883,4 +15007,4 @@ function normalize(answer) {
 		stderr: streamText(answer.stderr)
 	};
 }
-export { BUILTIN_KNOBS, everyRow as COMMANDS, CONSULT_PROMPT, DEFAULT_STARTER_PRESET, groupRows as GROUPS, LEGACY_DIR_NAME, LONG_RESULT_LIMIT, PLUGIN_SKILL_FILE, RECORD_DIR_NAME, SIGNALS_DIR_NAME, STARTER_PRESETS, STARTER_PRESET_KNOB, STARTER_PRESET_NAMES, SimulatedExecutor, UNASSIGNED_PROMPT, acceptedLayers, answer, declaredKnobSpecs, describe, effectiveGlobalStarterFields, globalDoorPath, globalDoorsDir, globalStarterPreset, hasLegacyRecord, helpText, isRecognizableLegacyRecord, knobSpecs, legacyRecordDir, loadPlugins, longResultPointerOf, migrationPreconditions, open, parse, projectRootOf, skillFolders, skillProblems, specOf, starterPresetStanding, topHelp, usageError };
+export { BUILTIN_KNOBS, everyRow as COMMANDS, CONSULT_PROMPT, DEFAULT_STARTER_PRESET, groupRows as GROUPS, LEGACY_DIR_NAME, LONG_RESULT_LIMIT, PLUGIN_SKILL_FILE, RECORD_DIR_NAME, SIGNALS_DIR_NAME, STARTER_PRESETS, STARTER_PRESET_KNOB, STARTER_PRESET_NAMES, SimulatedExecutor, UNASSIGNED_PROMPT, acceptedLayers, answer, clearRelayFault, declaredKnobSpecs, describe, effectiveGlobalStarterFields, globalDoorPath, globalDoorsDir, globalStarterPreset, hasLegacyRecord, helpText, isRecognizableLegacyRecord, knobSpecs, legacyRecordDir, loadPlugins, longResultPointerOf, migrationPreconditions, open, parse, projectRootOf, readRelayFaults, recordRelayFault, skillFolders, skillProblems, specOf, starterPresetStanding, topHelp, usageError };

@@ -213,6 +213,33 @@ export async function createConductor(options = {}) {
     return engineModule
   }
 
+  function classifyFaultCode(detail) {
+    if (/^(?:dsh[-_]offline|host-offline|no-hub|sidecar-unreachable)\b/i.test(detail)) return 'host-offline'
+    if (/^(?:dsh[-_]unauthorized|sidecar-auth|sidecar-unauthorized)\b/i.test(detail)) return 'host-auth-failed'
+    if (/^project-not-mapped\b/i.test(detail)) return 'host-workspace-unregistered'
+    if (/^approval-required\b/i.test(detail)) return 'host-approval-required'
+    return 'dispatch-refused'
+  }
+
+  async function persistFault({ root, node, cycle, code, detail, source, host }) {
+    if (typeof root !== 'string' || root.length === 0 || typeof node !== 'string' || node.length === 0 || typeof cycle !== 'string' || cycle.length === 0) return
+    try {
+      const engine = await engineOf()
+      if (typeof engine.recordRelayFault === 'function') {
+        await engine.recordRelayFault(root, {
+          node,
+          cycle,
+          code,
+          ...(typeof detail === 'string' && detail.length > 0 ? { detail } : {}),
+          source,
+          ...(typeof host === 'string' && host.length > 0 ? { host } : {}),
+        })
+      }
+    } catch {
+      /* Fault persistence never breaks stop or recovery handling. */
+    }
+  }
+
   async function settingsOf() {
     if (settingsRead) return settingsRecord
     settingsRead = true
@@ -440,12 +467,28 @@ export async function createConductor(options = {}) {
   }
 
   /** The plan read, and the step carried when it asks for one — the relay's own judge, spelled once. */
-  async function carryLine(handle, cycle, model) {
+  async function carryLine(handle, cycle, model, { root, host, persist = false } = {}) {
     const plan = await handle.conductor.next({ cycle })
     if (plan.action !== 'dispatch' && plan.action !== 'open_node') {
       return { carried: false, plan: plan.action }
     }
     const receipt = await handle.conductor.advance({ cycle, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
+    if (persist && Array.isArray(receipt.failures)) {
+      for (const failure of receipt.failures) {
+        if (typeof failure?.node_id === 'string' && failure.node_id.length > 0) {
+          const detail = typeof failure.error === 'string' ? failure.error : ''
+          await persistFault({
+            root,
+            node: failure.node_id,
+            cycle,
+            code: classifyFaultCode(detail),
+            detail,
+            source: 'stop-bridge',
+            host,
+          })
+        }
+      }
+    }
     const sessions = receipt.dispatches
       .map((cell) => cell.receipt.session?.sessionId)
       .filter((id) => typeof id === 'string' && id.length > 0)
@@ -462,6 +505,15 @@ export async function createConductor(options = {}) {
     const key = cellKeyOf(rootKey, cycle, node)
     const spent = retriesSpent.get(key) ?? 0
     if (spent >= retryLimit) {
+      await persistFault({
+        root,
+        node,
+        cycle,
+        code: 'recovery-spent',
+        detail: summary,
+        source: 'recovery',
+        host,
+      })
       note({
         action: 'recovery-spent',
         cycle,
@@ -495,8 +547,18 @@ export async function createConductor(options = {}) {
         })
         return { ok: true, action: 'settled', reason: 'retry', attempt: spent + 1, session: receipt.session?.sessionId ?? null }
       } catch (error) {
-        note({ action: 'recovery-refused', cycle, node, attempt: spent + 1, error: messageOf(error) })
-        return { ok: true, action: 'refused', reason: 'retry-refused', detail: messageOf(error) }
+        const detail = messageOf(error)
+        await persistFault({
+          root,
+          node,
+          cycle,
+          code: classifyFaultCode(detail),
+          detail,
+          source: 'recovery',
+          host,
+        })
+        note({ action: 'recovery-refused', cycle, node, attempt: spent + 1, error: detail })
+        return { ok: true, action: 'refused', reason: 'retry-refused', detail }
       }
     })
   }
@@ -753,7 +815,7 @@ export async function createConductor(options = {}) {
          *    between them and claim what this one just closed. */
         const { settled, carried } = await chained(async () => {
           const verdict = await settleVerdict(handle, cycle, entry.node)
-          const step = await carryLine(handle, cycle, entry.model ?? null)
+          const step = await carryLine(handle, cycle, entry.model ?? null, { root: entry.root, host: entry.host, persist: true })
           return { settled: verdict, carried: step }
         })
         if (carried.carried) {
@@ -790,8 +852,18 @@ export async function createConductor(options = {}) {
         await consume()
         return { ok: true, action: 'wait', plan: carried.plan, cycle, settled, reason: reason.length > 0 ? reason : 'no-verdict' }
       } catch (error) {
-        note({ action: 'stop-failed', session: sessionId, cycle: entry.cycle ?? null, error: messageOf(error) })
-        return { ok: true, action: 'refused', reason: 'judge-failed', detail: messageOf(error) }
+        const detail = messageOf(error)
+        await persistFault({
+          root: entry.root,
+          node: entry.node,
+          cycle: entry.cycle,
+          code: classifyFaultCode(detail),
+          detail,
+          source: 'stop-bridge',
+          host: entry.host,
+        })
+        note({ action: 'stop-failed', session: sessionId, cycle: entry.cycle ?? null, error: detail })
+        return { ok: true, action: 'refused', reason: 'judge-failed', detail }
       }
     },
 
