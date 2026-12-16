@@ -8,9 +8,9 @@ with an inlined `superworker-core` engine, and the standalone `SuperworkerPanel`
 ## Top-level layout
 
 - `hooks/` — `stop-bridge.mjs` (`Stop` hook: requires `fullyIdle === true`, routes conductor-owned
-  sessions to the sidecar and everything else to DSH's `.superworker/meta/stop-callback.json`,
-  failing open silently for unrelated or offline sessions) and `pre-invocation-budget.mjs`
-  (`PreInvocation` budget valve that terminates past the invocation limit).
+  sessions to the sidecar's `/conduct/stop`, failing open silently for unrelated sessions) and
+  `pre-invocation-budget.mjs` (`PreInvocation` budget valve that terminates past the invocation
+  limit).
 - `sidecars/superworker/` — Control-plane sidecar, DSH adapter, autonomous conductor, native web UI
   gateway, and `vendor/` (inlined `superworker-core` engine + standalone UI bundle).
 - `scripts/` — `sync-engine.mjs` and `sync-ui.mjs` inline the engine (`dist` + `en`/`zh` plugins)
@@ -60,11 +60,10 @@ HTTP server. Both roads share one UI protocol face:
 - **Single source of truth.** The conductor is not a second state machine: `.superworker/` records
   and the vendored engine own all pipeline state, while the process tracks only ephemeral runtime
   state (sessions it opened, cell mapping, round and retry counts).
-- **Host routing & attribution split.** Local legs run through `agentapi` directly; `dsh` legs
-  dispatch one-way through `dsh-adapter.mjs` (without `Stop` closure in this version). While owning
-  sessions, the sidecar publishes its own conduct callback record (never writing DSH's
-  `.superworker/meta/stop-callback.json`), and `hooks/stop-bridge.mjs` splits `Stop` callbacks
-  strictly by session ownership and `fullyIdle === true`.
+- **Host routing & ownership.** Local legs run through `agentapi` directly and are tracked in
+  `<dataDir>/conduct-stop.json`, so `hooks/stop-bridge.mjs` routes `fullyIdle === true` `Stop`
+  callbacks to the sidecar's `/conduct/stop`. Cross-host `dsh` legs are one-way baton-pass
+  dispatches through `dsh-adapter.mjs` (no cross-host `Stop` callback or polling).
 - **Judge, stop-loss, retry, and gates.** A knock settles a node only when a real verdict is on
   disk. Budget termination pauses the line without retrying; transient `ERROR` retries with bounded
   backoff after clearing the dead claim; `checkpoint` / `stop_pipeline` / `ask_user` gates are

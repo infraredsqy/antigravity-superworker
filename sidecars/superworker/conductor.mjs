@@ -22,15 +22,14 @@ import { nowSeconds, projectKeyOf } from './registry.mjs'
  *   material, open one session per cell); the executor handed to the engine is built here, so a
  *   session the engine opens is registered in this table the moment it exists — at the mint, not at
  *   the caller's return, the way the DSH relay registers one.
- * - **The stop.** `stopNotice` is what the sidecar's `POST /conduct/stop` answers, and it judges a
- *   knock exactly the way DSH's stop bridge judges one: `fullyIdle !== true` is the middle of a
- *   round and is ignored with its watch kept; an unregistered session is ignored; a registered,
- *   fully idle knock reaches the judge. The judge settles first — and only when the worker really
- *   filed a verdict (`standing` says the claim is still in hand and a non-pending ticket is on
- *   disk), through `handle.conductor.close`, the engine's own settle — then reads the plan
- *   (`conductor.next`) and carries the line with `advance` when the plan asks for a step. Settling
- *   before the read is what makes the read true: the plan is read off the record tree, so a cell
- *   closed first is the one the next read sees as walked; reading the plan first would hand it a
+ * - **The stop.** `stopNotice` is what the sidecar's `POST /conduct/stop` answers: `fullyIdle !== true`
+ *   is the middle of a round and is ignored with its watch kept; an unregistered session is ignored;
+ *   a registered, fully idle knock reaches the judge. The judge settles first — and only when the
+ *   worker really filed a verdict (`standing` says the claim is still in hand and a non-pending
+ *   ticket is on disk), through `handle.conductor.close`, the engine's own settle — then reads the
+ *   plan (`conductor.next`) and carries the line with `advance` when the plan asks for a step.
+ *   Settling before the read is what makes the read true: the plan is read off the record tree, so a
+ *   cell closed first is the one the next read sees as walked; reading the plan first would hand it a
  *   cell still in hand and park the line at a leg this very knock had already closed.
  * - **The three ways a round can end badly.** `TERMINAL_CUSTOM_HOOK` is the budget gate: terminal,
  *   never retried, never settled — the line is paused (`cycles.pause`) and one readable line says
@@ -47,9 +46,8 @@ import { nowSeconds, projectKeyOf } from './registry.mjs'
  *
  * Machine-local discovery: when this process owns at least one session it publishes
  * `<dataDir>/conduct-stop.json` — the callback endpoint and the ownership table — atomically, and
- * removes it when the last one leaves. That file is this side's own: it never touches the workspace's
- * `.superworker/meta/stop-callback.json`, which is DSH's to write. `hooks/stop-bridge.mjs` reads both
- * and routes by ownership, so the two harnesses never take one another's knocks.
+ * removes it when the last one leaves. `hooks/stop-bridge.mjs` reads this record and routes `Stop`
+ * hooks by session ownership.
  *
  * Host selection: one knob, the engine's own word pair. `antigravity` (the factory) opens the session
  * through the sidecar's executor (`executor-agentapi.mjs`); `dsh` opens it through the DSH inbound
@@ -357,7 +355,7 @@ export async function createConductor(options = {}) {
     return answer.ok ? { ok: true } : { ok: false, error: answer.error ?? 'wake_failed' }
   }
 
-  /** Register one session: AG sessions join ownership/conduct-stop.json; DSH sessions are fire-and-forget. */
+  /** Register one session: AG sessions join ownership/conduct-stop.json; DSH sessions are one-way baton-pass dispatches. */
   async function adopt(sessionId, { root, cycle, node, host, prompt, model, reused }) {
     if (host === 'dsh') {
       if (!reused && registry !== undefined) {

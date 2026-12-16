@@ -4,12 +4,12 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 /**
- * The DSH implementation of the harness adapter contract, as the symmetric inbound door spells it
- * for the Antigravity side: the sidecar's own `DshAdapter` (AG → DSH), the client face of the DSH
- * host's inbound local door — the health read and the five verbs `open / wake / status / stop /
- * usage`, ridden through the door the DSH host publishes. The credential-free direct web `/api`
- * road is gone: the web interface's admission policy rightly refuses an unauthenticated sidecar,
- * and no DSH-internal credential (cookie, launch token, stop-bridge token) is ever read here.
+ * The DSH implementation of the harness adapter contract, as the inbound door spells it for the
+ * Antigravity side: the sidecar's own `DshAdapter` (AG → DSH), the client face of the DSH host's
+ * inbound local door — `/health`, `/models`, and `/open` — ridden through the door the DSH host
+ * publishes. The credential-free direct web `/api` road is gone: the web interface's admission
+ * policy rightly refuses an unauthenticated sidecar, and no DSH-internal credential (cookie, launch
+ * token, stop-bridge token) is ever read here.
  *
  * Discovery: the DSH host publishes one per-process door file — `<dshHome>/superworker/doors/
  * <pid>.json`, carrying `kind`, `protocolVersion`, `pid`, `profile`, `port`, `host`, `token`,
@@ -27,10 +27,8 @@ import { join } from 'node:path'
  *
  * The wire: every call is one loopback HTTP request bearing `Authorization: Bearer <token>` —
  * the door's own token, read from the door file, shared with nothing. `GET /health` answers the
- * door's own envelope; `POST /open` (`{ cwd, prompt, model? }`), `/wake` (`{ sessionId, message
- * }`), `/status` (`{ sessionId }`), `/stop` (`{ sessionId }`) and `/usage` (`{ sessionId }`)
- * mirror the harness verb outcomes: an answer is `{ ok: true, … }` or `{ ok: false, code, detail
- * }`, with `open` naming the new `sessionId` and `status` / `usage` carrying the verb's `reading`.
+ * door's own envelope, `GET /models` lists available models, and `POST /open` (`{ cwd, prompt,
+ * model? }`) opens a session and returns its `sessionId`.
  *
  * Every call rides `dshLoopbackRequest`: plain `node:http`, `agent: false`, one request one
  * socket. This is the line the proxy environment cannot cross — Node's HTTP client reads no proxy
@@ -324,11 +322,11 @@ function isSessionNotFound(failed) {
 }
 
 /**
- * The DSH harness adapter for the Antigravity side: health and the five verbs over the DSH host's
- * inbound local door. Every verb answers the harness-adapter outcome shape — `{ ok: true, … }`, or
+ * The DSH harness adapter for the Antigravity side: health and `/open` over the DSH host's inbound
+ * local door. Every call answers the harness-adapter outcome shape — `{ ok: true, … }`, or
  * `{ ok: false, code, detail }` with the refusal word the road itself earned (`dsh-offline`,
- * `dsh-unauthorized`, `dsh-config-invalid`, `dsh-refused`, `dsh-invalid-response`, or the verb's
- * own `verb-refused` for a request the road was never aimed at).
+ * `dsh-unauthorized`, `dsh-config-invalid`, `dsh-refused`, `dsh-invalid-response`, or `verb-refused`
+ * for an invalid request).
  *
  * @param deps - machine seams; absent reads the real machine through {@link defaultDshDeps}.
  * @param options.env - the discovery environment; absent reads `process.env`.

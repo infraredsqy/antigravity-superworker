@@ -28,10 +28,9 @@ import { isSessionState, nowSeconds } from './registry.mjs'
  * face keeps its own in-memory table (id → project), so it speaks only for sessions this process
  * minted, and the registry file stays the AG sessions' alone.
  *
- * The autonomous face (`/conduct/stop`) is the callback road DSH's stop bridge answers on its own
- * side: `hooks/stop-bridge.mjs` knocks it when a `Stop` belongs to a session this sidecar opened, and
- * the sidecar's conductor (`conductor.mjs`) judges the knock. It rides the same bearer gate as every
- * other route — the callback record publishes the very token this door demands — and its body is the
+ * The autonomous face (`/conduct/stop`) is the local `Stop` callback endpoint: `hooks/stop-bridge.mjs`
+ * knocks it when a `Stop` belongs to an AG session this sidecar opened, and the sidecar's conductor
+ * (`conductor.mjs`) judges the knock. It rides the same bearer gate as every other route — the callback record publishes the very token this door demands — and its body is the
  * hook's own shape (`sessionId`, `fullyIdle`, `terminationReason`, `error`), not the four-key request
  * envelope, so it is parsed by its own reader here. `fullyIdle` and session ownership are the
  * conductor's gates; this face refuses only what is not a knock at all.

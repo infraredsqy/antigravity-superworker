@@ -126,7 +126,7 @@ export function knockStopBridge(discovery, body, timeoutMs = DEFAULT_TIMEOUT_MS)
 }
 
 /**
- * Handle one Antigravity `Stop` hook payload (AG-local safety net only; no cross-host DSH callback).
+ * Handle one Antigravity `Stop` hook payload for conductor-owned local sessions.
  */
 export async function handleStopPayload(payload, options = {}) {
   if (!payload || typeof payload !== 'object') return []
