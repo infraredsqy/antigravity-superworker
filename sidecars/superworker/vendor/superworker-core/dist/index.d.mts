@@ -349,8 +349,28 @@ interface CyclePreflightOptions {
  * (`<home>/.superworker/meta/ledger.lock`) — the same protocol, its own file, never the project
  * tree's.
  */
-/** A setting value: word, number, true/false. */
-type ConfigValue = string | number | boolean;
+/**
+ * One host's model routes, keyed by the host that owns them: `{ dsh: "zhipu/glm-5.3-flash",
+ * antigravity: "hydrogen" }`.
+ *
+ * A route is a name only the host that serves it can read — DSH spells one `provider/model`, another
+ * harness spells one its own way — so a single route cannot stand for "the model of this project":
+ * inheriting one blanket value across hosts hands a harness a word it cannot resolve. The key is the
+ * host, the value is that host's own opaque route, and a host with no key here reads as "this host's
+ * own default", which is the only answer one host may give about another.
+ */
+type ConfigRouteMap = Readonly<Record<string, string>>;
+/**
+ * A setting value: word, number, true/false, or a host-keyed route map (the one `routes` kind).
+ *
+ * A route map is one cell of one layer, but it does not travel the chain as a whole: the `routes` kind
+ * reads per host, so the value in force is the layers' maps laid one on another with the narrower
+ * layer winning **for each host separately** (`chainValues`). One layer naming the host it cares about
+ * therefore never silences a wider layer's answer for the hosts it did not mention — which is the
+ * whole point of keying by host: a harness's route is that harness's business, and stating one is not
+ * a statement about the rest.
+ */
+type ConfigValue = string | number | boolean | ConfigRouteMap;
 /**
  * The layer one verb works on, named explicitly by the caller: one layer at a time, and there is no
  * default layer. `project` is the project root's own file, `global` is this machine's, `cycle` is one
@@ -365,10 +385,28 @@ type ConfigLayer = {
 } | {
   readonly node: string;
 };
-/** The reading of one setting: the value in force, and the layer it came from. */
+/**
+ * The reading of one setting: the value in force, and the layer it came from.
+ *
+ * `source` is spelled in the value's own shape. A scalar value's source is one layer word, because a
+ * scalar cell is one statement. A host-keyed cell (`routes`) is several statements that can come from
+ * several layers at once — a line stating its own harness's route while the project keeps the other
+ * harness's — so its source is a map keyed the same way the value is, and `sources` carries it.
+ *
+ * `sources` is present exactly for a `routes` cell that states at least one host, and absent for every
+ * scalar. It is absent for a legacy bare-word cell too: that shape names no host, so there is no key
+ * to put a layer under (the one host it resolves for is the one reading the record, `routeForHostOf`).
+ */
 interface ConfigReading {
   readonly value: ConfigValue | null;
+  /**
+   * The layer the cell's value in force came from. For a host-keyed cell this is the narrowest layer
+   * that stated anything about it — a true statement about the cell, not about any one host; ask
+   * `sources` for "why is this host on that route".
+   */
   readonly source: ConfigSource;
+  /** A host-keyed cell's layer per host, spelled like the value it describes. Absent for a scalar. */
+  readonly sources?: Readonly<Record<string, ConfigSource>>;
 }
 /**
  * The config namespace: reading and writing along one settings chain, these five verbs. Each takes an
@@ -394,8 +432,15 @@ interface ConfigNamespace {
    */
   keys(at?: ConfigLayer, dir?: string): Promise<string[]>;
 }
-/** The kind of a value: numeric / integer / count / word / switch, five and no others. */
-type ConfigKind = 'number' | 'integer' | 'count' | 'word' | 'switch';
+/**
+ * The kind of a value: numeric / integer / count / word / switch / routes, six and no others.
+ *
+ * `routes` is the one kind whose value is a table rather than a scalar: a host-keyed route map, for
+ * the knobs that name a model. It is a kind of its own rather than six `word` knobs or a free-form
+ * object because the *shape* is the rule the engine enforces — a host name keying one opaque route —
+ * while which routes exist is the serving host's business and is never judged here.
+ */
+type ConfigKind = 'number' | 'integer' | 'count' | 'word' | 'switch' | 'routes';
 /** The layer names on the resolution chain, narrowest first. */
 type ConfigLayerName = 'node' | 'cycle' | 'project' | 'global';
 /** The source layer of one reading; `builtin` is the declaration's default, where it lands when nobody on the chain said anything. */
@@ -1152,10 +1197,10 @@ interface CycleStartInput extends CycleCreateInput {
   /** How many nodes this line claims at once; absent leaves the slot unset and the chain answers (project layer, machine layer, factory 1). */
   parallel?: number;
 }
-/** One policy value: word / integer / number / switch; null takes this entry off and drops back to the next layer. */
-type CyclePolicyValue = string | number | boolean | null;
+/** One policy value: word / integer / number / switch / host-keyed route map; null takes this entry off and drops back to the next layer. */
+type CyclePolicyValue = string | number | boolean | ConfigRouteMap | null;
 /** The effective policy set of one line (the current values, as read). */
-type CyclePolicySet = Record<string, string | number | boolean>;
+type CyclePolicySet = Record<string, string | number | boolean | ConfigRouteMap>;
 /** Settle one step of a line: hand back the verdict and the line records this step in path. */
 interface CycleCloseInput {
   node: string;
@@ -1312,6 +1357,17 @@ interface RecordLockOptions {
    * the code (`lock_timeout`) and the path stay the contract either way.
    */
   readonly label?: string;
+}
+/** One group of a listing: the word the group's rows share, and the cells of each row. */
+interface ListingGroup {
+  /**
+   * The heading the group's rows share (a status word): it is printed once, followed by the row
+   * count. Empty leaves the heading out — a ranked shortlist has no one word its rows share, and a
+   * heading invented for it would only push the ranking down a line.
+   */
+  readonly header: string;
+  /** One cell list per row: empty cells drop, the rest are joined by two spaces under the header. */
+  readonly rows: readonly (readonly string[])[];
 }
 /**
  * The one copy of a plugin command surface's **mechanics**: split a line into flags and positional
@@ -1524,6 +1580,13 @@ interface PluginBase {
   jsonText(value: unknown, indent?: number): string;
   /** One number as a title or a body writes it: six significant digits, trailing zeros dropped, the fixed spelling wherever it stays readable. */
   numberText(value: number): string;
+  /**
+   * One listing of records as text: each status group's heading with its row count, then the rows
+   * under it, a few cells joined by two spaces. The shape is the engine's one copy (`src/listing.ts`)
+   * rather than each plugin's — `dag list` and `issue list` answer the same question, so a reader
+   * learns one shape; what a row's cells are stays the record owner's own.
+   */
+  listing(groups: readonly ListingGroup[]): string;
   /**
    * The node table of the graph at one project root, as the engine reads it: the same reading every
    * graph verb asks (`graph.readNodeTable`), so what a bad document answers and which cells count as

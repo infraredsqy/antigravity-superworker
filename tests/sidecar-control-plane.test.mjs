@@ -242,7 +242,7 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
     assert.ok(health.body.uptimeMs >= 0)
     assert.equal(health.body.sessions, 0)
     assert.deepEqual(health.body.capabilities, ['models'])
-    assert.equal(health.body.requireExplicitModel, true)
+    assert.equal(health.body.requireExplicitModel, false)
     if (validate) assert.deepEqual(validate(await schemaOf('control-plane-response'), health.body), [])
 
     // ── project registration: refusals, success, idempotence ──
@@ -631,7 +631,7 @@ test('GET /models queries LS GetAvailableModels via env, filters non-text/image 
     assert.equal(parsedHosts.hosts.length, 1)
     assert.equal(parsedHosts.hosts[0].host, 'antigravity')
     assert.deepEqual(parsedHosts.hosts[0].capabilities, ['models'])
-    assert.equal(parsedHosts.hosts[0].requireExplicitModel, true)
+    assert.equal(parsedHosts.hosts[0].requireExplicitModel, false)
     assert.equal(parsedHosts.models.supported, true)
     assert.equal(parsedHosts.models.complete, true)
     assert.deepEqual(parsedHosts.models.models, [
@@ -723,7 +723,7 @@ test('GET /models degrades gracefully when LS env is missing or LS RPC fails', a
   }
 })
 
-test('requireExplicitModel defaults to true, hot-reloads from ui-prefs.json, falls back on bad values, and does not block local dispatch', async () => {
+test('requireExplicitModel defaults to false, hot-reloads from ui-prefs.json, falls back on bad values, and does not block local dispatch', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-req-model-'))
   const project = join(root, 'project')
   await mkdir(project, { recursive: true })
@@ -753,9 +753,28 @@ test('requireExplicitModel defaults to true, hot-reloads from ui-prefs.json, fal
 
     await request(port, token, 'POST', '/projects/register', { path: project })
 
-    // Default true: /health says true, external /sessions/create without model is refused with model_required
+    // Default false: /health says false, external /sessions/create without model is allowed
     const health1 = await request(port, token, 'GET', '/health')
-    assert.equal(health1.body.requireExplicitModel, true)
+    assert.equal(health1.body.requireExplicitModel, false)
+
+    const allowedDefault = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'no model' })
+    assert.equal(allowedDefault.status, 200)
+    assert.equal(allowedDefault.body.ok, true)
+
+    // Bad non-boolean value in ui-prefs.json falls back to false
+    await writeFile(join(dataDir, 'ui-prefs.json'), JSON.stringify({ revision: 1, fields: { requireExplicitModel: 'true' } }), 'utf8')
+    const healthBad = await request(port, token, 'GET', '/health')
+    assert.equal(healthBad.body.requireExplicitModel, false)
+    const allowedBad = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'still allowed' })
+    assert.equal(allowedBad.status, 200)
+    assert.equal(allowedBad.body.ok, true)
+
+    // Toggle requireExplicitModel -> true via UI prefs: hot-reloaded immediately without restart
+    const toggleOn = await request(uiPort, null, 'POST', '/api/ui/prefs', { field: 'requireExplicitModel', value: true })
+    assert.equal(toggleOn.status, 200)
+    assert.equal(toggleOn.body.ok, true)
+    const healthOn = await request(port, token, 'GET', '/health')
+    assert.equal(healthOn.body.requireExplicitModel, true)
 
     const refusedOmitted = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'no model' })
     assert.equal(refusedOmitted.status, 200)
@@ -782,15 +801,7 @@ test('requireExplicitModel defaults to true, hot-reloads from ui-prefs.json, fal
     assert.equal(explicitCreate.status, 200)
     assert.equal(explicitCreate.body.ok, true)
 
-    // Bad non-boolean value in ui-prefs.json falls back to true
-    await writeFile(join(dataDir, 'ui-prefs.json'), JSON.stringify({ revision: 1, fields: { requireExplicitModel: 'false' } }), 'utf8')
-    const healthBad = await request(port, token, 'GET', '/health')
-    assert.equal(healthBad.body.requireExplicitModel, true)
-    const refusedBad = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'still refused' })
-    assert.equal(refusedBad.body.ok, false)
-    assert.equal(refusedBad.body.error, 'model_required')
-
-    // Toggle requireExplicitModel -> false via UI prefs: hot-reloaded immediately without restart
+    // Toggle requireExplicitModel -> false via UI prefs: allows again
     const toggleOff = await request(uiPort, null, 'POST', '/api/ui/prefs', { field: 'requireExplicitModel', value: false })
     assert.equal(toggleOff.status, 200)
     assert.equal(toggleOff.body.ok, true)
@@ -799,12 +810,6 @@ test('requireExplicitModel defaults to true, hot-reloads from ui-prefs.json, fal
     const allowedNoModel = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'allowed now' })
     assert.equal(allowedNoModel.status, 200)
     assert.equal(allowedNoModel.body.ok, true)
-
-    // Toggle requireExplicitModel -> true via UI prefs: refuses again
-    await request(uiPort, null, 'POST', '/api/ui/prefs', { field: 'requireExplicitModel', value: true })
-    const refusedAgain = await request(port, token, 'POST', '/sessions/create', { project, prompt: 'refused again' })
-    assert.equal(refusedAgain.body.ok, false)
-    assert.equal(refusedAgain.body.error, 'model_required')
 
     await request(port, token, 'POST', '/shutdown', {})
     await within(sidecar.exitedPromise, 5000, 'sidecar never exited')

@@ -434,7 +434,7 @@ export function validConductBody(value) {
 export function createRequestHandler(ctx) {
   const { token, protocolVersion, registry, executor, readProjectRecords } = ctx
   const inboundEnabledOf = typeof ctx.inboundEnabledOf === 'function' ? ctx.inboundEnabledOf : () => true
-  const requireExplicitModelOf = typeof ctx.requireExplicitModelOf === 'function' ? ctx.requireExplicitModelOf : () => true
+  const requireExplicitModelOf = typeof ctx.requireExplicitModelOf === 'function' ? ctx.requireExplicitModelOf : () => false
   const modelsCatalogOf = typeof ctx.modelsCatalogOf === 'function'
     ? ctx.modelsCatalogOf
     : createModelCatalogReader({ env: process.env, defaultModelOf: ctx.defaultModelOf })
@@ -572,7 +572,7 @@ export function createRequestHandler(ctx) {
           modelFormat: '<model_id | flash_lite | flash | pro>',
           defaultModel,
           capabilities: ['models'],
-          requireExplicitModel: requireExplicitModelOf() !== false,
+          requireExplicitModel: requireExplicitModelOf() === true,
           uptimeMs: Date.now() - startedAtMs,
           sessions: registry.sessionCount(),
         })
@@ -610,7 +610,7 @@ export function createRequestHandler(ctx) {
         if (!isPost) return fail(405, 'method_not_allowed')
         const project = await projectOf(body)
         if (project === null) return fail(404, 'project_not_registered')
-        if (requireExplicitModelOf() !== false && (typeof body.model !== 'string' || body.model.trim().length === 0)) {
+        if (requireExplicitModelOf() === true && (typeof body.model !== 'string' || body.model.trim().length === 0)) {
           return { status: 200, body: { ok: false, protocolVersion, error: 'model_required' } }
         }
         const gate = await readProjectRecords(project)

@@ -1,50 +1,58 @@
-# Antigravity Superworker
+# antigravity-superworker
 
-Plan, run, and monitor multi-step `.superworker/` agent pipelines directly in
-Antigravity—standalone or alongside DSH.
+[![GitHub Stars](https://img.shields.io/github/stars/infraredsqy/antigravity-superworker)](https://github.com/infraredsqy/antigravity-superworker/stargazers)
 
-## What's included
+`antigravity-superworker` is a Google Antigravity plugin that plans, runs, and visualizes `.superworker/` multi-step AI agent pipelines directly in Antigravity—either standalone or alongside [dsh-superworker](https://github.com/infraredsqy/dsh-superworker).
 
-### UI panel
+## Features
 
-- **Superworker**: Live pipeline panel available in both the sidebar and auxiliary
-  pane to inspect DAG nodes, execution status, instructions, sparks, and settings.
+- **Superworker UI Panel**: Available in both the sidebar and auxiliary pane to inspect active pipelines, dependency graphs, execution status, instructions, sparks, issue pool entries, and settings.
+- **Autonomous Conductor**: Automatically advances ready pipeline nodes, routes `Stop` hook callbacks, enforces per-session invocation budgets, and supports cross-harness dispatch with DSH.
+- **MCP Integration**: Exposes the `superworker` MCP tool for reading and updating `.superworker/` pipeline records.
+- **Built-in Skills**: Bundles the full Superworker skill suite:
+  - `/sw-route` — Align on requirements, split work into DAG nodes, and maintain the dependency graph.
+  - `/sw-conduct` — Drive a pipeline node from preparation through execution to close or handoff.
+  - `/sw-instruct` — Record project-level constraints injected into subsequent pipeline sessions.
+  - `/sw-review` — Review delivered pipeline work against routing intent and issue a pass or defect verdict.
+  - `/sw-split` — Evaluate and split oversized files along clean responsibility boundaries.
+  - `/sw-test-audit` — Audit test suites to remove noise, speed up execution, and separate slow tests.
+  - `/sw-issue-scan`, `/sw-issue-discuss`, `/sw-issue-repair` — Scan for quality debt, triage findings, and repair actionable issues in Fix → Review cycles.
 
-### Skills
+## Status
 
-| Skill | Description |
-| :--- | :--- |
-| `sw-route` | Align on requirements, split work into DAG nodes, and maintain the dependency graph. |
-| `sw-conduct` | Drive a single pipeline node from preparation through execution to close or handoff. |
-| `sw-instruct` | Record a project-level constraint injected into subsequent pipeline sessions. |
-| `sw-review` | Review everything a pipeline line delivered against the routing intent and issue a pass or defect verdict. |
-| `sw-split` | Evaluate and split an oversized file along clean responsibility boundaries. |
-| `sw-test-audit` | Audit a test suite to remove noise, speed up execution, and separate slow tests. |
-| `sw-issue-scan` | Scan the codebase for untracked quality debt and record or verify issue pool entries. |
-| `sw-issue-discuss` | Inspect issue pool status, filter false positives, and settle external decisions in batches. |
-| `sw-issue-repair` | Batch and repair actionable debt from the issue pool with Fix → Review cycles. |
+`antigravity-superworker` is in early preview (`0.2.0-alpha.1`). The `.superworker/` record format and cross-harness protocol are evolving alongside `dsh-superworker`.
 
-### MCP server & autonomous conductor
+## Installation
 
-- **`superworker`**: MCP tool for reading and updating `.superworker/` pipeline records.
-- **Autonomous conductor**: Automatically advances ready pipeline nodes, routes
-  stop callbacks, enforces per-session invocation budgets, and supports both
-  standalone runs in Antigravity and cross-harness runs with DSH.
+**Prerequisites**: Google Antigravity and Node.js (v24+ recommended).
 
-## Quick start
+### Install via Antigravity CLI
 
-1. Open the **Superworker** panel from the sidebar or auxiliary pane.
-2. Run `/sw-route` to plan a pipeline for your workspace.
-3. Advance the line from the panel or with `/sw-conduct`.
+```sh
+agy plugin install https://github.com/infraredsqy/antigravity-superworker
+```
 
-## Example prompts
+### Install from a Local Clone
 
-- *"Plan a new Superworker pipeline for this workspace with `/sw-route`."*
-- *"Check the active Superworker pipeline status and advance the next node."*
-- *"Scan this workspace for quality debt and record findings in the issue pool."*
-- *"Audit the test suite in this repository using `/sw-test-audit`."*
+```sh
+git clone https://github.com/infraredsqy/antigravity-superworker.git
+cd antigravity-superworker
+node scripts/sync-install.mjs
+```
 
-## Documentation
+`sync-install.mjs` mirrors the plugin into your Antigravity plugins directory (`~/.gemini/config/plugins/antigravity-superworker` by default, preserving runtime `data/`) and installs the bundled skills in your system locale (`en` or `zh`, overridable with `--lang en|zh`).
 
-For internal architecture, sidecar control-plane endpoints, sync scripts, and
-tests, see [docs/architecture.md](docs/architecture.md).
+## Quick Start
+
+1. Open your workspace in Antigravity and open the **Superworker** panel from the sidebar or auxiliary pane.
+2. Run `/sw-route <your goal>` to initialize `.superworker/` and break your goal into planned DAG nodes.
+3. Advance the pipeline from the **Superworker** panel or run `/sw-conduct` to drive ready nodes forward.
+
+## Development
+
+```sh
+node --test tests/*.test.mjs
+```
+
+- Architecture, sidecar control plane, and sync scripts: [docs/architecture.md](docs/architecture.md)
+- Bugs & feature requests: [GitHub Issues](https://github.com/infraredsqy/antigravity-superworker/issues)

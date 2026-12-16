@@ -257,6 +257,7 @@ export async function createConductor(options = {}) {
     const engine = await engineOf()
     const disabled = await disabledOf()
     return engine.open(root, {
+      drivingHost: 'antigravity',
       executor: {
         dispatch: async (request) => {
           if (request.dryRun === true) return {}

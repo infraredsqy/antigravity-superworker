@@ -36,5 +36,5 @@
 
 ## 文档同步（`doc_sync`）
 
-- **`doc_sync = on`**：收尾第 1 步派发 Doc-sync subagent（使用同目录下的 [`./doc-sync.md`](./doc-sync.md)，其绝对路径也会由 `config describe` 的 `guides:` 块返回，传给 subagent 时必须用绝对路径），**在工作树上跑**（`fork` 在 worktree，`off` 在主树），与写 `run.md` 并行。若本轮只有 `minor` 修复且修复只碰代码、不改公共名称或接口，也可与该轮修复并行。
+- **`doc_sync = on`**：收尾第 1 步派发 Doc-sync subagent，使用同目录下的角色卡 [`./doc-sync.md`](./doc-sync.md)（传给 subagent 时展开为绝对路径；`config describe` 的 `guides:` 块仅列主会话指南，不含此角色卡），**在工作树上跑**（`fork` 在 worktree，`off` 在主树），与写 `run.md` 并行。若本轮只有 `minor` 修复且修复只碰代码、不改公共名称或接口，也可与该轮修复并行。
 - **`doc_sync = off`**：跳过文档同步，直接写 `run.md`。

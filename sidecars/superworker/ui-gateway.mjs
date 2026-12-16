@@ -31,16 +31,16 @@ const MAX_BODY_BYTES = 1_000_000
 
 /**
  * Hot-read `requireExplicitModel` from `<dataDir>/ui-prefs.json` on each inbound request.
- * Defaults to `true` when absent, unreadable, or carrying a non-boolean value.
+ * Defaults to `false` when absent, unreadable, or carrying a non-boolean value.
  */
 export function readRequireExplicitModelPrefSync(dataDir) {
-  if (typeof dataDir !== 'string' || dataDir.length === 0) return true
+  if (typeof dataDir !== 'string' || dataDir.length === 0) return false
   try {
     const parsed = JSON.parse(readFileSync(join(dataDir, 'ui-prefs.json'), 'utf8'))
     const value = parsed?.fields?.requireExplicitModel
-    return typeof value === 'boolean' ? value : true
+    return typeof value === 'boolean' ? value : false
   } catch {
-    return true
+    return false
   }
 }
 
@@ -524,8 +524,9 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         const layer = body.layer === 'global' || body.layer === 'cycle' ? body.layer : 'project'
         const root = layer === 'global' ? (typeof body.root === 'string' ? body.root : '') : writeRootOf(body)
         if (root === null) return fail(400, 'invalid_root')
+        const host = typeof body.host === 'string' && body.host.length > 0 ? body.host : undefined
         const outcome = body.action === 'unset'
-          ? await words.unsetConfig(root, layer, typeof body.cycle === 'string' ? body.cycle : undefined, body.key)
+          ? await words.unsetConfig(root, layer, typeof body.cycle === 'string' ? body.cycle : undefined, body.key, host)
           : body.action === 'set'
             ? await words.setConfig(root, layer, typeof body.cycle === 'string' ? body.cycle : undefined, body.key, body.value)
             : { ok: false, code: 'arg-not-allowed', detail: 'action' }

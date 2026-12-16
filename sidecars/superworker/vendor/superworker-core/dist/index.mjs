@@ -2208,7 +2208,7 @@ function buildPolicyTable(wide) {
 		if (!layers.includes("cycle")) continue;
 		if (!wide && layers.some((layer) => layer === "project" || layer === "global")) continue;
 		out[name] = {
-			kind: spec.kind === "integer" ? "integer" : "word",
+			kind: spec.kind === "integer" ? "integer" : spec.kind === "routes" ? "routes" : "word",
 			...spec.values === void 0 ? {} : { values: spec.values },
 			default: spec.default
 		};
@@ -2438,6 +2438,11 @@ function holdingCycles(ledger, nodeId) {
 /** Parse one policy value by kind, `undefined` when it does not parse: the one gate both sides of the line layer come through (the read side takes a failure as never written, the write side refuses), and both branches are the settings chain's own gate (`parseConfigValue`), so a write takes exactly the spellings a read takes. */
 function parsePolicyValue(kind, value, values) {
 	if (kind === "integer") return parseConfigValue("integer", value) ?? void 0;
+	if (kind === "routes") {
+		const parsed = parseConfigValue("routes", value);
+		if (parsed === null) return void 0;
+		return typeof parsed === "string" ? parsed : parsed;
+	}
 	return parseConfigValue("word", value, values) ?? void 0;
 }
 /**
@@ -2483,21 +2488,26 @@ async function cycleWhenShelved(root, options = {}) {
 	}))["when_shelved"]?.value === "continue" ? "continue" : "stop";
 }
 /**
-* The model route one line's sessions open with, read off the same chain: the line's own slot when named,
-* then the project layer; nothing anywhere leaves it `undefined`, and the call that opens a session is
-* then the one that decides (`conductor.modelOf`).
+* The model route one line's sessions open with, **read for one host**: the chain's `model` cell is a
+* map of host to route, so the answer is that map's entry for the host this session will really run on
+* — never a blanket value handed to whichever harness happens to open next.
+*
+* `host` is the host that will open this session (the caller resolves it first, `cycleHost`), and
+* `drivingHost` is the harness reading the records; a legacy bare-string cell (a build before the map
+* shape) resolves for the driving host alone, see `routeForHostOf`. Nothing anywhere leaves it
+* `undefined`, and the opener then sends no model at all — the target host's own default is in charge,
+* which is the only thing one host may say about another.
 *
 * The two readers are one shape because the two knobs are: both take the line layer and a wide one, so
 * neither is in the folded set `cyclePolicy` returns, and the verbs that print a whole set lay these on
-* top of it. The route is carried whole (`provider/model`) — splitting it is the opener's business.
+* top of it. The route is carried whole — splitting it is the opener's business.
 */
 async function cycleModel(root, options = {}) {
-	const value = (await resolveConfig(root, {
+	return routeForHostOf((await resolveConfig(root, {
 		homeDir: options.homeDir,
 		cycle: options.cycle,
 		...options.node === void 0 ? {} : { node: options.node }
-	}))["model"]?.value;
-	return typeof value === "string" && value !== "" ? value : void 0;
+	}))["model"]?.value, options.host, options.drivingHost);
 }
 /**
 * Which harness opens sessions for a node or line: the node layer, then the line's `host` policy,
@@ -2521,6 +2531,7 @@ function policyValueForRecord(key, value) {
 	const parsed = parsePolicyValue(spec.kind, value, spec.values);
 	if (parsed === void 0) {
 		if (spec.kind === "integer") throw new Error(`policy ${key} takes a positive integer (at least 1) or \`off\`, got ${JSON.stringify(value)}`);
+		if (spec.kind === "routes") throw new Error(`policy ${key} takes a map of host name to that host's own model route (for example {"dsh": "provider/model"}) or \`off\`, got ${JSON.stringify(value)}`);
 		throw new Error(`policy ${key} must be one of ${JSON.stringify(spec.values ?? [])} or \`off\`, got ${JSON.stringify(value)}`);
 	}
 	return parsed;
@@ -2721,10 +2732,13 @@ function deliveryApproved(node) {
 function createCyclesNamespace(root, options = {}) {
 	const paths = recordPaths(root);
 	/**
-	* The set the verbs print: the folded policies, then the two chain knobs laid on top — the width and
-	* the route take the wide layers too, so neither is folded and both are answered by the chain. The
-	* route is laid on only when somebody states one: `CyclePolicySet` carries values, and "no route
-	* anywhere" is the absence of the key, which is exactly how a caller reads it.
+	* The set the verbs print: the folded policies, then the chain knobs laid on top — the width and the
+	* two routing knobs take the wide layers too, so neither is folded and both are answered by the chain.
+	*
+	* `model` is printed as **the map it is**, not as one host's route: the value in force is a table of
+	* host to route, and a verb that named no host would have to pick whose entry to show. Which route a
+	* given host opens on is a separate question, answered where a host is actually known (`cycleModel`
+	* with `host`, `config get model --host <name>`, and the dispatch path).
 	*/
 	async function policySetOf(record, id) {
 		const whenShelved = await cycleWhenShelved(root, {
@@ -2735,19 +2749,19 @@ function createCyclesNamespace(root, options = {}) {
 			homeDir: options.homeDir,
 			cycle: id
 		});
-		const model = await cycleModel(root, {
-			homeDir: options.homeDir,
-			cycle: id
-		});
 		const host = await cycleHost(root, {
 			homeDir: options.homeDir,
 			cycle: id
 		});
+		const model = (await resolveConfig(root, {
+			homeDir: options.homeDir,
+			cycle: id
+		}))["model"]?.value;
 		return {
 			...cyclePolicy(record),
 			when_shelved: whenShelved,
 			parallel,
-			...model === void 0 ? {} : { model },
+			...model === null || model === void 0 ? {} : { model },
 			...host === void 0 ? {} : { host }
 		};
 	}
@@ -3189,24 +3203,20 @@ const BUILTIN_KNOBS = {
 		summary: "how many nodes this line holds and how many sessions it opens at once (a cap: whether they can run side by side is the graph's call); a line that states none inherits the project layer, then the machine layer"
 	},
 	model: {
-		kind: "word",
+		kind: "routes",
 		default: null,
 		layers: [
 			"node",
 			"cycle",
 			"project"
 		],
-		summary: "which model the sessions this node or line opens use (opaque host-specific string; resolves node > cycle > project, and a call's own --model wins over it; unset everywhere leaves the call and the host's own default in charge)"
+		summary: "which model the sessions this node or line opens use, per host: a map of host name to that host's own route, so a project naming both a local model and a remote one never hands one host the other's word. The map is laid on host by host (node > cycle > project): a narrower layer stating one host leaves every other host on the wider layer's entry, so stating a model for one harness never silences the inherited default for another. Only a host no layer names opens on that host's own default, which is the only thing one host may say about another; a call's own --model wins over the whole chain"
 	},
 	host: {
 		kind: "word",
 		default: null,
-		layers: [
-			"node",
-			"cycle",
-			"project"
-		],
-		summary: "which harness opens this cell (e.g. dsh, antigravity); resolves node > cycle > project, and unset everywhere leaves the driving host in charge"
+		layers: ["node", "cycle"],
+		summary: "which harness opens this cell (e.g. dsh, antigravity); resolves node > cycle, and unset everywhere leaves the driving host in charge"
 	}
 };
 /** The merge point of the knob list: the core built-ins plus the plugin declarations. A built-in name keeps its own cell and declarations are appended after it. */
@@ -3249,6 +3259,7 @@ function assertDefault(name, spec, declaredBy = "engine") {
 		if (declaredBy === "plugin") return;
 		if (!acceptedLayers(spec).some((layer) => layer === "project" || layer === "global")) return;
 		if (spec.kind === "word" && spec.values === void 0) return;
+		if (spec.kind === "routes") return;
 		throw new TypeError(`the setting ${JSON.stringify(name)} has a default of null: a default is required and may not be null (a literal, or a function of the project root)`);
 	}
 	if (typeof stated === "function") return;
@@ -3347,8 +3358,69 @@ function parseConfigValue(kind, value, values, literal) {
 		if (typeof value !== "string") return null;
 		return values === void 0 || values.includes(value) ? value : null;
 	}
+	if (kind === "routes") {
+		if (typeof value === "string") {
+			const word = value.trim();
+			return word.length === 0 ? null : word;
+		}
+		return parseRouteMap(value);
+	}
 	if (kind === "switch") return value === "on" || value === "off" ? value : null;
 	return null;
+}
+/**
+* One host-keyed route map, moved into the knob's own domain; `null` when it does not move.
+*
+* The shape is the whole rule this gate enforces, and it is deliberately the *only* rule: a plain
+* object whose every key is a non-empty host name and every value a non-empty route. Nothing here
+* judges what a route looks like — `provider/model` is one harness's spelling and another's is a bare
+* alias — because a word only its own host can resolve is exactly the fact this kind exists to keep.
+*
+* An empty map is refused rather than read as "nothing stated": a layer that wants to say nothing
+* leaves the key out (`unset`), so `{}` on disk is a hand edit with no meaning to honour. The one
+* string form taken is the legacy one (`parseRouteMap` never sees it) — see {@link legacyRouteOf}.
+*/
+function parseRouteMap(value) {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+	const out = {};
+	const keys = Object.keys(value);
+	if (keys.length === 0) return null;
+	for (const key of keys) {
+		const route = value[key];
+		if (typeof key !== "string" || key.trim().length === 0) return null;
+		if (typeof route !== "string" || route.trim().length === 0) return null;
+		out[key] = route;
+	}
+	return out;
+}
+/**
+* The one route a `routes` value states for one host, or `undefined` when it states none for it.
+*
+* Two shapes are read, and they are not the same statement:
+*
+* - a **map** names its hosts, so the answer is the entry under `host` — a host the map does not
+*   name gets no route at all, which is the reading this kind exists for: one host never speaks for
+*   another;
+* - a **bare string** is the legacy shape a build before this kind could write, where one word stood
+*   for "the model" whole. It is read as that one route **for the host reading it and no other**
+*   (`host === drivingHost`) — the same meaning as if the file had said `{ [drivingHost]: word }`.
+*   A legacy word is one harness's spelling, so handing it to a different harness is exactly the
+*   leak this kind removes; doctor names the file so the person can rewrite it once.
+*
+* Neither shape is judged for what a route looks like: only the serving host knows that.
+*/
+function routeForHostOf(value, host, drivingHost) {
+	if (value === null || value === void 0) return void 0;
+	if (typeof value === "string") {
+		const word = value.trim();
+		if (word.length === 0) return void 0;
+		if (host === void 0 || drivingHost === void 0) return void 0;
+		return host === drivingHost ? word : void 0;
+	}
+	if (typeof value !== "object") return void 0;
+	if (host === void 0) return void 0;
+	const held = value[host];
+	return typeof held === "string" && held.trim().length > 0 ? held : void 0;
 }
 /**
 * Whether one parsed value sits under a count's own floor: the half of the count gate the kind does
@@ -3391,6 +3463,7 @@ function refuseMessage(key, spec, value) {
 		return `${key} wants a count (${floor > 0 ? `a whole number ${floor} and up, or unlimited` : "a whole number 0 or up, or unlimited"}), but read ${read}`;
 	}
 	if (spec.kind === "switch") return `${key} wants on or off, but read ${read}`;
+	if (spec.kind === "routes") return `${key} wants a map of host name to that host's own model route (for example {"dsh": "provider/model"}), but read ${read}`;
 	if (spec.values !== void 0) return `${key} wants one of ${JSON.stringify(spec.values)}, but read ${read}`;
 	return `${key} wants a word, but read ${read}`;
 }
@@ -3577,11 +3650,48 @@ async function chainValues(root, options, narrow, wide = ["global", "project"], 
 		}
 	}
 	if (narrow.node !== void 0) stated.push(["node", await readLayerValues(nodeConfigPath(paths, narrow.node), specs, "node")]);
-	for (const [layer, values] of stated) for (const [key, value] of Object.entries(values)) out[key] = {
-		value,
+	for (const [layer, values] of stated) for (const [key, value] of Object.entries(values)) {
+		const spec = specs[key];
+		out[key] = spec !== void 0 && spec.kind === "routes" ? layRoutes(out[key], value, layer) : {
+			value,
+			source: layer
+		};
+	}
+	return out;
+}
+/**
+* One `routes` layer laid onto the reading beneath it: the narrower layer's cell wins **host by host**,
+* and every host it does not name keeps the route — and the source layer — it already had.
+*
+* This is what keying a cell by host is for. A line that routes its sessions to another harness says
+* nothing about the harness it did not name, so reading its whole cell as one unit would silently drop
+* the project's entry for this one. `source` and `sources` therefore move together: `sources` maps each
+* host to the layer that stated **that host's** entry, and `source` stays the layer that spoke most
+* recently, which is a true statement about the cell rather than about any one host.
+*
+* A legacy bare word is not a map and cannot be keyed for a host it never named, so it travels whole
+* and leaves no per-host source behind: that shape belongs to the host reading the record
+* (`routeForHostOf`), and inventing a key for it here would guess which harness wrote it.
+*/
+function layRoutes(before, over, layer) {
+	const wider = before?.value ?? null;
+	if (typeof over !== "object" || over === null) return {
+		value: over,
 		source: layer
 	};
-	return out;
+	const widerMap = typeof wider === "object" && wider !== null ? wider : {};
+	const overMap = over;
+	const sources = {};
+	for (const host of Object.keys(widerMap)) sources[host] = before?.sources?.[host] ?? before?.source ?? "builtin";
+	for (const host of Object.keys(overMap)) sources[host] = layer;
+	return {
+		value: {
+			...widerMap,
+			...overMap
+		},
+		source: layer,
+		sources
+	};
 }
 /** The chain one named layer asks for: reading up to `global` stops at the machine layer, up to `project` takes both wide layers, and the two narrow layers add themselves on top. */
 function chainUpTo(at) {
@@ -3628,11 +3738,32 @@ async function withNodeLayer(root, readings, options) {
 	const specs = await specsFor(root, options);
 	const stated = await readLayerValues(nodeConfigPath(recordPaths(root), options.node), specs, "node");
 	const out = { ...readings };
-	for (const [key, value] of Object.entries(stated)) out[key] = {
-		value,
-		source: "node"
-	};
+	for (const [key, value] of Object.entries(stated)) {
+		const spec = specs[key];
+		out[key] = spec !== void 0 && spec.kind === "routes" ? layRoutes(out[key], value, "node") : {
+			value,
+			source: "node"
+		};
+	}
 	return out;
+}
+/**
+* One layer's own cell for every knob it states, and nothing inherited.
+*
+* The chain reads (`resolveConfig`, `get`, `list`) answer "the value in force"; a host-keyed cell
+* also has to be written back without absorbing its wider layers, or `config set model X --host h`
+* would copy the project's whole map onto the line and freeze it there — the line would then stop
+* following a project edited later. So a read-modify-write of one cell reads the cell, not the chain.
+*
+* A layer that states nothing, or cannot be read, answers an empty table: this is the write side's
+* preparatory read, and the write itself is where a missing node or line is refused.
+*/
+async function layerValuesOf(root, at, options = {}) {
+	const paths = recordPaths(root);
+	const specs = await specsFor(root, options);
+	const point = layerPointOf(at, "set");
+	if (point.layer === "cycle") return cycleLayerValues((await cycleRecordOf(paths, point.cycle)).policies, specs);
+	return readLayerValues(layerPathOf(paths, point, options), specs, point.layer);
 }
 /** The read-change-write of one layer file as a whole document: unknown keys are kept as they are, and a document that is not an object is rewritten as an empty table. */
 async function writeLayerFile(path, key, stored) {
@@ -3765,7 +3896,6 @@ function createConfigNamespace(root, options = {}) {
 			const { point, rootHere, specs, paths } = await scopeOf(at, dir, "get", true);
 			const spec = knobOf(specs, key);
 			if (spec === void 0) throw unknownKeyRefusal(paths.configJson, key, specs);
-			if (point !== void 0 && !acceptedLayers(spec).includes(point.layer)) throw layerNotAllowedRefusal(paths.configJson, key, spec, point.layer, "nothing was read");
 			if (point === void 0 && !acceptedLayers(spec).some((layer) => layer === "project" || layer === "global")) throw new RecordError("layer_not_allowed", paths.configJson, `${key} takes only the ${acceptedLayers(spec).join(" / ")} layer: name it to read it (${narrowLayerHints(acceptedLayers(spec)).join(" / ")}).`);
 			await resolveReadNode(point, paths);
 			const chain = chainUpTo(point);
@@ -3789,7 +3919,7 @@ function createConfigNamespace(root, options = {}) {
 		},
 		keys: async (at, dir) => {
 			const { point, specs } = await scopeOf(at, dir, "keys", true);
-			const wanted = point === void 0 ? ["project", "global"] : [point.layer];
+			const wanted = point === void 0 ? ["project", "global"] : CHAIN_LAYERS.slice(CHAIN_LAYERS.indexOf(point.layer));
 			return Object.keys(specs).filter((name) => acceptedLayers(specs[name]).some((layer) => wanted.includes(layer))).sort();
 		}
 	};
@@ -5155,6 +5285,113 @@ async function presetChecks(root, options = {}) {
 	});
 	return cells;
 }
+/** The hint a settings layer carries while its route is still stored in the one-word shape. */
+const LEGACY_MODEL_STRING_HINT = "A model route is stored as one bare word, from before routes were keyed by host. It is still read — as the route of the host reading it, and of no other — so this project keeps working. Rewrite it once with `config set model <route> --host <host>` (adding --cycle / --node / --global for that layer) to say whose word it is.";
+/** The hint a route stored under a host that will never read it earns. */
+const MODEL_HOST_MISMATCH_HINT = "A model route is stored under a host key this cell does not open on. Nothing fails — the host that really runs the work finds no route and opens on its own default — but the entry is doing no work. State it under the host that runs that work.";
+/** Read one layer file for this check-up: `null` when it is absent or unreadable (another cell owns that). */
+async function modelCellOfFile(path) {
+	try {
+		const read = await readJsonFile(path);
+		if (read.kind !== "present") return null;
+		const data = read.value;
+		return data !== null && typeof data === "object" && !Array.isArray(data) ? data : null;
+	} catch {
+		return null;
+	}
+}
+/** The host names one `model` map states, in the order the file lists them. */
+function routeHostsOf(value) {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return [];
+	return Object.entries(value).filter(([, route]) => typeof route === "string").map(([host]) => host);
+}
+/**
+* The two model-shape cells, each present only when the state it names is here:
+*
+* - `model-legacy-string` — a settings layer still stores `model` as one bare word. The value is read
+*   fine (as the route of the host reading the record, and of no other — `routeForHostOf`), so the cell
+*   is green and its detail is the fixed hint. That reading *is* the whole compatibility promise: an old
+*   file never crashes and never hands one harness another's word, and the person is told how to move it on.
+* - `model-host-mismatch` — a `model` map names hosts, and none of them is a host its cells open on.
+*   This one is red, not because anything breaks (the real host opens on its own default, which is the
+*   designed answer) but because a route somebody wrote is silently doing no work — the one mistake the
+*   per-host shape makes possible, and therefore the one worth a red cell.
+*
+* Both criteria are local: a stored key against the host names this project's own records resolve to.
+* Neither asks any harness what a route means; a route is an opaque word here.
+*/
+async function modelChecks(root, options = {}) {
+	const cells = [];
+	const paths = recordPaths(root);
+	if (!isDirectoryThere(paths.recordDir)) return cells;
+	const found = [];
+	const take = async (where, cycle, path) => {
+		const data = await modelCellOfFile(path);
+		if (data === null || !Object.hasOwn(data, "model")) return;
+		found.push({
+			where,
+			cycle,
+			value: data["model"]
+		});
+	};
+	await take(`${RECORD_DIR_NAME}/config.json`, null, paths.configJson);
+	await take("~/.superworker/config.json", null, globalConfigPath(options.homeDir));
+	try {
+		const { nodes } = await readNodeTable(paths);
+		for (const id of Object.keys(nodes)) await take(`${RECORD_DIR_NAME}/nodes/${id}/config.json`, null, nodeConfigPath(paths, id));
+	} catch {}
+	/** The hosts one line's cells resolve to, read off the records: the line's own, and each held node's. */
+	const hostsOfCycle = async (record) => {
+		const hosts = /* @__PURE__ */ new Set();
+		const policies = record.policies;
+		if (policies !== null && typeof policies === "object") {
+			const stated = policies["host"];
+			if (typeof stated === "string" && stated !== "") hosts.add(stated);
+		}
+		try {
+			for (const nodeId of cycleHoldingIds(record)) {
+				const nodeHost = (await modelCellOfFile(nodeConfigPath(paths, nodeId)))?.["host"];
+				if (typeof nodeHost === "string" && nodeHost !== "") hosts.add(nodeHost);
+			}
+		} catch {}
+		return [...hosts];
+	};
+	const hostsByCycle = /* @__PURE__ */ new Map();
+	try {
+		const ledger = await readStateLedger(paths);
+		for (const record of ledger.cycles) {
+			const id = typeof record.id === "string" ? record.id : "";
+			const policies = record.policies;
+			if (policies !== void 0 && policies !== null && Object.hasOwn(policies, "model")) found.push({
+				where: `${RECORD_DIR_NAME}/state.json line ${JSON.stringify(id)}`,
+				cycle: id,
+				value: policies["model"]
+			});
+			hostsByCycle.set(id, await hostsOfCycle(record));
+		}
+	} catch {}
+	for (const cell of found) {
+		if (typeof cell.value === "string") {
+			if (cell.value.trim().length > 0) cells.push({
+				name: "model-legacy-string",
+				ok: true,
+				detail: `${LEGACY_MODEL_STRING_HINT}\n  at ${cell.where}`
+			});
+			continue;
+		}
+		const hosts = routeHostsOf(cell.value);
+		if (hosts.length === 0) continue;
+		const used = cell.cycle === null ? [...new Set([...hostsByCycle.values()].flat())] : hostsByCycle.get(cell.cycle) ?? [];
+		if (used.length === 0) continue;
+		if (hosts.some((host) => used.includes(host))) continue;
+		cells.push({
+			name: "model-host-mismatch",
+			ok: false,
+			detail: `${MODEL_HOST_MISMATCH_HINT}\n  at ${cell.where}: stores ${hosts.join(", ")}; the cells it governs open on ${used.join(", ")}`
+		});
+	}
+	return cells;
+}
 // src/preflight.ts
 function worstSeverity(severities) {
 	if (severities.includes("block")) return "block";
@@ -5186,7 +5423,9 @@ async function preflightCycle(root, cycle, options = {}) {
 		}) ?? fallbackHost;
 		const model = await cycleModel(root, {
 			...chainOpts,
-			node: nodeId
+			node: nodeId,
+			host,
+			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
 		});
 		let group = groups.get(host);
 		if (group === void 0) {
@@ -5203,12 +5442,6 @@ async function preflightCycle(root, cycle, options = {}) {
 	for (const [host, group] of groups) {
 		const models = [...group.models];
 		const checks = [];
-		if (host === "antigravity" && models.some((model) => model.includes("/"))) checks.push({
-			check: "model-format",
-			severity: "warn",
-			summary: `antigravity nodes carry provider/model route(s) (${models.filter((m) => m.includes("/")).join(", ")}) instead of Antigravity's own model alias`,
-			remediation: "Check node/cycle model configuration or leave unset to use Antigravity default."
-		});
 		if (options.preflightHost !== void 0) try {
 			const probed = await options.preflightHost({
 				host,
@@ -5297,13 +5530,21 @@ const METRIC_CELL_KEYS = ["line", "method"];
 /**
 * The closed set of keys of a guide cell: the path of one document the plugin ships beside itself
 * (`{lang}` is the one placeholder the words layer resolves by language), the knob whose value in
-* force gates the guide, and the one-line description `config describe` prints beside the path.
+* force gates the guide, who reads it, and the one-line description `config describe` prints beside
+* the path under `--verbose`.
 */
 const GUIDE_CELL_KEYS = [
 	"path",
 	"when_knob",
+	"reader",
 	"summary"
 ];
+/** The readers a guide cell may state, in the order the refusal lists them. */
+const GUIDE_READERS = ["main", "subagent"];
+/** What a guide cell's `reader` reads as: the stated reader, or `main` when the cell states none. */
+function guideReaderOf(cell) {
+	return cell.reader === "subagent" ? "subagent" : "main";
+}
 /** The closed set of keys of a source cell: a claimed source names the implementation function that computes this number. */
 const SOURCE_CELL_KEYS = ["by"];
 /**
@@ -5635,6 +5876,7 @@ function guidesOf(folder) {
 			key,
 			path,
 			whenKnob: typeof cell.when_knob === "string" ? cell.when_knob : "",
+			reader: guideReaderOf(cell),
 			summary: typeof cell.summary === "string" ? cell.summary : ""
 		});
 	}
@@ -6429,6 +6671,8 @@ function declarationProblems(folder) {
 		else if (!usableFiles([path]).includes(path)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes its path inside its own folder, got ${JSON.stringify(path)}`);
 		const when = cell.when_knob;
 		if (when !== void 0 && when !== null && !isOneWord(when)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes when_knob as the name of one knob, whose value in force gates the guide`);
+		const reader = cell.reader;
+		if (reader !== void 0 && reader !== null && !GUIDE_READERS.includes(reader)) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes reader as ${GUIDE_READERS.join(" or ")} (who the document is for; absent reads as ${GUIDE_READERS[0]})`);
 		const summary = cell.summary;
 		if (summary !== void 0 && summary !== null && (typeof summary !== "string" || summary.trim() === "")) out.push(`plugin ${JSON.stringify(name)}: guide ${JSON.stringify(key)} takes summary as one line of description (drop the cell when the path alone says enough)`);
 	}
@@ -6957,7 +7201,7 @@ const COMMANDS = {
 		"word": "hosts",
 		"prog": "hosts",
 		"summary": "list online local hosts and their model format",
-		"description": "Probe live local superworker host doors through /health and report each host's name, model format, example, current default model, capabilities and explicit-model requirement. --models <host> sends GET /models to that one host only and lists its live model routes (degrading to the /health default and format hint when the host lacks /models). Use this before configuring per-node or per-cycle host and model settings.",
+		"description": "Probe live local superworker host doors through /health and report each host's name, model format, current default model, capabilities and explicit-model requirement. --models <host> sends GET /models to that one host only and lists its live model routes (degrading to the /health default and format hint when the host lacks /models). Use this before configuring per-node or per-cycle host and model settings.",
 		"positionals": [],
 		"options": [{
 			"flags": ["--json"],
@@ -7469,7 +7713,7 @@ const GROUPS = {
 			{
 				"word": "list",
 				"prog": "dag list",
-				"description": "List nodes sorted by urgency × importance. The default listing is the unfinished graph (`todo` and `shelved`); `completed` nodes are history and stay out of it unless `--all` asks for them, and an explicit `--status` lists whatever it names (`--status completed` is how an unfamiliar UUID in `deps` is checked before it is treated as a dangling ref).",
+				"description": "What is on the graph, one line per node under a status heading: the id a verb takes, the title, and the marks that change what you would do with it — `unassigned` (no line owns this work), `in flight` (a line holds it and its session is out), `light`, `manual`, `checkpoint`. The default listing is the unfinished graph (`todo` and `shelved`, ranked by urgency × importance inside each heading); `completed` nodes are history and stay out of it unless `--all` asks for them, and an explicit `--status` lists whatever it names (`--status completed` is how an unfamiliar UUID in `deps` is checked before it is treated as a dangling ref). `--verbose` is the other answer: the whole structured row per node, dependencies and dependents included, for a caller that means to compute rather than look.",
 				"positionals": [],
 				"options": [
 					{
@@ -7493,7 +7737,7 @@ const GROUPS = {
 					},
 					{
 						"flags": ["--verbose", "-v"],
-						"help": "Show dependencies and dependents"
+						"help": "The whole structured row per node, dependencies and dependents included, instead of the thin lines"
 					},
 					{
 						"flags": ["--limit", "-n"],
@@ -7502,7 +7746,7 @@ const GROUPS = {
 					}
 				],
 				"group": "dag",
-				"summary": "List nodes sorted by urgency × importance"
+				"summary": "List the graph as thin lines under status headings"
 			},
 			{
 				"word": "info",
@@ -7601,7 +7845,7 @@ const GROUPS = {
 		"word": "config",
 		"prog": "config",
 		"summary": "this machine's and this project's settings",
-		"description": "Every setting is a knob with a kind, and one chain: this node -> this line -> this project -> this machine -> factory default. Narrower layers cover wider ones, and the same name may be stated on several layers at once: the resolution is deterministic, and `list` / `get` always say which layer the value in force came from. The table is the built-in settings plus every knob the installed plugins declare -- `list` prints it, and a name nobody declares is refused. Not every knob takes every layer: the engine's cells take the layers they declare -- `when_shelved` and `parallel` both take the line layer and the two wide ones (`--cycle <id>`, project, global), so a wide read answers what a line inherits and `--cycle <id>` carries the line's own on top; the line's `model` route takes the line layer and the project layer, so a wide read answers the route this line inherits and `--cycle <id>` carries the line's own on top -- and a plugin's knob takes all four by default. The two file layers are `~/.superworker/config.json` (global: travels with the person and the machine, never generated for you) and `<project>/.superworker/config.json` (travels with the project; `init` lands the starter preset's fields there); the two narrow ones ride on the cycle record and on one node's own `config.json`. `set` stores a value and `unset` drops that one layer's entry -- a switch is turned off by setting `off`, while dropping its entry is `unset`; for a number / integer / word `off` is not a value, and `unset` is the only way off. `set` / `unset` write exactly one layer: the project layer unless --global / --cycle / --node says otherwise.",
+		"description": "Every setting is a knob with a kind, and one chain: this node -> this line -> this project -> this machine -> factory default. Narrower layers cover wider ones, and the same name may be stated on several layers at once: the resolution is deterministic, and `list` says which layer each value in force came from -- one layer word for a scalar, and one per host for the one host-keyed kind (`model`), because its entries can come from different layers at once; `describe <key>` says the same for one knob, and `get` prints the value alone. The table is the built-in settings plus every knob the installed plugins declare -- `list` prints it as one JSON document, and a name nobody declares is refused. Not every knob takes every layer: the engine's cells take the layers they declare -- `when_shelved` and `parallel` both take the line layer and the two wide ones (`--cycle <id>`, project, global), so a wide read answers what a line inherits and `--cycle <id>` carries the line's own on top; the line's `model` route takes the line layer and the project layer, so a wide read answers the route this line inherits and `--cycle <id>` carries the line's own on top -- and a plugin's knob takes all four by default. The two file layers are `~/.superworker/config.json` (global: travels with the person and the machine, never generated for you) and `<project>/.superworker/config.json` (travels with the project; `init` lands the starter preset's fields there); the two narrow ones ride on the cycle record and on one node's own `config.json`. `set` stores a value and `unset` drops that one layer's entry -- a switch is turned off by setting `off`, while dropping its entry is `unset`; for a number / integer / word `off` is not a value, and `unset` is the only way off. `set` / `unset` write exactly one layer: the project layer unless --global / --cycle / --node says otherwise.",
 		"dest": "config_command",
 		"commands": [
 			{
@@ -7631,7 +7875,7 @@ const GROUPS = {
 					}
 				],
 				"group": "config",
-				"summary": "Every knob's effective value, and the layer it came from"
+				"summary": "Every knob's effective value and its source, as one JSON document"
 			},
 			{
 				"word": "get",
@@ -7658,6 +7902,11 @@ const GROUPS = {
 						"flags": ["--node"],
 						"metavar": "NODE",
 						"help": "Read this node's layer too (a node id)"
+					},
+					{
+						"flags": ["--host"],
+						"metavar": "HOST",
+						"help": "For a host-keyed knob (`model`), resolve the route this host would open on; without it the whole map prints"
 					},
 					{
 						"flags": ["--global"],
@@ -7697,6 +7946,11 @@ const GROUPS = {
 						"help": "Write this node's layer instead (a node id): `.superworker/nodes/<id>/config.json`"
 					},
 					{
+						"flags": ["--host"],
+						"metavar": "HOST",
+						"help": "For a host-keyed knob (`model`), which host's entry this value states: the other hosts' entries are kept. Default: the harness running this command"
+					},
+					{
 						"flags": ["--project"],
 						"metavar": "PROJECT",
 						"help": "Project root (default: current directory)"
@@ -7713,7 +7967,7 @@ const GROUPS = {
 			{
 				"word": "describe",
 				"prog": "config describe",
-				"description": "One scope's knobs in force, and the guides that hold here. With no keys: every knob active in the named scope -- its kind and legal values, default, accepted layers, the value in force with the layer it came from, and its one-line summary. Dormant knobs stay out of it (a host-disabled plugin's: its knobs are known but dormant, answered by name or listed with --all under the mark, never printed unprompted; a plugin whose `requires` parent is off, so `code = off` hides `test_tier` / `doc_sync`; `on_review_limit` under `node_review_rounds = 0`), while the top switch itself (`code`, `node_review_rounds`, `worktree_mode`) stays listed whatever it reads. Naming keys answers exactly those; an unknown key is refused, and a named key dormant here prints marked `(inactive: ...)` -- a host-disabled plugin's knob answers the same way, the reason naming the disabled plugin. `--all` lists every known knob. The `guides:` block at the end names the absolute paths of the guides in force with their summaries; none in force, no block.",
+				"description": "One scope's knobs in force, and the guides that hold here. With no keys: every knob active in the named scope -- its kind and legal values, factory default, accepted layers, and the value in force with the layer it came from. A knob's one-line meaning is the half a caller asking for a value already has (the skill that sent the read carries it), so the default answer leaves it out and `--verbose` adds it back, with the summaries beside the guides. Dormant knobs stay out of it (a host-disabled plugin's: its knobs are known but dormant, answered by name or listed with --all under the mark, never printed unprompted; a plugin whose `requires` parent is off, so `code = off` hides `test_tier` / `doc_sync`; `on_review_limit` under `node_review_rounds = 0`), while the top switch itself (`code`, `node_review_rounds`, `worktree_mode`) stays listed whatever it reads. Naming keys answers exactly those, and every knob the named scope's chain carries can be named -- `--node` takes all four layers, `--cycle` three, a wide read the two the write verbs reach; an unknown key is refused, and a named key dormant here prints marked `(inactive: ...)` -- a host-disabled plugin's knob answers the same way, the reason naming the disabled plugin. `--all` lists every known knob. The `guides:` block at the end names the absolute paths of the guides in force for the session reading them (a role card declared for a subagent is not among them); none in force, no block.",
 				"positionals": [{
 					"name": "key",
 					"dest": "key",
@@ -7744,6 +7998,10 @@ const GROUPS = {
 					{
 						"flags": ["--all"],
 						"help": "List every known knob, the dormant ones marked (inactive: ...)"
+					},
+					{
+						"flags": ["--verbose"],
+						"help": "Add each knob's one-line meaning, and the summaries beside the guides"
 					}
 				],
 				"exclusive": [[
@@ -7752,7 +8010,7 @@ const GROUPS = {
 					"--node"
 				]],
 				"group": "config",
-				"summary": "One scope's knobs in force (type, default, layers, value and source), plus the guides that hold"
+				"summary": "One scope's knobs in force (type, default, layers, value and source), plus the guides that hold; --verbose adds the meanings"
 			},
 			{
 				"word": "unset",
@@ -7778,6 +8036,11 @@ const GROUPS = {
 						"flags": ["--node"],
 						"metavar": "NODE",
 						"help": "Drop it from this node's layer instead (a node id)"
+					},
+					{
+						"flags": ["--host"],
+						"metavar": "HOST",
+						"help": "For a host-keyed knob (`model`), drop only this host's entry: the other hosts keep the routes they were given"
 					},
 					{
 						"flags": ["--project"],
@@ -7884,6 +8147,35 @@ const CORE_COMMAND_WORDS = /* @__PURE__ */ new Set([
 	...CORE_SELF_VERBS.map(([word]) => word),
 	"help"
 ]);
+// src/listing.ts
+/**
+* The one shape a listing of records takes: a status group's header with its count, and the rows
+* under it, each row a few cells joined by two spaces. The rule lives here rather than in each word
+* because two records (`dag list`, `issue list`) answer the same question — "what is in here" — and
+* a reader should not have to learn two shapes; what a row's cells are stays the record's own.
+*/
+/** The two-space gap between one row's cells, and the indent that puts a row under its header. */
+const CELL_GAP = "  ";
+const ROW_INDENT = "  ";
+/**
+* One listing as text: each non-empty group's header with its count, then its rows. A group with no
+* rows leaves nothing at all — an empty heading would say a status exists here when nothing carries
+* it. Nothing to print answers the empty string, so the word that called this decides what a caller
+* reads instead of being handed a heading it did not ask for.
+*/
+function renderListing(groups) {
+	const lines = [];
+	for (const group of groups) {
+		if (group.rows.length === 0) continue;
+		if (group.header !== "") lines.push(`${group.header} (${group.rows.length})`);
+		for (const row of group.rows) {
+			const cells = row.filter((cell) => cell !== "");
+			if (cells.length === 0) continue;
+			lines.push(`${ROW_INDENT}${cells.join(CELL_GAP)}`);
+		}
+	}
+	return lines.length === 0 ? "" : `${lines.join(EOL)}${EOL}`;
+}
 /** Where the word column opens. */
 const MARGIN = 2;
 const SECTION_TITLES = {
@@ -8610,6 +8902,7 @@ function pluginBase() {
 		readJson: (path, label) => readJsonFile(path, label),
 		jsonText: (value, indent) => jsonText(value, indent),
 		numberText: (value) => numberText(value),
+		listing: (groups) => renderListing(groups),
 		readGraph: (root) => readGraphSnapshot(recordPaths(root)),
 		readCycles: async (root) => {
 			return (await readStateLedger(recordPaths(root))).cycles.map(canonicalCycleRecord);
@@ -10088,10 +10381,6 @@ async function planNext(root, query = {}, options = {}) {
 	return retryWait(cycle, holding[0], holding);
 }
 // src/prepare.ts
-/** How one settings reading looks to a person: nobody set it, so it is written as null, honestly. */
-function shown(value) {
-	return value === null ? "null" : String(value);
-}
 /**
 * The field sheet of a handoff ticket: the three cells every ticket carries — `deliverable` /
 * `acceptance` / `touched` — then one `reading` cell per named slot, in declaration order (nothing
@@ -10215,9 +10504,20 @@ async function readSpecMethod(specPath) {
 	const match = /^[ \t]*method:[ \t]*(\S[^\r\n]*)$/m.exec(text);
 	return match === null ? null : match[1].trim();
 }
-/** The body of the run doc: four fixed sections, "verified facts" filled from the record readings, the other three left for this round's session. */
+/**
+* The body of the run doc: four fixed sections, "verified facts" filled from the record readings, the
+* other three left for this round's session.
+*
+* **Nothing here restates a setting.** The values in force are the settings chain's to answer, and a
+* copy written into this document would be the second spelling of them: it carries no source layer,
+* so a stale copy and a live one are the same bytes, and the session reads it back beside the record
+* it could have asked. The section therefore carries what no command can answer — which node this is,
+* where its spec sits, which `method:` line it declares, and the line's own policy folded into one
+* sentence — and the reading a setting needs is asked of `config` by whoever needs it, in the scope
+* it is asked from.
+*/
 function buildRunDoc(input) {
-	const { cycle, node, nodeId, specPath, method, knobs } = input;
+	const { cycle, node, nodeId, specPath, method } = input;
 	const title = typeof node?.title === "string" ? node.title : "";
 	const mode = typeof node?.mode === "string" ? node.mode : "auto";
 	const weight = node?.weight ?? "standard";
@@ -10242,13 +10542,7 @@ function buildRunDoc(input) {
 		`- node: ${short$1(nodeId)} (mode=${mode}, weight=${weight})`,
 		`- spec: ${specPath}`,
 		...method === null ? [] : [`- method: ${method}`],
-		`- cycle ${cycle.id}: Policy: ${policyText}, holding=${pyList$1(holding)}`,
-		...knobs.code == null ? [] : [`- code=${shown(knobs.code)}`],
-		...knobs.test_tier === null ? [] : [`- test_tier=${shown(knobs.test_tier)}`],
-		...knobs.node_review_rounds == null ? [] : [`- node_review_rounds=${shown(knobs.node_review_rounds)}`],
-		...knobs.on_review_limit == null ? [] : [`- on_review_limit=${shown(knobs.on_review_limit)}`],
-		`- worktree_mode=${shown(knobs.worktree_mode)}`,
-		`- max_agents=${shown(knobs.max_agents)}`
+		`- cycle ${cycle.id}: Policy: ${policyText}, holding=${pyList$1(holding)}`
 	].join("\n")}\n`;
 }
 /**
@@ -10302,15 +10596,7 @@ async function prepareDispatch(root, target = {}, options = {}) {
 			method,
 			whenShelved: nodeChain["when_shelved"]?.value === "continue" ? "continue" : "stop",
 			parallel: typeof nodeChain["parallel"]?.value === "number" ? nodeChain["parallel"].value : 1,
-			model: typeof nodeChain["model"]?.value === "string" && nodeChain["model"].value !== "" ? nodeChain["model"].value : void 0,
-			knobs: {
-				code: nodeChain["code"]?.value ?? null,
-				test_tier: nodeChain["code"]?.value === "on" ? nodeChain["test_tier"]?.value ?? null : null,
-				node_review_rounds: nodeChain["node_review_rounds"]?.value ?? null,
-				on_review_limit: mootOf("on_review_limit", nodeChain) !== void 0 ? null : nodeChain["on_review_limit"]?.value ?? null,
-				worktree_mode: nodeChain["worktree_mode"]?.value ?? null,
-				max_agents: nodeChain["max_agents"]?.value ?? null
-			}
+			model: routeForHostOf(nodeChain["model"]?.value, typeof nodeChain["host"]?.value === "string" && nodeChain["host"].value !== "" ? nodeChain["host"].value : options.drivingHost, options.drivingHost)
 		});
 		const runDocPath = nodeRunDocPath(paths, entry.node_id);
 		try {
@@ -10653,24 +10939,32 @@ function createConductorNamespace(root, executor, options = {}) {
 		});
 	};
 	/**
-	* Which model route this dispatch opens with: the call's own name > the line's `model` knob, read off
-	* the settings chain (the line layer first, then the project's) > the machine's `DSH_CONDUCT_MODEL`,
-	* and nothing named leaves the executor's own default in force. Carried as one word in the ecosystem's
-	* spelling (`provider/model`); this layer never splits it.
+	* Which model route this dispatch opens with, **for one host**: the call's own name > the chain's
+	* `model` map read for `host`, then nothing — and nothing leaves the target host's own default in
+	* charge.
 	*
-	* The chain is read here rather than off the record for the same reason the width is (`cycleParallel`):
-	* `model` takes a wide layer, so no folded policy set carries it, and one reading answers both the
-	* line's own slot and the project's fall-through.
+	* `host` is not a detail of the reading, it is its subject: the `model` cell is a map of host to
+	* route, and a route one harness spells one way is a word another may not resolve. So the host is
+	* resolved **first** (`hostOf`) and handed in here; a reading that named no host would be answering
+	* for no host, which is the leak this shape closes.
+	*
+	* `named` (the call's own `--model`) still wins outright: it is the person saying "this one, now",
+	* and that is an instruction rather than an inheritance.
 	*/
-	async function modelOf(line, nodeId, named) {
+	async function modelOf(line, nodeId, named, host) {
 		if (named !== void 0 && named !== "") return named;
+		const target = host ?? options.drivingHost;
 		const policy = await cycleModel(root, {
 			homeDir: options.homeDir,
 			cycle: String(line.id ?? ""),
-			node: nodeId
+			node: nodeId,
+			...target === void 0 ? {} : { host: target },
+			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
 		});
 		if (policy !== void 0) return policy;
-		return envModel();
+		const fromEnv = envModel();
+		if (fromEnv === void 0) return void 0;
+		return target === void 0 || options.drivingHost === void 0 || target === options.drivingHost ? fromEnv : void 0;
 	}
 	/** Which harness opens this cell: call override > node > cycle > project; absent leaves the driving host in charge. */
 	async function hostOf(line, nodeId, named) {
@@ -10736,7 +11030,8 @@ function createConductorNamespace(root, executor, options = {}) {
 			}, {
 				homeDir: options.homeDir,
 				pluginsDir: options.pluginsDir,
-				disabledPlugins: options.disabledPlugins
+				disabledPlugins: options.disabledPlugins,
+				...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
 			});
 		},
 		handoff: async (input) => {
@@ -10795,13 +11090,14 @@ function createConductorNamespace(root, executor, options = {}) {
 				}, {
 					homeDir: options.homeDir,
 					pluginsDir: options.pluginsDir,
-					assembly
+					assembly,
+					...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
 				})).nodes[0];
 				if (slot === void 0 || slot.node_id !== nodeId) throw new Error(`node ${nodeId} is not on this dispatch's list (not in hand, its session is already out, or it already filed a ticket); nothing was prepared`);
 				material = slot;
 			}
-			const model = await modelOf(cycle, nodeId, input?.model);
 			const host = await hostOf(cycle, nodeId, input?.host);
+			const model = await modelOf(cycle, nodeId, input?.model, host);
 			const dryRun = envSpawnDryRun();
 			const request = {
 				cycle: cycleId,
@@ -10846,8 +11142,8 @@ function createConductorNamespace(root, executor, options = {}) {
 			});
 			const blocked = await collectGates("dispatch", ctx, folders, warnings, true, assembly);
 			const prompt = launchPromptPath(paths, cycleId, nodeId);
-			const model = await modelOf(cycle, nodeId, input?.model);
 			const host = await hostOf(cycle, nodeId, input?.host);
+			const model = await modelOf(cycle, nodeId, input?.model, host);
 			return {
 				action: "dispatch",
 				dry_run: true,
@@ -10994,6 +11290,7 @@ function createConductorNamespace(root, executor, options = {}) {
 				},
 				...await recordChecks(paths, dag),
 				...await presetChecks(root, { homeDir: options.homeDir }),
+				...await modelChecks(root, { homeDir: options.homeDir }),
 				...await migrationChecks(root, input?.git, options.gitTimeoutMs ?? 1e4),
 				await mergeDriverCheck(root, input?.git, options.gitTimeoutMs ?? 1e4)
 			];
@@ -11298,7 +11595,7 @@ async function handOverPlanPaths(handover) {
 * the graph layer's one reading, so this sweep cannot delete several nodes' temp under one name.
 */
 async function cleanTemp(paths, options = {}) {
-	const held = await heldNodeIds(paths);
+	const held = await heldNodeIds$1(paths);
 	const targets = [];
 	const running = [];
 	const only = options.node === void 0 || options.node === "" ? null : resolveNodeId(options.node, (await readNodeTable(paths)).nodes);
@@ -11370,7 +11667,7 @@ function measure(dir) {
 * top-level shape gate included — refusing to read a document that is not an object is that reading's
 * job, not a second judgement here — and entries that cannot be line records are dropped there too.
 */
-async function heldNodeIds(paths) {
+async function heldNodeIds$1(paths) {
 	const ledger = await readStateLedger(paths);
 	const held = /* @__PURE__ */ new Set();
 	for (const cycle of ledger.cycles) for (const id of cycleHoldingIds(cycle)) held.add(id);
@@ -11393,7 +11690,10 @@ function createLedgerNamespace(root, options = {}) {
 		migrate: (generation, migrateOptions) => migrateLedger(root, generation, migrateOptions),
 		cleanTemp: (cleanOptions) => cleanTemp(recordPaths(root), cleanOptions),
 		dag: createDagNamespace(root),
-		cycles: createCyclesNamespace(root, { homeDir: options.homeDir })
+		cycles: createCyclesNamespace(root, {
+			...options.homeDir === void 0 ? {} : { homeDir: options.homeDir },
+			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
+		})
 	};
 }
 // src/open.ts
@@ -11410,7 +11710,10 @@ function open(root, options = {}) {
 	if (typeof root !== "string" || root.length === 0) throw new TypeError("open(root, ...) needs a non-empty project root path");
 	const superworker = {
 		root,
-		ledger: createLedgerNamespace(root, { homeDir: options.homeDir }),
+		ledger: createLedgerNamespace(root, {
+			...options.homeDir === void 0 ? {} : { homeDir: options.homeDir },
+			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
+		}),
 		conductor: createConductorNamespace(root, options.executor, {
 			homeDir: options.homeDir,
 			pluginsDir: options.pluginsDir,
@@ -11730,6 +12033,8 @@ const LONG_RESULT_LIMIT = 4e3;
 const LONG_RESULT_POINTERS = {
 	"dag list": "ask `dag info <node id>` for one node in full, or rerun with `--limit <n>`",
 	"dag search": "rerun with `--limit <n>` to narrow this answer, or `dag info <node id>` for one node in full",
+	"issue list": "rerun with `--limit <n>`, narrow by `--status` / `--severity` / `--module`, or ask `issue top` for what to pick up",
+	"issue top": "rerun with `--limit <n>`, or ask `issue status` for the counts instead of rows",
 	"session list": "ask `session show <node id>` for one node's note in full"
 };
 /**
@@ -12993,11 +13298,17 @@ const dagReviveVerb = run("dag revive", async (call) => {
 	return { stdout: `REVIVED: ${(await superworker.ledger.dag.revive(id)).title ?? ""} -> todo` };
 });
 /**
-* `dag list`: the rows as one JSON line (the compact spelling). The default listing keeps `completed`
-* rows back here rather than by the engine's own status filter — completed nodes are history that
-* would pour into the caller's context, and filtering here lets `--limit` count the rows this line
-* shows; the hidden count is one sentence on stderr, never on stdout, whose JSON array is what
-* callers parse.
+* `dag list`: one line per node under a status heading, the shape `issue list` answers with too
+* (`src/listing.ts`). The default listing keeps `completed` rows back here rather than by the
+* engine's own status filter — completed nodes are history that would pour into the caller's
+* context, and filtering here lets `--limit` count the rows this line shows; the hidden count is one
+* sentence on stderr, never on stdout.
+*
+* A row is the eight-character id a verb takes, the title, and whatever changes what a reader would
+* do with it: `unassigned` (no line owns this work), `in flight` (a line holds it and its session is
+* out), `light` / `manual` / `checkpoint` (a non-default weight or mode). Those cells are the
+* exception and stay sparse, so the common row is two cells. `--verbose` is the other answer
+* entirely: the full structured rows, dependencies included, for a caller that means to compute.
 */
 const dagListVerb = run("dag list", async (call) => {
 	const { values, superworker } = call;
@@ -13011,13 +13322,74 @@ const dagListVerb = run("dag list", async (call) => {
 	const listed = await superworker.ledger.dag.list(filter);
 	const shown = unfinished ? listed.filter((row) => row.status !== "completed") : listed;
 	const rows = unfinished && limit > 0 ? shown.slice(0, limit) : shown;
-	const stdout = pyCompact(values.verbose === true ? await verboseList(superworker, rows) : rows);
+	const stdout = values.verbose === true ? pyCompact(await verboseList(superworker, rows)) : thinListing(rows, await heldNodeIds(superworker), unfinished);
 	const hidden = listed.length - shown.length;
 	return hidden > 0 ? {
 		stdout,
 		stderr: hiddenNote(hidden)
 	} : { stdout };
 });
+/**
+* The thin listing, or one sentence when it has no row to show: a caller that asked what is on the
+* graph must not be left with an empty answer it cannot tell from a command that said nothing at
+* all. The sentence names which view came back empty, because `--all` on a graph with nothing on it
+* and the default view on a graph whose work is all delivered are two different facts.
+*/
+function thinListing(rows, held, unfinished) {
+	const listing = renderListing(dagGroups(rows, held));
+	if (listing !== "") return listing;
+	return unfinished ? "No unfinished nodes." : "No nodes.";
+}
+/**
+* The graph as the thin listing: one block per status the rows carry, `todo` first (the state a
+* reader acts on), then `shelved`, then `completed` when `--all` put the history back. The order
+* inside a block is the one the engine answered with — urgency × importance, or whatever filter the
+* caller named — so the grouping never reorders the ranking, it only puts a heading over the rows
+* that already stood together.
+*/
+function dagGroups(rows, held) {
+	const groups = /* @__PURE__ */ new Map();
+	for (const row of rows) {
+		const bucket = groups.get(row.status) ?? [];
+		bucket.push([
+			short(row.id),
+			row.title,
+			...nodeMarks(row, held)
+		]);
+		groups.set(row.status, bucket);
+	}
+	return [
+		"todo",
+		"shelved",
+		"completed"
+	].map((status) => ({
+		header: status,
+		rows: groups.get(status) ?? []
+	}));
+}
+/**
+* The cells a thin row carries beside its id and title: the sparse marks, in one fixed order. Each
+* is its own cell — a mark is one word a reader scans for, not a sentence glued onto the row.
+*/
+function nodeMarks(row, held) {
+	const marks = [];
+	if (row.unassigned === true) marks.push("unassigned");
+	if (held.has(row.id)) marks.push("in flight");
+	if (row.weight === "light") marks.push("light");
+	if (row.mode !== "auto") marks.push(row.mode);
+	return marks;
+}
+/**
+* The nodes some line holds right now — the claim, read through the line layer's own reader. The
+* listing prints it because a node's persisted status cannot say it: a claimed node is still `todo`
+* on the graph, and "is somebody already on this" is the one thing a reader must not get wrong.
+*/
+async function heldNodeIds(superworker) {
+	const cycles = await superworker.ledger.cycles.list();
+	const out = /* @__PURE__ */ new Set();
+	for (const record of cycles) for (const id of cycleHoldingIds(record)) out.add(id);
+	return out;
+}
 function hiddenNote(hidden) {
 	return `(${hidden} completed node(s) hidden; pass --all or --status completed, or run dag search, to see them)`;
 }
@@ -13088,7 +13460,59 @@ function layerLabel(source, cycle, node) {
 	if (source === "global") return "global ~/.superworker/config.json";
 	return String(source);
 }
-const shownValue = (value) => value === null || value === void 0 ? "-" : pyScalar(value);
+/**
+* Where a reading's value came from, as prose: one layer for a scalar, and **one layer per host** for a
+* host-keyed cell.
+*
+* A cell keyed by host is several statements that can come from several layers at once — a line stating
+* its own harness's route while the project keeps the other harness's — so one layer word cannot answer
+* for it. Printing the narrowest layer alone (what this used to do) is not a summary but a false claim:
+* it credited the line with a route the project wrote.
+*/
+function sourceText(reading, cycle, node) {
+	const sources = reading?.sources;
+	if (sources === void 0) return layerLabel(reading?.source ?? "builtin", cycle, node);
+	const hosts = Object.entries(sources);
+	if (hosts.length === 0) return layerLabel(reading?.source ?? "builtin", cycle, node);
+	return hosts.map(([host, source]) => `${host} from ${layerLabel(source, cycle, node)}`).join(", ");
+}
+/**
+* One reading as a printable word. A `routes` value is a host-keyed map, printed one host per line so
+* a reader can see whose word is whose: the map's meaning is exactly that the entries are not
+* interchangeable, and a one-line collapse would hide it.
+*/
+const shownValue = (value) => {
+	if (value === null || value === void 0) return "-";
+	if (typeof value === "object" && !Array.isArray(value)) return pyCompact(value);
+	return pyScalar(value);
+};
+/**
+* A whole route map spelled as JSON on the command line, moved into the map it stands for; `null`
+* when the word is not one.
+*
+* One host's route is also a legal word and may contain slashes and spaces, so the test is narrow on
+* purpose: only text that starts with `{` and parses to an object of non-empty string routes is a
+* map. Everything else is one host's route, which is what `--host` names. This is the road a caller
+* takes when it already holds a whole map — the shape `config get model` prints without `--host`.
+*/
+function routeMapText(raw) {
+	const text = raw.trim();
+	if (!text.startsWith("{")) return null;
+	let parsed;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return null;
+	}
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+	const out = {};
+	for (const [host, route] of Object.entries(parsed)) {
+		if (typeof route !== "string" || route.trim().length === 0) return null;
+		if (host.trim().length === 0) return null;
+		out[host] = route;
+	}
+	return Object.keys(out).length === 0 ? null : out;
+}
 function targetLayer(values) {
 	if (values.global === true) return {
 		layer: "global",
@@ -13116,35 +13540,146 @@ function readLayerOf(values) {
 	};
 	return Object.keys(at).length === 0 ? void 0 : at;
 }
+/**
+* One reading as the lines a `config describe` entry carries: the value and where it came from.
+*
+* A scalar is one line, spelled as it always was. A host-keyed cell is one line per host, because that
+* is how many statements it holds and each of them can come from a different layer — a single line
+* could only show one of them, and either choice would be a claim the record does not make. The hosts
+* are aligned so the reader compares the routes rather than hunting for where each one starts.
+*/
+function valueLines(reading, cycle, node) {
+	const value = reading?.value;
+	const sources = reading?.sources;
+	if (sources === void 0 || value === null || typeof value !== "object") return [`  value: ${shownValue(value ?? null)} (from ${layerLabel(reading?.source ?? "builtin", cycle, node)})`];
+	const hosts = Object.entries(value);
+	const width = hosts.reduce((wide, [host]) => Math.max(wide, host.length), 0);
+	return hosts.map(([host, route], index) => {
+		const lead = index === 0 ? "  value: " : "         ";
+		const layer = layerLabel(sources[host] ?? reading?.source ?? "builtin", cycle, node);
+		return `${lead}${host.padEnd(width)} = ${pyScalar(route)} (from ${layer})`;
+	});
+}
+/**
+* One reading as the table spells it: `{"value": …, "source": …}`.
+*
+* `source` is spelled in the value's own shape, which is the one rule this output follows — a scalar
+* cell is one statement and answers one layer word; a host-keyed cell is several statements that can
+* come from several layers at once, so it answers one layer word per host, keyed exactly like the value
+* beside it. Nothing here has a second spelling for a table: a knob added by a plugin, a value kind
+* added by the engine, both land in this shape without an edit.
+*
+* A layer is spelled as the layer's own name — `project`, `cycle`, `global`, `node`, `builtin` — never
+* as a path or a sentence: this output has readers that parse it, and a layer word a reader has to
+* un-spell is a second vocabulary between the two halves of the product.
+*/
+function readingCell(reading) {
+	return reading.sources === void 0 ? {
+		value: reading.value,
+		source: reading.source
+	} : {
+		value: reading.value,
+		source: reading.sources
+	};
+}
 const configListVerb = run("config list", async (call) => {
 	const { values, superworker } = call;
 	const at = readLayerOf(values);
 	const readings = await superworker.config.list(at);
-	const keys = Object.keys(readings);
-	const width = keys.reduce((wide, key) => Math.max(wide, key.length), 0);
-	return { stdout: keys.map((key) => `${key.padEnd(width)} = ${shownValue(readings[key].value)} (${layerLabel(readings[key].source, values.cycle, values.node)})`).join("\n") };
+	const cells = Object.entries(readings).map(([key, reading]) => `  ${JSON.stringify(key)}: ${pyCompact(readingCell(reading))}`);
+	return { stdout: cells.length === 0 ? "{}" : `{\n${cells.join(",\n")}\n}` };
 });
+/**
+* Refuse `--host` on a knob that is not keyed by host.
+*
+* `--host` names one host's entry, and only a `routes` cell has entries to name. Left unrefused on
+* any other knob, the flag turns a true answer into a false one: `config get max_agents --host dsh`
+* printed the dash that means "nobody stated a value", a scalar `set` wrote as if the flag were not
+* there, and a scalar `unset` took the whole entry off while the caller asked for one host's. The
+* three verbs refuse it the way `config set model '<map>' --host x` refuses two spellings that would
+* fight: the flag has nothing to say here, and saying so is cheaper than answering a question the
+* record cannot answer.
+*/
+function refuseHostOnScalar(key, kind, values, verb) {
+	if (typeof values.host !== "string" || values.host === "") return;
+	if (kind === void 0 || kind === "routes") return;
+	throw new Error(`config ${verb} ${key} took --host ${values.host}, but ${key} is not keyed by host: only \`model\` is. A scalar setting is one value, the same for every host. Drop --host.`);
+}
 const configGetVerb = run("config get", async (call) => {
-	const { values, superworker } = call;
+	const { values, io, superworker, root } = call;
 	const key = call.at(0);
 	const reading = await superworker.config.get(key, readLayerOf(values));
+	if (typeof values.host === "string" && values.host !== "") {
+		refuseHostOnScalar(key, await knobKindOf(root, io, key), values, "get");
+		const route = routeForHostOf(reading.value, values.host, io.drivingHost);
+		return { stdout: route === void 0 ? "-" : route };
+	}
 	return { stdout: shownValue(reading.value) };
 });
+/**
+* One knob's kind, read off the merged table the settings chain itself uses (the built-ins plus the
+* declarations of the plugins this project really loads — the same two halves `config describe`
+* folds). A name the table does not own answers `undefined`, and the write goes ahead to meet the
+* chain's own refusal: this reader tells the two *shapes* of write apart, it does not pre-judge a key.
+*/
+async function knobKindOf(root, io, key) {
+	const specs = knobSpecs(declaredKnobSpecs(await pluginAssemblyOf(root, io.pluginsDir, void 0, io.disabledPlugins).folders()));
+	return Object.hasOwn(specs, key) ? specs[key].kind : void 0;
+}
 const configSetVerb = run("config set", async (call) => {
-	const { values, positionals, superworker } = call;
+	const { values, positionals, io, superworker, root } = call;
 	const [key, raw] = positionals.map((words) => words[0]);
 	const target = targetLayer(values);
+	const host = typeof values.host === "string" && values.host !== "" ? values.host : io.drivingHost;
+	const kind = await knobKindOf(root, io, key);
+	refuseHostOnScalar(key, kind, values, "set");
+	if (kind === "routes") {
+		const whole = routeMapText(raw);
+		if (whole !== null) {
+			const namedHost = typeof values.host === "string" && values.host !== "" ? values.host : "";
+			if (namedHost !== "") throw new Error(`config set ${key} took a whole map and --host ${namedHost} together: a map already names its hosts, so the flag has nothing left to say. Drop one of the two.`);
+			await superworker.config.set(key, whole, target.at);
+			const reading = await superworker.config.get(key, target.at);
+			return { stdout: `CONFIG: ${key} = ${shownValue(whole)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
+		}
+		if (host === void 0 || host === "") throw new Error(`config set ${key} needs the host this route belongs to: pass --host <name> (a route is a word only the host that serves it can read, so one value cannot stand for every host)`);
+		const held = (await layerValuesOf(root, target.at, { homeDir: io.homeDir }))[key];
+		const map = {};
+		if (held !== null && held !== void 0 && typeof held === "object" && !Array.isArray(held)) {
+			for (const [name, route] of Object.entries(held)) if (typeof route === "string") map[name] = route;
+		}
+		await superworker.config.set(key, {
+			...map,
+			[host]: raw
+		}, target.at);
+		const reading = await superworker.config.get(key, target.at);
+		return { stdout: `CONFIG: ${key}[${host}] = ${pyScalar(raw)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
+	}
 	await superworker.config.set(key, raw, target.at);
 	const reading = await superworker.config.get(key, target.at);
-	return { stdout: `CONFIG: ${key} = ${pyScalar(raw)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${layerLabel(reading.source, values.cycle, values.node)})` };
+	return { stdout: `CONFIG: ${key} = ${pyScalar(raw)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
 });
 const configUnsetVerb = run("config unset", async (call) => {
-	const { values, superworker } = call;
+	const { values, io, superworker, root } = call;
 	const key = call.at(0);
 	const target = targetLayer(values);
+	const namedHost = typeof values.host === "string" && values.host !== "" ? values.host : "";
+	const kind = namedHost === "" ? void 0 : await knobKindOf(root, io, key);
+	if (namedHost !== "") refuseHostOnScalar(key, kind, values, "unset");
+	if (namedHost !== "" && kind === "routes") {
+		const held = (await layerValuesOf(root, target.at, { homeDir: io.homeDir }))[key];
+		if (held !== null && held !== void 0 && typeof held === "object" && !Array.isArray(held)) {
+			const kept = {};
+			for (const [name, route] of Object.entries(held)) if (name !== namedHost && typeof route === "string") kept[name] = route;
+			if (Object.keys(kept).length === 0) await superworker.config.unset(key, target.at);
+			else await superworker.config.set(key, kept, target.at);
+			const after = await superworker.config.get(key, target.at);
+			return { stdout: `CONFIG: ${key}[${namedHost}] dropped from ${layerLabel(target.layer, values.cycle, values.node)}\nCONFIG: effective ${key} = ${shownValue(after.value)} (from ${sourceText(after, values.cycle, values.node)})` };
+		}
+	}
 	await superworker.config.unset(key, target.at);
 	const reading = await superworker.config.get(key, target.at);
-	return { stdout: `CONFIG: ${key} override dropped from ${layerLabel(target.layer, values.cycle, values.node)}\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${layerLabel(reading.source, values.cycle, values.node)})` };
+	return { stdout: `CONFIG: ${key} override dropped from ${layerLabel(target.layer, values.cycle, values.node)}\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
 });
 /** One knob's kind and legal values, spelled the way the doctor's listing does (`switch: on / off`). */
 function kindText(spec) {
@@ -13159,8 +13694,8 @@ function defaultText(spec, root) {
 	return pyScalar(typeof spec.default === "function" ? spec.default(root) : spec.default);
 }
 /**
-* `config describe [key ...] [--cycle <id>] [--node <id>] [--global] [--all]`: one scope's knobs in
-* force, and the guides that hold here.
+* `config describe [key ...] [--cycle <id>] [--node <id>] [--global] [--all] [--verbose]`: one
+* scope's knobs in force, and the guides that hold here.
 *
 * The listing walks the same merged table and the same chain reading `config list` answers from. What
 * it adds is the zero-leak default: a knob whose declaring plugin is silently dormant this round stays
@@ -13175,15 +13710,26 @@ function defaultText(spec, root) {
 * while naming one — or asking `--all` — answers its facts with the mark and a reason naming the
 * disabled plugin, visible only on purpose, never poured into a reader's context unasked.
 *
+* **Two depths.** A knob's own sentence — what the setting means — is the half a caller asking for a
+* value already has: the skill that dispatched the read carries the meaning of the settings it reads.
+* So the default answer prints the facts (kind, vocabulary, factory default, accepted layers, the value
+* in force and its source) and leaves the sentence out; `--verbose` adds it back, for a person reading
+* the page or an agent that really is exploring a setting for the first time. The cheap answer is the
+* default because the cheap answer is what a repeated read pays for, and a missing flag may never cost
+* a reader more than it saves.
+*
 * The `guides:` block at the end names the absolute paths of the documents the installed plugins
 * declare and that are in force in this scope — the plugin itself usable and switched on, every
-* `requires` ancestor holding, the guide's own `when_knob` in force, and the file really on disk at
-* the language the caller serves (`io.language`, wanted first). No guide in force, no block at all.
+* `requires` ancestor holding, the guide's own `when_knob` in force, the guide's reader being this
+* caller (`reader: main`; a `reader: subagent` role card belongs to a session the close dispatches,
+* and is not poured into the conductor's context), and the file really on disk at the language the
+* caller serves (`io.language`, wanted first). No guide in force, no block at all.
 */
 const configDescribeVerb = run("config describe", async (call) => {
 	const { values, positionals, io, root, superworker } = call;
 	const named = (positionals[0] ?? []).filter((key) => key !== "");
 	const showAll = named.length === 0 && values.all === true;
+	const verbose = values.verbose === true;
 	const at = readLayerOf(values);
 	const folders = await pluginAssemblyOf(root, io.pluginsDir, void 0, io.disabledPlugins).folders();
 	const disabledNames = new Set(io.disabledPlugins ?? []);
@@ -13253,10 +13799,10 @@ const configDescribeVerb = run("config describe", async (call) => {
 		if (named.length === 0 && !showAll && dormant !== void 0) continue;
 		if (lines.length > 0) lines.push("");
 		const nameLine = `${key}${dormant === void 0 ? "" : ` (inactive: ${dormant})`}`;
-		lines.push(spec.summary === "" ? nameLine : `${nameLine} — ${spec.summary}`);
+		lines.push(!verbose || spec.summary === "" ? nameLine : `${nameLine} — ${spec.summary}`);
 		lines.push(`  ${kindText(spec)} — default: ${defaultText(spec, root)} — layers: ${acceptedLayers(spec).join(", ")}`);
 		const reading = effective[key] ?? disabledReadings?.[key];
-		lines.push(`  value: ${pyScalar(reading?.value ?? null)} (from ${layerLabel(reading?.source ?? "builtin", values.cycle, values.node)})`);
+		lines.push(...valueLines(reading, values.cycle, values.node));
 	}
 	const guideLines = [];
 	for (const folder of folders) {
@@ -13266,9 +13812,10 @@ const configDescribeVerb = run("config describe", async (call) => {
 		if (own !== void 0 && !knobInForce(effective[own]?.value)) continue;
 		for (const guide of guidesOf(folder)) {
 			if (guide.whenKnob !== "" && !knobInForce(effective[guide.whenKnob]?.value)) continue;
+			if (guide.reader !== "main") continue;
 			const path = resolveGuidePath(folder.folder, guide.path, io.language);
 			if (path === void 0) continue;
-			guideLines.push(`  ${posix(path)}${guide.summary === "" ? "" : ` — ${guide.summary}`}`);
+			guideLines.push(`  ${posix(path)}${!verbose || guide.summary === "" ? "" : ` — ${guide.summary}`}`);
 		}
 	}
 	if (guideLines.length > 0) lines.push(...lines.length > 0 ? [""] : [], "guides:", ...guideLines);
@@ -13510,7 +14057,6 @@ async function probeCandidate(candidate) {
 			pid: candidate.pid,
 			port: candidate.port,
 			modelFormat: nonEmptyString(body["modelFormat"]),
-			modelExample: nonEmptyString(body["modelExample"]),
 			defaultModel,
 			capabilities,
 			requireExplicitModel
@@ -13621,7 +14167,6 @@ async function fetchHostModels(host, timeoutMs = MODELS_TIMEOUT_MS) {
 		models: [],
 		complete: false,
 		modelFormat: capability.modelFormat,
-		modelExample: capability.modelExample,
 		requireExplicitModel: capability.requireExplicitModel,
 		detail
 	});
@@ -13649,13 +14194,11 @@ async function fetchHostModels(host, timeoutMs = MODELS_TIMEOUT_MS) {
 		models: modelsOf(body["models"]),
 		complete: body["complete"] === true,
 		modelFormat: capability.modelFormat,
-		modelExample: capability.modelExample,
 		requireExplicitModel: capability.requireExplicitModel
 	};
 }
 function hostLines(host, lines, indent) {
 	if (host.modelFormat !== null) lines.push(`${indent}modelFormat:  ${host.modelFormat}`);
-	if (host.modelExample !== null) lines.push(`${indent}modelExample: ${host.modelExample}`);
 	lines.push(`${indent}defaultModel: ${host.defaultModel ?? "(host default)"}`);
 	if (host.capabilities.length > 0) lines.push(`${indent}capabilities: ${host.capabilities.join(", ")}`);
 	if (host.requireExplicitModel !== null) lines.push(`${indent}requireExplicitModel: ${host.requireExplicitModel}`);
@@ -13695,7 +14238,6 @@ const hostsVerb = run("hosts", async (call) => {
 			if (reading.detail !== void 0) lines.push(`  detail: ${reading.detail}`);
 			if (reading.defaultModel !== null) lines.push(`  defaultModel: ${modelLabelOf(reading.defaultModel)}`);
 			if (reading.modelFormat !== null) lines.push(`  modelFormat: ${reading.modelFormat}`);
-			if (reading.modelExample !== null) lines.push(`  modelExample: ${reading.modelExample}`);
 		}
 		return { stdout: lines.join("\n") };
 	}

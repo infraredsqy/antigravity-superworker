@@ -13482,7 +13482,7 @@ var SuperworkerUI = (function(exports) {
 		configWidth: 920,
 		dispatchHost: "dsh",
 		inboundDoor: true,
-		requireExplicitModel: true,
+		requireExplicitModel: false,
 		antigravityLaunchCommand: "",
 		antigravityApprovalHandling: "warn"
 	};
@@ -13874,7 +13874,7 @@ var SuperworkerUI = (function(exports) {
 		"settings.plugin.test-audit.act.name": "Audit test duration by default",
 		"settings.plugin.test-audit.act.desc": "Insert an optimization node when full tests exceed the limit (overridable per project or line).",
 		"settings.plugin.code.name": "Code engineering kit",
-		"settings.plugin.code.desc": "Run workspaces as code projects by default; when off, inspections that require it stay inactive.",
+		"settings.plugin.code.desc": "Enable code test verification and wrap-up doc sync; gates the code-engineering plugins below.",
 		"settings.plugin.needs-kit": "requires code kit",
 		"settings.plugin.issue.name": "Issue pool",
 		"settings.plugin.issue.desc": "Collect open issues and keep their weights and states on the issues tab.",
@@ -14072,20 +14072,21 @@ var SuperworkerUI = (function(exports) {
 		"config.row.file_split.caption": "Insert a split node at node close when a file the node changed crosses the line threshold",
 		"config.row.split_line_threshold.name": "File line threshold",
 		"config.row.split_line_threshold.caption": "A changed source file must reach this line count before a split evaluation is inserted",
-		"config.row.model.name": "Pipeline model",
-		"config.row.model.caption": "Model the sessions of this project pipelines open with; leave blank to follow DSH’s own default model",
+		"config.row.model.name": "Local model",
+		"config.row.model.caption": "Model this project’s pipelines run on the local DSH; leave blank to follow DSH’s own default model. Another harness’s model is its own to record — this host does not decide it",
 		"config.row.host.name": "Dispatch host",
-		"config.row.host.caption": "Default execution harness for this project (such as dsh or antigravity); leave blank to use the driving host",
+		"config.row.host.caption": "Default execution harness for this project (such as dsh or antigravity); leave blank to use the driving host. This one follows the machine and is never written into the project file",
 		"config.line.row.when_shelved.name": "On undelivered node",
 		"config.line.row.when_shelved.caption": "Pause the pipeline for review (stop) or shelve the node and continue (continue)",
 		"config.line.row.parallel.name": "Pipeline concurrency",
 		"config.line.row.parallel.caption": "Maximum number of nodes and sessions this pipeline runs concurrently; leave blank to inherit the project or global setting",
-		"config.line.row.model.name": "Session model",
-		"config.line.row.model.caption": "Model this pipeline sessions open with; leave blank to inherit the project setting",
+		"config.line.row.model.name": "Local model",
+		"config.line.row.model.caption": "Model this pipeline’s sessions run on the local DSH; leave blank to inherit the project setting",
 		"config.line.row.host.name": "Pipeline host",
-		"config.line.row.host.caption": "Execution harness for this pipeline (such as dsh or antigravity); leave blank to inherit the project setting",
+		"config.line.row.host.caption": "Execution harness for this pipeline (such as dsh or antigravity); leave blank to use the driving host",
 		"config.model.inherit": "Inherit the project setting",
 		"config.model.host-default": "Use DSH’s own default model",
+		"config.model.host-entry.caption": "This row states the local host’s entry only; every other host states its own",
 		"config.line.row.code.caption": "Whether this pipeline carries the code engineering kit; overrides project setting",
 		"config.line.row.test_tier.caption": "This pipeline’s verification scope; leave blank to inherit project setting",
 		"config.line.row.doc_sync.caption": "Whether a node’s wrap-up syncs docs on this pipeline; leave blank to inherit project setting",
@@ -14418,7 +14419,7 @@ var SuperworkerUI = (function(exports) {
 		"settings.plugin.test-audit.act.name": "默认开启耗时检查",
 		"settings.plugin.test-audit.act.desc": "全量测试耗时越线时自动插入优化节点（可按项目或管线覆盖）。",
 		"settings.plugin.code.name": "代码工程套件",
-		"settings.plugin.code.desc": "未单独设置时按代码工程运行；关闭后，依赖它的巡检插件不再触发。",
+		"settings.plugin.code.desc": "启用代码测试验证与收尾文档同步，并作为下方工程插件的前置开关。",
 		"settings.plugin.needs-kit": "依赖代码工程套件",
 		"settings.plugin.issue.name": "问题池",
 		"settings.plugin.issue.desc": "收集待修问题，在问题页维护它们的权重与状态。",
@@ -14616,20 +14617,21 @@ var SuperworkerUI = (function(exports) {
 		"config.row.file_split.caption": "节点完成时若其改动过的源码文件超过行数阈值，自动插入拆分节点评估",
 		"config.row.split_line_threshold.name": "文件行数阈值",
 		"config.row.split_line_threshold.caption": "改动过的源码文件达到该行数才触发拆分评估",
-		"config.row.model.name": "管线默认模型",
-		"config.row.model.caption": "本项目各管线会话使用的模型，留空则沿用 DSH 自己的默认模型",
+		"config.row.model.name": "本机模型",
+		"config.row.model.caption": "本项目各管线在本机 DSH 上使用的模型；留空则沿用 DSH 自己的默认模型。别的宿主用哪个模型由它自己记，本机不替它决定",
 		"config.row.host.name": "默认执行宿主",
-		"config.row.host.caption": "本项目各管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则由当前驱动宿主负责",
+		"config.row.host.caption": "本项目各管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则由当前驱动宿主负责；这一项跟机器走，不写进项目文件",
 		"config.line.row.when_shelved.name": "节点未交付处理",
 		"config.line.row.when_shelved.caption": "节点未交付时，管线暂停等待（stop）或搁置后继续（continue）",
 		"config.line.row.parallel.name": "管线最大并发数",
 		"config.line.row.parallel.caption": "该管线同时执行的最大节点与会话数量，留空则继承项目或全局配置",
-		"config.line.row.model.name": "指定模型",
-		"config.line.row.model.caption": "该管线会话使用的模型，留空则继承项目配置",
+		"config.line.row.model.name": "本机模型",
+		"config.line.row.model.caption": "该管线的会话在本机 DSH 上使用的模型，留空则继承项目配置",
 		"config.line.row.host.name": "指定宿主",
-		"config.line.row.host.caption": "该管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则继承项目配置",
+		"config.line.row.host.caption": "该管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则沿用当前驱动宿主",
 		"config.model.inherit": "继承项目配置",
 		"config.model.host-default": "跟随 DSH 默认模型",
+		"config.model.host-entry.caption": "本机模型只写本机这一格；别的宿主各写自己那一格",
 		"config.line.row.code.caption": "该管线是否携带代码工程套件，设置后覆盖项目配置",
 		"config.line.row.test_tier.caption": "该管线的验证档位，留空则继承项目配置",
 		"config.line.row.doc_sync.caption": "该管线节点收尾是否同步文档，留空则继承项目配置",
@@ -16179,12 +16181,35 @@ var SuperworkerUI = (function(exports) {
 	function unstated(value) {
 		return value === void 0 || value.length === 0 || value === "-";
 	}
+	function configText(entry) {
+		const value = entry?.value;
+		if (value === null || value === void 0) return "";
+		if (typeof value === "object") return "";
+		return String(value);
+	}
+	function sourcesOf(entry) {
+		if (entry === void 0) return {};
+		if (entry.sources !== void 0) return entry.sources;
+		const value = entry.value;
+		if (value === null || typeof value !== "object") return {};
+		const layer = entry.layer;
+		if (layer === null) return {};
+		const out = {};
+		for (const host of Object.keys(value)) out[host] = layer;
+		return out;
+	}
+	function sourceOfHost(entry, host) {
+		return sourcesOf(entry)[host] ?? null;
+	}
 	function overriddenOn(entry, scope, globalEntry) {
 		if (entry === void 0) return false;
 		if (scope === "line") return entry.layer === "cycle";
 		if (entry.layer !== "project") return false;
-		if (globalEntry !== void 0 && entry.value === globalEntry.value) return false;
+		if (globalEntry !== void 0 && sameValue(entry.value, globalEntry.value)) return false;
 		return true;
+	}
+	function sameValue(left, right) {
+		return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 	}
 	function switchKeyOf(plugin, entries) {
 		for (const key of plugin.switches) if (entries[key] !== void 0) return key;
@@ -16554,9 +16579,44 @@ var SuperworkerUI = (function(exports) {
 		}
 		return groups;
 	}
-	function routeState(entry, routes) {
-		const held = entry?.value ?? "";
-		if (unstated(held)) return {
+	function routeMapOf(entry) {
+		const held = entry?.value;
+		if (held === null || held === void 0) return {};
+		if (typeof held === "string") {
+			if (held.length === 0 || unstated(held)) return {};
+			return { ["dsh"]: held };
+		}
+		if (typeof held !== "object") return {};
+		const out = {};
+		for (const [host, route] of Object.entries(held)) if (typeof route === "string" && route.length > 0) out[host] = route;
+		return out;
+	}
+	function modelHostOf(entries, scope) {
+		if (scope !== "line") return "dsh";
+		const held = configText(entries["host"]);
+		return held.length === 0 || unstated(held) ? "dsh" : held;
+	}
+	function routeOfHost(entry, host) {
+		return routeMapOf(entry)[host] ?? "";
+	}
+	function withRouteOfHost(host, route) {
+		return JSON.stringify({ [host]: route });
+	}
+	function routesOfferableFor(host) {
+		return host === "dsh";
+	}
+	function routeStatedOn(entry, scope, host, globalEntry) {
+		if (entry === void 0) return false;
+		const stated = sourceOfHost(entry, host);
+		if (scope === "line" ? stated !== "cycle" : stated !== "project") return false;
+		const held = routeOfHost(entry, host);
+		if (held.length === 0) return false;
+		if (scope === "project" && globalEntry !== void 0 && routeOfHost(globalEntry, host) === held) return false;
+		return true;
+	}
+	function routeState(entry, routes, host = "dsh") {
+		const held = routeOfHost(entry, host);
+		if (held.length === 0) return {
 			value: "",
 			unset: true,
 			extra: null
@@ -16568,7 +16628,7 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	function pickState(entry, options) {
-		const value = entry?.value ?? "";
+		const value = configText(entry);
 		if (value.length === 0) return {
 			value: "",
 			extra: null
@@ -19947,18 +20007,18 @@ var SuperworkerUI = (function(exports) {
 	function estimateTokenFootprint(disabledPlugins, entries) {
 		const disabled = new Set(disabledPlugins);
 		let score = 0;
-		score += roundWeight(entries["node_review_rounds"]?.value);
+		score += roundWeight(configText(entries["node_review_rounds"]));
 		if (!disabled.has("instruction")) score += .5;
 		if (!disabled.has("review")) {
-			if (entries["review_auto"]?.value === "on") score += entries["max_review_rounds"]?.value === "1" ? 2 : 3;
+			if (configText(entries["review_auto"]) === "on") score += configText(entries["max_review_rounds"]) === "1" ? 2 : 3;
 			else score += .5;
 		}
-		if (entries["code"] === void 0 || entries["code"].value === "on") {
-			if (entries["doc_sync"]?.value === "on") score += .5;
-			if (entries["test_tier"]?.value === "full") score += .5;
-			if (!disabled.has("issue")) score += entries["issue_pool"]?.value === "on" ? 2 : .5;
-			if (!disabled.has("file-split")) score += entries["file_split"]?.value === "on" ? 1.5 : .5;
-			if (!disabled.has("test-audit")) score += entries["test_audit"]?.value === "on" ? 2 : .5;
+		if (entries["code"] === void 0 || configText(entries["code"]) === "on") {
+			if (configText(entries["doc_sync"]) === "on") score += .5;
+			if (configText(entries["test_tier"]) === "full") score += .5;
+			if (!disabled.has("issue")) score += configText(entries["issue_pool"]) === "on" ? 2 : .5;
+			if (!disabled.has("file-split")) score += configText(entries["file_split"]) === "on" ? 1.5 : .5;
+			if (!disabled.has("test-audit")) score += configText(entries["test_audit"]) === "on" ? 2 : .5;
 		}
 		const pct = Math.min(100, Math.round(8 + score / 12.5 * 92));
 		let level = 5;
@@ -20295,7 +20355,7 @@ var SuperworkerUI = (function(exports) {
 		const entry = props.entry;
 		if (entry === void 0) return null;
 		const candidates = entry.options ?? [];
-		const selectValue = props.allowAutoUnset === true && entry.layer !== "global" ? "" : entry.value;
+		const selectValue = props.allowAutoUnset === true && entry.layer !== "global" ? "" : configText(entry);
 		const pending = props.machine.pending.has(`g:${props.knob}`);
 		return import_react.createElement("div", { className: `superworker-settings-sub-row${props.disabled ? " is-disabled" : ""}${pending ? " is-pending" : ""}` }, import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, t(props.label)), import_react.createElement("span", { className: "superworker-settings-desc" }, t(props.desc))), import_react.createElement("span", { className: "superworker-settings-pick" }, import_react.createElement("select", {
 			"aria-label": t(props.label),
@@ -20318,7 +20378,7 @@ var SuperworkerUI = (function(exports) {
 		const t = useT();
 		const entry = props.entry;
 		if (entry === void 0) return null;
-		const held = entry.value;
+		const held = configText(entry);
 		const numeric = held.length > 0 && Number.isFinite(Number(held));
 		const pending = props.machine.pending.has(`g:${props.knob}`);
 		const control = props.allowUnlimited === true ? import_react.createElement(CountModeInput, {
@@ -20365,7 +20425,7 @@ var SuperworkerUI = (function(exports) {
 		const t = useT();
 		const entry = props.entry;
 		if (entry === void 0) return null;
-		const on = entry.value === "on";
+		const on = configText(entry) === "on";
 		const label = t(props.label);
 		const pending = props.machine.pending.has(`g:${props.knob}`);
 		return import_react.createElement("div", { className: `superworker-settings-sub-row${props.disabled ? " is-disabled" : ""}${pending ? " is-pending" : ""}` }, import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, label), import_react.createElement("span", { className: "superworker-settings-desc" }, t(props.desc))), import_react.createElement(SwitchButton, {
@@ -20418,7 +20478,7 @@ var SuperworkerUI = (function(exports) {
 		const disabledSet = import_react.useMemo(() => new Set(props.disabledPlugins), [props.disabledPlugins]);
 		const entries = props.machineEntries;
 		const kitEntry = entries["code"];
-		const kitOn = kitEntry === void 0 || kitEntry.value === "on";
+		const kitOn = kitEntry === void 0 || configText(kitEntry) === "on";
 		const gateOf = (id) => kitEntry !== void 0 && !kitOn && KIT_DEPENDENT_IDS.includes(id);
 		const togglePlugin = (id) => {
 			if (props.disabledPluginsPending) return;
@@ -20433,15 +20493,15 @@ var SuperworkerUI = (function(exports) {
 		const atFactory = pluginsAtFactory && props.inboundDoor === PANEL_PREF_DEFAULTS.inboundDoor && props.requireExplicitModel === PANEL_PREF_DEFAULTS.requireExplicitModel && !anyGlobalEntry;
 		const issueInstalled = !disabledSet.has("issue");
 		const issueGated = gateOf("issue");
-		const issuePoolOn = entries["issue_pool"]?.value === "on";
+		const issuePoolOn = configText(entries["issue_pool"]) === "on";
 		const reviewInstalled = !disabledSet.has("review");
 		const fileSplitInstalled = !disabledSet.has("file-split");
 		const fileSplitGated = gateOf("file-split");
-		const fileSplitOn = entries["file_split"]?.value === "on";
+		const fileSplitOn = configText(entries["file_split"]) === "on";
 		const testAuditInstalled = !disabledSet.has("test-audit");
 		const testAuditGated = gateOf("test-audit");
-		const testAuditOn = entries["test_audit"]?.value === "on";
-		const roundsZero = entries["node_review_rounds"]?.value === "0";
+		const testAuditOn = configText(entries["test_audit"]) === "on";
+		const roundsZero = configText(entries["node_review_rounds"]) === "0";
 		import_react.useEffect(() => {
 			if (!resetStarted || props.resetPending) return;
 			setResetStarted(false);
@@ -20925,8 +20985,8 @@ var SuperworkerUI = (function(exports) {
 			locks.release,
 			locks.start
 		]);
-		const writeProject = import_react.useCallback((key, next) => {
-			send(() => next === null ? port.unsetConfig(sessionId, workspaceRoot, key) : port.setConfig(sessionId, workspaceRoot, key, next), [configLockKey("project", null, key)], {
+		const writeProject = import_react.useCallback((key, next, host) => {
+			send(() => next === null ? port.unsetConfig(sessionId, workspaceRoot, key, host ?? "") : port.setConfig(sessionId, workspaceRoot, key, next), [configLockKey("project", null, key)], {
 				scope: "project",
 				line: null
 			});
@@ -20936,9 +20996,9 @@ var SuperworkerUI = (function(exports) {
 			workspaceRoot,
 			send
 		]);
-		const writeLine = import_react.useCallback((key, value) => {
+		const writeLine = import_react.useCallback((key, value, host) => {
 			if (line === null) return;
-			send(() => value === null ? port.unsetLineConfig(sessionId, workspaceRoot, line, key) : port.setLineConfig(sessionId, workspaceRoot, line, key, value), [configLockKey("line", line, key)], {
+			send(() => value === null ? port.unsetLineConfig(sessionId, workspaceRoot, line, key, host ?? "") : port.setLineConfig(sessionId, workspaceRoot, line, key, value), [configLockKey("line", line, key)], {
 				scope: "line",
 				line
 			});
@@ -21094,6 +21154,7 @@ var SuperworkerUI = (function(exports) {
 			key: row.key,
 			row,
 			entry: props.entries[row.key],
+			entries: props.entries,
 			globalEntry: props.globalEntries?.[row.key],
 			routes: props.routes,
 			revision: props.revision,
@@ -21154,6 +21215,7 @@ var SuperworkerUI = (function(exports) {
 		return import_react.createElement("div", { className: "superworker-cfgmod-pair" }, import_react.createElement(Row, {
 			row: switchRow,
 			entry: switchEntry,
+			entries: props.entries,
 			globalEntry: props.globalEntries?.[switchRow.key],
 			routes: props.routes,
 			revision: props.revision,
@@ -21164,6 +21226,7 @@ var SuperworkerUI = (function(exports) {
 		}), showInlineLimit ? import_react.createElement("div", { className: "superworker-cfgmod-inline-sub" }, import_react.createElement(Row, {
 			row: limitRow,
 			entry: props.entries[limitRow.key],
+			entries: props.entries,
 			globalEntry: props.globalEntries?.[limitRow.key],
 			routes: props.routes,
 			revision: props.revision,
@@ -21223,6 +21286,7 @@ var SuperworkerUI = (function(exports) {
 			key: row.key,
 			row,
 			entry: props.entries[row.key],
+			entries: props.entries,
 			globalEntry: props.globalEntries?.[row.key],
 			routes: props.routes,
 			revision: props.revision,
@@ -21250,6 +21314,7 @@ var SuperworkerUI = (function(exports) {
 			key: row.key,
 			row,
 			entry: props.entries[row.key],
+			entries: props.entries,
 			globalEntry: props.globalEntries?.[row.key],
 			routes: props.routes,
 			revision: props.revision,
@@ -21276,6 +21341,7 @@ var SuperworkerUI = (function(exports) {
 			key: row.key,
 			row,
 			entry: props.entries[row.key],
+			entries: props.entries,
 			globalEntry: props.globalEntries?.[row.key],
 			routes: props.routes,
 			revision: props.revision,
@@ -21290,11 +21356,13 @@ var SuperworkerUI = (function(exports) {
 		const { row, entry, scope } = props;
 		const noteId = `${props.idPrefix}-${row.key}`;
 		const words = rowWords(t, row);
-		const overridden = overriddenOn(entry, scope, props.globalEntry);
+		const modelHost = row.kind === "model" ? modelHostOf(props.entries, scope) : "dsh";
+		const overridden = row.kind === "model" ? routeStatedOn(entry, scope, modelHost, props.globalEntry) : overriddenOn(entry, scope, props.globalEntry);
 		const gate = row.gate;
 		const disabled = gate !== void 0 || props.dimmed === true;
 		const nameClass = overridden ? " is-override" : "";
 		const pending = props.pending;
+		const offerRoutes = row.kind === "model" && routesOfferableFor(modelHost) && props.routes.length > 0;
 		const control = import_react.createElement(import_react.Fragment, null, row.kind === "pick" ? import_react.createElement(Pick, {
 			row,
 			entry,
@@ -21316,12 +21384,21 @@ var SuperworkerUI = (function(exports) {
 			noteId,
 			pending,
 			write: props.write
-		}) : row.kind === "model" && props.routes.length > 0 ? import_react.createElement(ModelPick, {
+		}) : offerRoutes ? import_react.createElement(ModelPick, {
 			row,
 			entry,
+			host: modelHost,
 			routes: props.routes,
 			noteId,
 			scope,
+			overridden,
+			pending,
+			write: props.write
+		}) : row.kind === "model" ? import_react.createElement(ModelText, {
+			row,
+			entry,
+			host: modelHost,
+			noteId,
 			overridden,
 			pending,
 			write: props.write
@@ -21350,7 +21427,7 @@ var SuperworkerUI = (function(exports) {
 			className: "superworker-cfgreset",
 			"aria-disabled": pending ? true : void 0,
 			"aria-busy": pending ? true : void 0,
-			onClick: () => props.write(row.key, null)
+			onClick: () => props.write(row.key, null, row.kind === "model" ? modelHost : void 0)
 		}, t(scope === "project" ? "config.action.reset" : "config.action.inherit")) : null, !disabled ? control : import_react.createElement("fieldset", {
 			className: "superworker-cfggate",
 			disabled: true
@@ -21380,7 +21457,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function ModelPick(props) {
 		const t = useT();
-		const held = routeState(props.entry, props.routes);
+		const held = routeState(props.entry, props.routes, props.host);
 		const groups = routeGroupsOf(props.routes);
 		return import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("select", {
 			"aria-label": rowWords(t, props.row).name,
@@ -21392,11 +21469,11 @@ var SuperworkerUI = (function(exports) {
 				if (props.pending) return;
 				const next = event.target.value;
 				if (next === "") {
-					if (props.overridden) props.write(props.row.key, null);
+					if (props.overridden) props.write(props.row.key, null, props.host);
 					return;
 				}
 				if (next === held.value) return;
-				props.write(props.row.key, next);
+				props.write(props.row.key, withRouteOfHost(props.host, next));
 			}
 		}, import_react.createElement("option", { value: "" }, t(props.scope === "line" ? "config.model.inherit" : "config.model.host-default")), held.extra === null ? null : import_react.createElement("option", { value: held.extra }, held.extra), groups.map((group) => import_react.createElement("optgroup", {
 			key: group.provider,
@@ -21406,9 +21483,38 @@ var SuperworkerUI = (function(exports) {
 			value: model.value
 		}, model.name))))));
 	}
+	function ModelText(props) {
+		const t = useT();
+		const held = routeOfHost(props.entry, props.host);
+		const [draft, setDraft] = import_react.useState(null);
+		import_react.useEffect(() => setDraft(null), [held]);
+		const value = draft ?? held;
+		const commit = () => {
+			if (props.pending) return;
+			if (draft === null) return;
+			setDraft(null);
+			if (draft === held) return;
+			props.write(props.row.key, draft.length === 0 ? null : withRouteOfHost(props.host, draft), draft.length === 0 ? props.host : void 0);
+		};
+		return import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("input", {
+			type: "text",
+			className: "superworker-textbox",
+			"aria-label": rowWords(t, props.row).name,
+			"aria-describedby": props.noteId,
+			"aria-disabled": props.pending ? true : void 0,
+			"aria-busy": props.pending ? true : void 0,
+			value,
+			placeholder: props.host,
+			onChange: (event) => setDraft(event.target.value),
+			onBlur: commit,
+			onKeyDown: (event) => {
+				if (event.key === "Enter") commit();
+			}
+		}));
+	}
 	function NumberBox(props) {
 		const t = useT();
-		const held = props.entry?.value ?? "";
+		const held = configText(props.entry);
 		const numeric = held.length > 0 && Number.isFinite(Number(held));
 		const floor = props.row.min ?? 1;
 		if (props.row.modeCount === true) return import_react.createElement(CountModeInput, {
@@ -21458,7 +21564,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function TextBox(props) {
 		const t = useT();
-		const held = props.entry?.value ?? "";
+		const held = configText(props.entry);
 		const unset = held.length === 0 || held === "-";
 		return import_react.createElement(CommitNumberInput, {
 			type: "text",
@@ -21485,7 +21591,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function Toggle(props) {
 		const t = useT();
-		const on = props.entry?.value === "on";
+		const on = configText(props.entry) === "on";
 		return import_react.createElement("button", {
 			type: "button",
 			className: "superworker-cfgswitch",

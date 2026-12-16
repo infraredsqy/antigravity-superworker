@@ -49,7 +49,7 @@ disable-model-invocation: true
 
 1. **图依赖边**：决定哪些节点**可以**并行。
 2. **cycle 的 `parallel`**：决定该线同时**持有**几个节点。
-3. **`max_agents`**（从 `config describe` 读取）：最外层硬顶，限制本会话同时**运行中**的 subagent 数（每次派发前按 [`shared/superworker/subagents.md`](shared/superworker/subagents.md) 计数）。
+3. **`max_agents`**（通过 `config get max_agents` 读取）：最外层硬顶，限制本会话同时**运行中**的 subagent 数（每次派发前按 [`shared/superworker/subagents.md`](shared/superworker/subagents.md) 计数）。
 
 ## 开局入口
 
@@ -77,12 +77,23 @@ disable-model-invocation: true
 
 ### 2. 一次读齐
 
-1. 将互不依赖的查询放在同一消息中批量并发：`dag info <id> --verbose`、`dag context <id>`、`dag open <id>`、`cycle current` 与 `config describe --node <id>`。
+1. 将互不依赖的查询放在同一消息中批量并发：
+
+   | 查询项 | 命令 | 返回内容 |
+   |---|---|---|
+   | 节点信息 | `dag info <id> --verbose` | 标题、mode、weight、依赖 |
+   | 上下游 | `dag context <id>` | 直接上游与下游 |
+   | spec 路径 | `dag open <id>` | `spec.md` 绝对路径 |
+   | cycle 策略 | `cycle current` | `Policy:` 行（`parallel` / `when_shelved` / `model`） |
+   | 节点配置 | `config describe --node <id> code test_tier doc_sync node_review_rounds on_review_limit` | 5 项生效值、来源层及激活指南 |
+   | 会话配置 | `config get max_agents`、`config get worktree_mode` | 对应生效值（各一行） |
+
+   按需点名查询本节点用到的配置项，避免无参调用 `config describe` 拉回全量旋钮（全量清单用于 `sw-route` 建图）。各配置项的详细语义见第 6 步加载的激活指南。
 2. 读取 `spec.md`（若路径不存在，停手请用户回 `sw-route` 补写 `spec.md`）。
 3. 读取同目录 `intention.md`（若存在，严格只读；不存在则把 `spec.md` 视同 `intention.md` 只读）。
 4. 若 `spec.md` 有 `method: <技能名>`，从宿主技能目录读取对应 `SKILL.md` 并按「方法」定执行方式与声明。
 5. 读 `spec.md` 引用的参考文件及项目说明文档。
-6. 若 `config describe` 返回了 `guides:` 块，按其中给出的绝对路径逐一读取并全程遵守；若未返回 `guides:`（或某份指南未列入），表示对应附加阶段未启用，直接按核心流程推进即可。将生效配置与已加载的指南路径记入 `run.md` 的「已核事实」。
+6. 若 `config describe` 返回了 `guides:` 块，按绝对路径逐一读取并在整个执行过程中遵守（`guides:` 仅列出本会话需遵守的指南，不含 subagent 角色卡）；未列出的指南视为未启用，直接按核心流程推进。在 `run.md` 的「已核事实」中仅记录本轮特有的运行事实（worktree 路径、出口分支、验证读数、项目约定与已加载指南路径），**不要抄录 `config` 配置值**（配置以 `config` 实时查询为准）。
 
 ### 3. 核验 spec（未通过不开工）
 
@@ -109,7 +120,7 @@ disable-model-invocation: true
 - **`standard` 节点**：派 Execute subagent（可读写、可跑命令），prompt 固定三项：
   1. 读 `<本 skill 目录>/subagent-prompts/execute.md` 并照做
   2. 节点文档：`<intention.md 绝对路径>`（无则省略）与 `<spec.md 绝对路径>`
-  3. 补充：`run.md`「已核事实」（工作目录绝对路径、子 agent 上限、已加载指南要求及项目约定）、只读参照路径（若有）、本节点注意事项及必读文档
+  3. 补充：`run.md`「已核事实」（工作目录绝对路径、已加载指南要求及项目约定）、当前 `max_agents` 上限（通过 `config get max_agents` 读取）、只读参照路径（若有）、本节点注意事项及必读文档
 - **`light` 节点**：你自己完成实施、核验与写 `report.md`。
 - **并行分组编辑**：操作一致时可并行派多个 subagent（受 `max_agents` 限制），它们**只改文件，不验证、不提交**；全数返回后再串行派一个集成验证 subagent 负责总验并出报告。
 - 收到 `report.md` 后核对四项是否齐全，含糊则要求补交。
@@ -133,7 +144,7 @@ disable-model-invocation: true
 | 步骤 | 动作 |
 |---|---|
 | 1. 收尾前指南动作 | 若已加载的指南声明了收尾前动作，按指南执行；否则跳过 |
-| 2. 写 `run.md` | 写 `.superworker/nodes/<uuid>/run.md`（四节：做了什么、自主决策清单、已知未解决项、已核事实 + 改动清单与报告路径；若有第 1 步产物一并补入）。写回主树的 `.superworker/` 目录 |
+| 2. 写 `run.md` | 在主树写 `.superworker/nodes/<uuid>/run.md`（四节：做了什么、自主决策清单、已知未解决项、已核事实 + 改动清单与报告路径；若有第 1 步产物一并补入）。「已核事实」仅记录本轮运行事实（工作树路径、出口分支、验证读数、项目约定、已加载指南路径），不抄录 `config` 配置值 |
 | 3. 提交 / 合回 | 按激活指南完成合回与提交；若无隔离分支要求且处于 git 仓库，直接提交（非 git 工作区跳过） |
 | 4. 最终核验 | 按激活指南与 `spec.md` 完成判定逐条核验交付物、命令读数与格式标准 |
 | 5. 自查 | 核对指令清单无遗漏；交付物、报告集、`.superworker/nodes/<uuid>/temp/` 各归其位（`temp/` 永不进版本库） |

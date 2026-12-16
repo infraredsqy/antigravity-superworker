@@ -36,5 +36,5 @@ When `code = on`, fold these rules into the Execute / Review / Fix supplement:
 
 ## Documentation Sync (`doc_sync`)
 
-- **`doc_sync = on`**: at Close Out Step 1, dispatch a Doc-sync subagent using the sibling role card [`./doc-sync.md`](./doc-sync.md) (whose absolute path is also returned in `config describe`'s `guides:` block; always pass an absolute path to the subagent), **in the working tree** (worktree for `fork`, main tree for `off`), in parallel with writing `run.md`. May also run in parallel with a `minor`-only Fix if Fix edits code only and does not change public names or interfaces.
+- **`doc_sync = on`**: at Close Out Step 1, dispatch a Doc-sync subagent using the sibling role card [`./doc-sync.md`](./doc-sync.md) (expand to an absolute path for the subagent; omitted from `config describe`'s `guides:` block since `guides:` lists only main-session runbooks), **in the working tree** (worktree for `fork`, main tree for `off`), in parallel with writing `run.md`. May also run in parallel with a `minor`-only Fix if Fix edits code only and does not change public names or interfaces.
 - **`doc_sync = off`**: skip documentation sync and proceed directly to writing `run.md`.

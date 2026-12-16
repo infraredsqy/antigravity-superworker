@@ -109,7 +109,7 @@ test('settings read off the engine chain and write through the words layer, laye
     assert.equal(wide.ok, true)
     assert.equal(wide.entries.code.layer, 'project', 'init lands the preset fields on the project layer')
     assert.equal(wide.entries.model.value, '-', 'unset model reports "-" so the UI draws the unset placeholder instead of "null"')
-    assert.equal(wide.entries.host.value, '-', 'unset host reports "-" so the UI draws the unset placeholder instead of "null"')
+    assert.equal(wide.entries.host, undefined, 'host has no project layer')
     assert.ok(Array.isArray(wide.entries.code.layers) && wide.entries.code.layers.includes('global'), 'the declaration rides the entry')
     assert.ok(wide.preset, 'the preset standing rides the project door')
 
@@ -135,6 +135,21 @@ test('settings read off the engine chain and write through the words layer, laye
     const lineRead = await words.readLineConfig(project, 'demo')
     assert.equal(lineRead.ok, true)
     assert.equal(lineRead.entries.parallel.layer, 'cycle')
+    assert.equal(lineRead.entries.host.value, '-', 'unset line host reports "-"')
+
+    // Host-keyed model routes: layered per host, returned as an object with per-host sources, and unset per host.
+    const setProjModel = await words.setConfig(project, 'project', undefined, 'model', JSON.stringify({ dsh: 'provider/m1', antigravity: 'hydrogen' }))
+    assert.equal(setProjModel.ok, true)
+    const setLineModel = await words.setConfig(project, 'cycle', 'demo', 'model', JSON.stringify({ antigravity: 'gemini' }))
+    assert.equal(setLineModel.ok, true)
+    const lineModelRead = await words.readLineConfig(project, 'demo')
+    assert.deepEqual(lineModelRead.entries.model.value, { dsh: 'provider/m1', antigravity: 'gemini' })
+    assert.deepEqual(lineModelRead.entries.model.sources, { dsh: 'project', antigravity: 'cycle' })
+    const unsetLineAg = await words.unsetConfig(project, 'cycle', 'demo', 'model', 'antigravity')
+    assert.equal(unsetLineAg.ok, true)
+    const afterUnsetLineAg = await words.readLineConfig(project, 'demo')
+    assert.deepEqual(afterUnsetLineAg.entries.model.value, { dsh: 'provider/m1', antigravity: 'hydrogen' })
+    assert.deepEqual(afterUnsetLineAg.entries.model.sources, { dsh: 'project', antigravity: 'project' })
     const unknownLine = await words.readLineConfig(project, 'no-such-line')
     assert.equal(unknownLine.ok, false, "a line that is not on the record is the engine's refusal")
 

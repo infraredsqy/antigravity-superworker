@@ -324,6 +324,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
         const outcome = await engine.answer(argv, {
           root,
           pluginsDir,
+          drivingHost: 'antigravity',
           ...(homeDir !== undefined ? { homeDir } : {}),
           readInput: () => Promise.reject(new Error('an agent tool call has no input stream')),
         })

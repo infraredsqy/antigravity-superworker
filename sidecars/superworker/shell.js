@@ -179,14 +179,18 @@
     setConfig: function (_sessionId, workspaceRoot, key, value) {
       return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'project', action: 'set', key: key, value: value })
     },
-    unsetConfig: function (_sessionId, workspaceRoot, key) {
-      return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'project', action: 'unset', key: key })
+    unsetConfig: function (_sessionId, workspaceRoot, key, host) {
+      var body = { root: workspaceRoot, layer: 'project', action: 'unset', key: key }
+      if (typeof host === 'string' && host.length > 0) body.host = host
+      return postOutcome('/api/ui/config', body)
     },
     setLineConfig: function (_sessionId, workspaceRoot, cycle, key, value) {
       return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'cycle', cycle: cycle, action: 'set', key: key, value: value })
     },
-    unsetLineConfig: function (_sessionId, workspaceRoot, cycle, key) {
-      return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'cycle', cycle: cycle, action: 'unset', key: key })
+    unsetLineConfig: function (_sessionId, workspaceRoot, cycle, key, host) {
+      var body = { root: workspaceRoot, layer: 'cycle', cycle: cycle, action: 'unset', key: key }
+      if (typeof host === 'string' && host.length > 0) body.host = host
+      return postOutcome('/api/ui/config', body)
     },
     setGlobalConfig: function (_sessionId, workspaceRoot, key, value) {
       return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'global', action: 'set', key: key, value: value })

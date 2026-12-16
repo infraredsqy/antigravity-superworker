@@ -38,11 +38,11 @@ disable-model-invocation: true
 2. 读项目 `docs/` 与相关规格文档。
 3. **首次冷启动初始化**：若当前工作区还没有 `.superworker/` 台账，先执行 `init` 初始化（若用户意图落在子目录且工作区位置有歧义，先向用户确认目录），再继续读图或建图。
 4. **建图或改图时**（纯查图跳过）：
-   - 运行 `config describe`（需要一并查看未激活旋钮时加 `--all`），一次读齐当前工作区所有生效旋钮的合法取值、当前值、来源层与 `guides:` 绝对路径；需要某项旋钮的详细语义时，按 `guides:` 返回的对应指南路径读取。
-   - **跨宿主 / 多模型路由时**：先运行 `superworker hosts`（或 MCP `word: "hosts"`）轻量探测本机在线宿主与各自 `modelFormat` / `modelExample`；落到具体宿主时，按需运行 `superworker hosts --models <host>` 只向目标宿主定向获取实时模型清单与 `requireExplicitModel` 状态（禁止对全部宿主群发拉取，严禁猜测模型 ID），再通过 `config set host <host> --node <id>` / `config set model <model> --node <id>`（或 `--cycle`）按节点或管线精确落盘。收件方 `requireExplicitModel` 开启时，未指定模型的跨宿主请求会被拒收（`model_required`）。
+   - 运行 `config describe --verbose`（需要一并查看未激活旋钮时加 `--all`），一次读齐当前工作区所有生效旋钮的合法取值、当前值、来源层、说明与 `guides:` 绝对路径——建图需判断配置是否匹配工作区，带 `--verbose` 以查看完整说明。仅需确认个别配置值时，直接用 `config get <键…>`。
+   - **跨宿主 / 多模型路由时**：先运行 `hosts` 轻量探测本机在线宿主与各自 `modelFormat`；选定目标宿主后，再按需运行 `hosts --models <host>` 定向获取该宿主的实时模型清单（禁止向全部宿主群发拉取，严禁猜测模型 ID），最后通过 `config set host <host> --node <id>` 与 `config set model <model> --host <host> --node <id>`（或 `--cycle`）落盘。`model` 是按宿主分键的表，一条线要同时跑在多个宿主上就写多条 —— 每一格只属于那台宿主，它不认识的拼写就不要写进去。**表是逐宿主合并的**：窄层只给某台宿主写了格子，别的宿主继续取宽层为它写的格子，所以线层写一条不会抹掉项目层给另一台的默认；哪一层都没提某台宿主，那台才用自己的默认模型。`config get model --host <host>` 读某一台宿主此刻实际会用的路由（已合并）。
    - **首次进入工作区建图时**，核对目录特征（例如是否包含代码仓库与构建配置，抑或属于文案、科研或通用办公目录）与 `config describe` 返回的当前配置是否明显错配；若明显错配，向用户提议调整，由用户拍板后执行 `config set` 写入。
    - 若项目需要调整某个未在工作区层显式落盘的旋钮（例如在 demo/快速原型场景下需要切换验证档位），先参考 `config describe` 给出的可选取值与指南说明，只问一次并给出建议，由用户拍板后执行 `config set` 写入 `.superworker/config.json`。**禁止把配置写入项目根的 `AGENTS.md` / `CLAUDE.md`**。
-5. 读图与 cycle 状态：先调用 `dag --help` 确认命令集，再用 `dag list` 看图骨架（默认只列未完成节点，`completed` 历史不在其中——确实要看历史时加 `--all` 或 `--status completed`；或针对具体功能用 `dag search` 合并正则如 `a|b|c` 检索），命中节点后用 `dag info` 查看详情与直接依赖，需要时按路径读 `spec.md`。同时执行 `cycle list` 和 `cycle current`，确认在跑的线；还没有任何线认领的工作会在 `dag list` 行里带 `"unassigned": true` 点名。
+5. 读图与 cycle 状态：先调用 `dag --help` 确认命令集，再用 `dag list` 看图骨架（一个状态标题下每行一个节点，默认只列未完成节点，`completed` 历史不在其中——确实要看历史时加 `--all` 或 `--status completed`；或针对具体功能用 `dag search` 合并正则如 `a|b|c` 检索），命中节点后用 `dag info` 查看详情与直接依赖，需要时按路径读 `spec.md`。同时执行 `cycle list` 和 `cycle current`，确认在跑的线；`dag list` 行尾标 `unassigned` 的是还没有任何线认领的工作，标 `in flight` 的是已经在某条线手里。
 6. 开规划前先浏览脑洞池：`spark list` 看还有哪些 `open` 想法停泊在图外（`spark list --status promoted` 可回看已转化的），本轮目标相关的先挑出来，别重复造节点。
 
 用户已定过的全局/cycle 约束会随上下文注入，直接遵守，不要猜测。
@@ -62,13 +62,13 @@ disable-model-invocation: true
 
 ### 第三步：拆活、选路与归线
 
-需求对齐后，把工作拆成具体任务，连同「落笔前压缩」的结果整份呈现给用户一次性确认（价值、拆分/合并、依赖、执行路径、归线、`mode` 与 `weight`）。**涉及跨宿主时，确认项里必须附「节点/线 → 目标宿主 → 模型名称与 ID」分配表，并提示各平台配额彼此独立、未显式指定模型的跨宿主请求会被收件方的 `requireExplicitModel` 拒收。** 给出明确选项（如方案 A/B），不要表述为既成事实；用户打断说明讨论未结束，重新确认，不视为默许。
+需求对齐后，把工作拆成具体任务，连同「落笔前压缩」的结果整份呈现给用户一次性确认（价值、拆分/合并、依赖、执行路径、归线、`mode` 与 `weight`）。**涉及跨宿主路由时，确认项中须附「节点/线 → 目标宿主 → 模型名称与 ID」分配表，并提醒各平台配额相互独立：写进某个宿主那一格的模型只属于它，没写的宿主会用它自己的默认模型（默认哪台贵、哪台便宜由那台宿主自己说了算，所以要显式写清用贵模型的那几格）。** 给出明确选项（如方案 A/B），不要表述为既成事实；用户打断说明讨论未结束，重新确认，不视为默许。
 
 拆活时核对四件事：
 - **价值**：是否必要，能否带来目标体验。
 - **与已有节点的关系**：判断是否同属某特性、存在先后顺序、共享前置或完全独立；「独立」必须经过核查再下结论。
 - **依赖边**：基于图、文档与实际工作区推断前后置。**改动同一批文件的两个节点必须连先后边**（并行节点同时写同一组文件会互相覆盖或在 worktree 合回时冲突）。重叠判断以实际落盘文件集为准，不确定时派 subagent 查清，不凭 spec 印象猜。**分工原则**：文件冲突靠加边解决，不靠调低 `parallel` 规避；若多个节点两两冲突无法成无环图，说明应合并为一个节点。
-- **归线（cycle）**：归属是显式的——只有被线染进 `nodes` 子图的节点才会被调度，且一个未完成节点同一时刻只归属一条线。给出两个选项让用户选——收编进已有线（`cycle add <line> <node…>`；建节点时就入线用 `dag add <title> --cycle <line>`；`hold <node> --cycle <line>` 则染色加认领一步到位），或新开一条线（`cycle start <slug> --nodes <ids>`，见 [`docs/cycle-launch.md`](docs/cycle-launch.md)）。**是否复用旧线只能由用户决定**。若第一步 `dag list` 中出现了带 `"unassigned": true` 的未归属节点，也一并摆到用户面前，请用户拍板归入已有线、新开线或废弃/搁置。
+- **归线（cycle）**：归属是显式的——只有被线染进 `nodes` 子图的节点才会被调度，且一个未完成节点同一时刻只归属一条线。给出两个选项让用户选——收编进已有线（`cycle add <line> <node…>`；建节点时就入线用 `dag add <title> --cycle <line>`；`hold <node> --cycle <line>` 则染色加认领一步到位），或新开一条线（`cycle start <slug> --nodes <ids>`，见 [`docs/cycle-launch.md`](docs/cycle-launch.md)）。**是否复用旧线只能由用户决定**。若第一步 `dag list` 中出现了行尾标 `unassigned` 的未归属节点，也一并摆到用户面前，请用户拍板归入已有线、新开线或废弃/搁置。
 - **接手已停泊的脑洞**：本轮要做的想法已经在脑洞池里（第一步 `spark list` 见过），节点落定后记下它变成了什么：归到具体节点的用 `spark promote <id> --node <node-id>`，整条线一起接手的用 `spark promote <id> --cycle <线名>`；一次规划接手多个脑洞，就逐个 promote，让每个脑洞都留下自己的来源。脑洞池只记这条关联，图本身仍然只由 `dag` / `cycle` 改。
 
 #### 为每项任务选路
@@ -108,7 +108,7 @@ disable-model-invocation: true
 管线命令统一经 `superworker` 工具调用（传 `word`、`args`，查手册传 `help: true`）。互不依赖的调用可在同一条消息中批量发出，按顺序执行并返回。命令参数以 `dag --help` 为准。
 
 **执行「现在就做」的任务：**
-先按 [`shared/superworker/subagents.md`](shared/superworker/subagents.md) 检查并发上限，再派 subagent 执行。**subagent 只改文件，不提交**，统一在第五步提交。常见类型包括：文档追平现状（仅当 `config describe` 的 `guides:` 返回 `doc-sync` 角色卡时适用，按该路径角色卡执行，只写已实现的 ground truth）、非行为性小改、一次性可行性探针、现状盘点/问题复现、仓库卫生清理、`config set` 写入、记录发现的债、选型对比并回填 spec。
+先按 [`shared/superworker/subagents.md`](shared/superworker/subagents.md) 检查并发上限，再派 subagent 执行。**subagent 只改文件，不提交**，统一在第五步提交。常见类型包括：文档追平现状（仅当 `code = on` 且 `doc_sync = on` 时适用，按 `guides:` 中 `code.md` 同目录下的 `doc-sync.md` 角色卡执行，只写已实现的 ground truth）、非行为性小改、一次性可行性探针、现状盘点/问题复现、仓库卫生清理、`config set` 写入、记录发现的债、选型对比并回填 spec。
 
 **新增节点（写文件前先读 [`docs/node-spec.md`](docs/node-spec.md)）：**
 1. **标题自描述**：脱离文档也能看懂，禁用「方向 X」「第 X 部分」等内部编号。
@@ -136,7 +136,7 @@ disable-model-invocation: true
 
 ## 查询模式
 
-查询图结构、就绪状态或节点详情时，使用 `dag` 查询命令（`dag list` 按 urgency×importance 排序未完成节点、不列 `completed` 历史——看历史用 `--all` 或 `--status completed`；定位节点优先 `dag search`，看详情用 `dag info`，看内容再读 `spec.md`）。提炼关键信息作答，不要直接 dump 原始 JSON。
+查询图结构、就绪状态或节点详情时，使用 `dag` 查询命令（`dag list` 按状态分组列未完成节点、组内按 urgency×importance 排序、不列 `completed` 历史——看历史用 `--all` 或 `--status completed`；定位节点优先 `dag search`，看详情用 `dag info`，看内容再读 `spec.md`）。提炼关键信息作答，不要直接 dump 原始 JSON。
 
 ## 边界
 

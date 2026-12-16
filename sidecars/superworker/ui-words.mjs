@@ -74,6 +74,7 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
     const disabled = await disabledOf()
     return engine.open(root, {
       pluginsDir,
+      drivingHost: 'antigravity',
       ...(homeDir !== undefined ? { homeDir } : {}),
       ...(disabled.length > 0 ? { disabledPlugins: disabled } : {}),
     })
@@ -196,9 +197,25 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
         const declared = await this.declaredKnobs()
         const entries = {}
         for (const [key, reading] of Object.entries(listed)) {
+          const normalizeLayer = (src) => (src === 'builtin' ? 'default' : src === 'node' ? null : src)
+          const rawValue = reading.value
+          const value = rawValue === null || rawValue === undefined
+            ? '-'
+            : typeof rawValue === 'object' && !Array.isArray(rawValue)
+              ? rawValue
+              : String(rawValue)
+          let sources
+          if (reading.sources !== undefined && reading.sources !== null && typeof reading.sources === 'object') {
+            sources = {}
+            for (const [host, src] of Object.entries(reading.sources)) {
+              const mapped = normalizeLayer(src)
+              if (mapped !== null) sources[host] = mapped
+            }
+          }
           const entry = {
-            value: reading.value === null || reading.value === undefined ? '-' : String(reading.value),
-            layer: reading.source === 'builtin' ? 'default' : reading.source === 'node' ? null : reading.source,
+            value,
+            layer: normalizeLayer(reading.source),
+            ...(sources !== undefined ? { sources } : {}),
           }
           const knob = declared[key]
           entries[key] = knob === undefined
@@ -266,15 +283,16 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
     },
 
     /** Take one setting off exactly the named layer, so the next layer shows through. */
-    async unsetConfig(root, layer, cycle, key) {
+    async unsetConfig(root, layer, cycle, key, host) {
       const named = typeof key === 'string' ? key : ''
       if (named.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'key' }
-      if (layer === 'global') return this.run(globalRootOf(root), ['config', 'unset', named, '--global'])
+      const hostArgs = typeof host === 'string' && host.length > 0 ? ['--host', host] : []
+      if (layer === 'global') return this.run(globalRootOf(root), ['config', 'unset', named, '--global', ...hostArgs])
       if (layer === 'cycle') {
         if (typeof cycle !== 'string' || cycle.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'cycle' }
-        return this.run(root, ['config', 'unset', named, '--cycle', cycle])
+        return this.run(root, ['config', 'unset', named, '--cycle', cycle, ...hostArgs])
       }
-      return this.run(root, ['config', 'unset', named])
+      return this.run(root, ['config', 'unset', named, ...hostArgs])
     },
 
     /**
