@@ -146,6 +146,13 @@ if (args[0] === 'new-conversation') {
     assert.equal(records[0].cwd.toLowerCase(), projectDir.toLowerCase())
     assert.deepEqual(records[0].args, ['new-conversation', '--model=flash', 'build phase'])
     assert.deepEqual(records[1].args, ['send-message', '11111111-2222-3333-4444-555555555555', 'continue'])
+
+    await executor.create({ project: projectDir, prompt: 'route build', model: 'google/gemini-4-hydrogen-medium' })
+    const afterRoute = (await readFile(logFile, 'utf8'))
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line))
+    assert.deepEqual(afterRoute[2].args, ['new-conversation', '--model=gemini-4-hydrogen-medium', 'route build'])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -81,11 +81,12 @@ const FALLBACK_TIER_ALIASES = [
   { id: 'pro', label: 'Pro (alias)', group: 'Alias' },
 ]
 const FALLBACK_ALIAS_BY_ID = new Map(FALLBACK_TIER_ALIASES.map((entry) => [entry.id, entry.label]))
-const NON_TEXT_MODEL_ID_PATTERN = /^MODEL_(?:CHAT|TAB|AUTOCOMPLETE|EMBED|IMAGE)_/i
+const NON_TEXT_MODEL_ID_PATTERN = /^(?:MODEL_(?:CHAT|TAB|AUTOCOMPLETE|EMBED|IMAGE)_|tab_)/i
 const PROVIDER_GROUP_NAMES = {
   GOOGLE: 'Google',
   GOOGLE_GEMINI: 'Google',
   ANTHROPIC: 'Anthropic',
+  ANTHROPIC_VERTEX: 'Anthropic',
   OPENAI: 'OpenAI',
   DEEPSEEK: 'DeepSeek',
 }
@@ -282,6 +283,46 @@ function parseAvailableModelsPayload(resp, configuredDefault) {
     defaultModel = { id: defaultId, label: matched?.label ?? FALLBACK_ALIAS_BY_ID.get(defaultId) ?? defaultId }
   }
   return { defaultModel, models, complete: true }
+}
+
+function providerSlugOf(label) {
+  const slug = String(label ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return slug.length > 0 ? slug : 'antigravity'
+}
+
+/**
+ * Convert a `/models` catalog snapshot into the UI settings `ModelRoute[]` shape
+ * (`{ provider, model, name, providerName }`), preserving catalog order and provider grouping.
+ */
+export function modelRoutesFromCatalog(catalog) {
+  const entries = Array.isArray(catalog?.models) ? catalog.models : []
+  const routes = []
+  const seen = new Set()
+  for (const entry of entries) {
+    const rawId = nonEmptyString(entry?.id)
+    if (rawId === null) continue
+    const slash = rawId.indexOf('/')
+    const groupLabel = nonEmptyString(entry?.group)
+    const providerName = groupLabel ?? 'Antigravity'
+    const provider = slash > 0 && slash < rawId.length - 1
+      ? rawId.slice(0, slash)
+      : providerSlugOf(groupLabel === 'Alias' ? 'antigravity' : providerName)
+    const model = slash > 0 && slash < rawId.length - 1 ? rawId.slice(slash + 1) : rawId
+    const key = `${provider}/${model}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    routes.push({
+      provider,
+      model,
+      name: nonEmptyString(entry?.label) ?? model,
+      providerName: groupLabel === 'Alias' ? 'Antigravity' : providerName,
+    })
+  }
+  return routes
 }
 
 /**

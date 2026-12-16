@@ -6,7 +6,7 @@ import https from 'node:https'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseLsAddressEnv } from './control-plane.mjs'
+import { createModelCatalogReader, modelRoutesFromCatalog, parseLsAddressEnv } from './control-plane.mjs'
 import { projectKeyOf, nowSeconds } from './registry.mjs'
 import { createRecordReader } from './ui-reading.mjs'
 import { createWordsFace } from './ui-words.mjs'
@@ -283,7 +283,7 @@ function runningFromRunState(runState) {
   return undefined
 }
 
-export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir, listConversations, onPrefWrite }) {
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir, listConversations, modelsCatalogOf, onPrefWrite }) {
   const projectsDir = agProjectsDir !== undefined
     ? agProjectsDir
     : homeDir !== undefined
@@ -318,6 +318,9 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
 
   const reader = createRecordReader({ vendorRoot })
   const words = createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf })
+  const readModelsCatalog = typeof modelsCatalogOf === 'function'
+    ? modelsCatalogOf
+    : createModelCatalogReader({ env: process.env })
   const doors = createSessionDoors({ vendorRoot, executor, registry, homeDir, pluginsDir: words.pluginsDir, prefsOf })
   const uiVendorRoot = join(dirname(vendorRoot), 'superworker-ui')
   const appJs = createStaticFile(join(uiVendorRoot, 'superworker-ui.js'))
@@ -507,6 +510,14 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
             : layer === 'cycle'
               ? await words.readLineConfig(root, cycle ?? '')
               : await words.readConfig(root)
+          if (reading?.ok) {
+            try {
+              const routes = modelRoutesFromCatalog(await readModelsCatalog())
+              return ok({ config: { ...reading, routes } })
+            } catch {
+              return ok({ config: reading })
+            }
+          }
           return ok({ config: reading })
         }
         if (method !== 'POST') return fail(405, 'method_not_allowed')

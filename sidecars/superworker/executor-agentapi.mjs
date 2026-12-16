@@ -229,7 +229,9 @@ export function createAgentApiExecutor(options = {}) {
     name: 'agentapi',
     async create({ project, prompt, model }) {
       const args = ['new-conversation']
-      const effectiveModel = nonEmptyString(model) ?? resolveDefaultModel()
+      const rawModel = nonEmptyString(model) ?? resolveDefaultModel()
+      const slash = rawModel !== null ? rawModel.indexOf('/') : -1
+      const effectiveModel = slash > 0 && slash < rawModel.length - 1 ? rawModel.slice(slash + 1) : rawModel
       if (effectiveModel !== null) args.push(`--model=${effectiveModel}`)
       const promptText = promptOf(prompt)
       args.push(promptText)

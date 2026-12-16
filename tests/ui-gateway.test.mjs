@@ -584,3 +584,49 @@ test('GET /api/ui/sessions merges LS conversations and registry sessions into Ov
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('GET /api/ui/config attaches ModelRoute[] from modelsCatalogOf across project, cycle, and global layers', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-routes-'))
+  const { project, engine } = await workspaceOf(root, 'routes')
+  const node = await engine.ledger.dag.add({ title: 'route probe' })
+  await engine.ledger.cycles.start({ id: 'demo', title: 'Demo', nodes: [node.id] })
+
+  const gateway = createUiGateway({
+    vendorRoot: VENDOR_ROOT,
+    dataDir: join(root, 'data'),
+    homeDir: join(root, 'home'),
+    registry: { all: () => [], get: () => null },
+    executor: {},
+    modelsCatalogOf: async () => ({
+      defaultModel: null,
+      models: [
+        { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)', group: 'Anthropic' },
+        { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)', group: 'Google' },
+        { id: 'flash', label: 'Flash (alias)', group: 'Alias' },
+      ],
+      complete: true,
+    }),
+  })
+
+  try {
+    const expectedRoutes = [
+      { provider: 'anthropic', model: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)', providerName: 'Anthropic' },
+      { provider: 'google', model: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', providerName: 'Google' },
+      { provider: 'antigravity', model: 'flash', name: 'Flash (alias)', providerName: 'Antigravity' },
+    ]
+    for (const search of [
+      new URLSearchParams({ root: project, layer: 'project' }),
+      new URLSearchParams({ root: project, layer: 'cycle', cycle: 'demo' }),
+      new URLSearchParams({ root: '', layer: 'global' }),
+    ]) {
+      const res = await gateway.handle('GET', '/api/ui/config', search, '', undefined)
+      assert.equal(res.status, 200)
+      const body = JSON.parse(res.body)
+      assert.equal(body.ok, true)
+      assert.equal(body.config.ok, true)
+      assert.deepEqual(body.config.routes, expectedRoutes)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

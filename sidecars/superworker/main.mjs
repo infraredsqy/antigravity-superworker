@@ -202,7 +202,7 @@ function serve(server, handle) {
  * The native Web UI face, shared by both roads: the page a webview renders and the page a test
  * reads are the same bytes, whichever server answers.
  */
-function uiGatewayOf(config, registry, executor, conduct, onPrefWrite) {
+function uiGatewayOf(config, registry, executor, conduct, modelsCatalogOf, onPrefWrite) {
   return createUiGateway({
     vendorRoot: config.vendorRoot,
     dataDir: config.dataDir,
@@ -210,6 +210,7 @@ function uiGatewayOf(config, registry, executor, conduct, onPrefWrite) {
     executor,
     conduct,
     packageRoot: PACKAGE_ROOT,
+    modelsCatalogOf,
     onPrefWrite,
   })
 }
@@ -407,6 +408,7 @@ async function main() {
     return op
   }
 
+  const modelsCatalogOf = createModelCatalogReader({ env: process.env, defaultModelOf })
   const handle = createRequestHandler({
     token,
     protocolVersion: config.protocolVersion,
@@ -416,7 +418,7 @@ async function main() {
     defaultModelOf,
     inboundEnabledOf: () => inboundEnabled,
     requireExplicitModelOf: () => readRequireExplicitModelPrefSync(config.dataDir),
-    modelsCatalogOf: createModelCatalogReader({ env: process.env, defaultModelOf }),
+    modelsCatalogOf,
     readProjectRecords: engine.readProjectRecords,
     startedAtMs,
     shutdown: () => shutdown(0),
@@ -466,7 +468,7 @@ async function main() {
   // The native Web UI: the host's road when it asks for it (`ANTIGRAVITY_SIDECAR_WEB_PORT`),
   // the zero-dependency loopback road when it cannot — the control plane above keeps its own
   // port, token and discovery file either way.
-  const gateway = uiGatewayOf(config, registry, executor, conduct, async (field, value) => {
+  const gateway = uiGatewayOf(config, registry, executor, conduct, modelsCatalogOf, async (field, value) => {
     if (field === 'inboundDoor') await setInboundDoor(value !== false)
   })
   if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
