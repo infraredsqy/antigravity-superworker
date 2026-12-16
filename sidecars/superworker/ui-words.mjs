@@ -197,7 +197,7 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
         const entries = {}
         for (const [key, reading] of Object.entries(listed)) {
           const entry = {
-            value: String(reading.value),
+            value: reading.value === null || reading.value === undefined ? '-' : String(reading.value),
             layer: reading.source === 'builtin' ? 'default' : reading.source === 'node' ? null : reading.source,
           }
           const knob = declared[key]

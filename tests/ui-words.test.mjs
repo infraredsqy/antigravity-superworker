@@ -108,6 +108,8 @@ test('settings read off the engine chain and write through the words layer, laye
     const wide = await words.readConfig(project)
     assert.equal(wide.ok, true)
     assert.equal(wide.entries.code.layer, 'project', 'init lands the preset fields on the project layer')
+    assert.equal(wide.entries.model.value, '-', 'unset model reports "-" so the UI draws the unset placeholder instead of "null"')
+    assert.equal(wide.entries.host.value, '-', 'unset host reports "-" so the UI draws the unset placeholder instead of "null"')
     assert.ok(Array.isArray(wide.entries.code.layers) && wide.entries.code.layers.includes('global'), 'the declaration rides the entry')
     assert.ok(wide.preset, 'the preset standing rides the project door')
 
