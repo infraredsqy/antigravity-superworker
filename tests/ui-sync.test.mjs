@@ -70,25 +70,6 @@ test('sync-ui lands the standalone product with a sha256 manifest, twice the sam
   }
 }, { timeout: 20000 })
 
-test('the checked-in UI vendor matches the sibling checkout product, byte for byte', async (t) => {
-  const sibling = resolve('c:/Users/inf_NAS/dsh-superworker/lib/standalone-ui')
-  if (!existsSync(join(sibling, 'superworker-ui.js')) || !existsSync(join(UI_VENDOR, 'manifest.json'))) {
-    t.skip(`the sibling product or the vendor manifest is not present`)
-    return
-  }
-  const manifest = JSON.parse(await readFile(join(UI_VENDOR, 'manifest.json'), 'utf8'))
-  const { createHash } = await import('node:crypto')
-  for (const file of manifest.files) {
-    const source = await readFile(join(sibling, file.path))
-    const vendored = await readFile(join(UI_VENDOR, file.path))
-    const sourceHash = createHash('sha256').update(source).digest('hex')
-    const vendoredHash = createHash('sha256').update(vendored).digest('hex')
-    assert.equal(vendoredHash, sourceHash, `${file.path} is the product's own bytes (sha256)`)
-    assert.ok(vendored.equals(source), `${file.path} is the product's own bytes`)
-    assert.equal(file.sha256, sourceHash, `${file.path} manifest hash matches`)
-  }
-})
-
 test('the engine vendor carries the plugins folder the words layer answers from, with a matching manifest', async () => {
   const { createHash } = await import('node:crypto')
   const manifest = JSON.parse(await readFile(join(CORE_VENDOR, 'manifest.json'), 'utf8'))

@@ -570,7 +570,6 @@ export function createRequestHandler(ctx) {
           pid: process.pid,
           host: 'antigravity',
           modelFormat: '<model_id | flash_lite | flash | pro>',
-          modelExample: 'flash',
           defaultModel,
           capabilities: ['models'],
           requireExplicitModel: requireExplicitModelOf() !== false,
