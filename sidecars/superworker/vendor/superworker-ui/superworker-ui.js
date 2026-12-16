@@ -14049,7 +14049,7 @@ var SuperworkerUI = (function(exports) {
 		"config.row.parallel.name": "Default pipeline concurrency",
 		"config.row.parallel.caption": "Concurrency a pipeline inherits when it states none of its own",
 		"config.row.when_shelved.name": "Default on undelivered node",
-		"config.row.when_shelved.caption": "Policy a pipeline inherits when it states none: pause for review (stop) or shelve and continue (continue)",
+		"config.row.when_shelved.caption": "Default policy when a node is undelivered; a pipeline inherits this when it states none",
 		"config.row.issue_repair.name": "Auto-repair issues",
 		"config.row.issue_repair.caption": "Insert a repair node when the issue pool exceeds its limit",
 		"config.row.issue_pool.name": "Auto-insert issue repair node",
@@ -14073,15 +14073,17 @@ var SuperworkerUI = (function(exports) {
 		"config.row.split_line_threshold.name": "File line threshold",
 		"config.row.split_line_threshold.caption": "A changed source file must reach this line count before a split evaluation is inserted",
 		"config.row.model.name": "Local model",
-		"config.row.model.caption": "Model this project’s pipelines run on the local DSH; leave blank to follow DSH’s own default model. Another harness’s model is its own to record — this host does not decide it",
+		"config.row.model.caption": "Model this project’s pipelines run on the local DSH; applies to this host only, leaving other harnesses independent",
+		"config.row.model.caption.antigravity": "Model this project’s pipelines run on the local Antigravity; applies to this host only, leaving other harnesses independent",
 		"config.row.host.name": "Dispatch host",
 		"config.row.host.caption": "Default execution harness for this project (such as dsh or antigravity); leave blank to use the driving host. This one follows the machine and is never written into the project file",
 		"config.line.row.when_shelved.name": "On undelivered node",
-		"config.line.row.when_shelved.caption": "Pause the pipeline for review (stop) or shelve the node and continue (continue)",
+		"config.line.row.when_shelved.caption": "Policy when a node is undelivered on this pipeline; leave blank to inherit project setting",
 		"config.line.row.parallel.name": "Pipeline concurrency",
 		"config.line.row.parallel.caption": "Maximum number of nodes and sessions this pipeline runs concurrently; leave blank to inherit the project or global setting",
 		"config.line.row.model.name": "Local model",
 		"config.line.row.model.caption": "Model this pipeline’s sessions run on the local DSH; leave blank to inherit the project setting",
+		"config.line.row.model.caption.antigravity": "Model this pipeline’s sessions run on the local Antigravity; leave blank to inherit the project setting",
 		"config.line.row.host.name": "Pipeline host",
 		"config.line.row.host.caption": "Execution harness for this pipeline (such as dsh or antigravity); leave blank to use the driving host",
 		"config.model.inherit": "Inherit the project setting",
@@ -14594,7 +14596,7 @@ var SuperworkerUI = (function(exports) {
 		"config.row.parallel.name": "管线默认并发数",
 		"config.row.parallel.caption": "管线未单独设置并发宽度时继承此值",
 		"config.row.when_shelved.name": "节点未交付默认处理",
-		"config.row.when_shelved.caption": "管线未单独设置时继承此值：停手等待（stop）或搁置后继续（continue）",
+		"config.row.when_shelved.caption": "节点未能交付时管线的默认处理方式，管线未单独设置时继承此值",
 		"config.row.issue_repair.name": "问题池自动修复",
 		"config.row.issue_repair.caption": "问题池超限时自动插入修复节点，关闭则不触发",
 		"config.row.issue_pool.name": "问题池超限自动修复",
@@ -14618,15 +14620,17 @@ var SuperworkerUI = (function(exports) {
 		"config.row.split_line_threshold.name": "文件行数阈值",
 		"config.row.split_line_threshold.caption": "改动过的源码文件达到该行数才触发拆分评估",
 		"config.row.model.name": "本机模型",
-		"config.row.model.caption": "本项目各管线在本机 DSH 上使用的模型；留空则沿用 DSH 自己的默认模型。别的宿主用哪个模型由它自己记，本机不替它决定",
+		"config.row.model.caption": "本项目各管线在本机 DSH 上使用的模型，仅对本机生效，其余宿主各自独立配置",
+		"config.row.model.caption.antigravity": "本项目各管线在本机 Antigravity 上使用的模型，仅对本机生效，其余宿主各自独立配置",
 		"config.row.host.name": "默认执行宿主",
 		"config.row.host.caption": "本项目各管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则由当前驱动宿主负责；这一项跟机器走，不写进项目文件",
 		"config.line.row.when_shelved.name": "节点未交付处理",
-		"config.line.row.when_shelved.caption": "节点未交付时，管线暂停等待（stop）或搁置后继续（continue）",
+		"config.line.row.when_shelved.caption": "该管线内节点未能交付时的处理方式，留空则继承项目配置",
 		"config.line.row.parallel.name": "管线最大并发数",
 		"config.line.row.parallel.caption": "该管线同时执行的最大节点与会话数量，留空则继承项目或全局配置",
 		"config.line.row.model.name": "本机模型",
 		"config.line.row.model.caption": "该管线的会话在本机 DSH 上使用的模型，留空则继承项目配置",
+		"config.line.row.model.caption.antigravity": "该管线的会话在本机 Antigravity 上使用的模型，留空则继承项目配置",
 		"config.line.row.host.name": "指定宿主",
 		"config.line.row.host.caption": "该管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则沿用当前驱动宿主",
 		"config.model.inherit": "继承项目配置",
@@ -16544,10 +16548,15 @@ var SuperworkerUI = (function(exports) {
 	function configPageOf(scope, entries) {
 		return scope === "line" ? linePageOf(entries) : projectPageOf(entries);
 	}
-	function rowWords(t, row) {
+	const MODEL_ANTIGRAVITY_CAPTIONS = {
+		"config.row.model.caption": "config.row.model.caption.antigravity",
+		"config.line.row.model.caption": "config.line.row.model.caption.antigravity"
+	};
+	function rowWords(t, row, host = "dsh") {
+		const captionKey = host === "antigravity" ? MODEL_ANTIGRAVITY_CAPTIONS[row.caption] ?? row.caption : row.caption;
 		return {
 			name: row.name === null ? row.key : t(row.name),
-			caption: t(row.caption)
+			caption: t(captionKey)
 		};
 	}
 	function routeGroupsOf(routes) {
@@ -16579,43 +16588,43 @@ var SuperworkerUI = (function(exports) {
 		}
 		return groups;
 	}
-	function routeMapOf(entry) {
+	function routeMapOf(entry, localHost = "dsh") {
 		const held = entry?.value;
 		if (held === null || held === void 0) return {};
 		if (typeof held === "string") {
 			if (held.length === 0 || unstated(held)) return {};
-			return { ["dsh"]: held };
+			return { [localHost]: held };
 		}
 		if (typeof held !== "object") return {};
 		const out = {};
 		for (const [host, route] of Object.entries(held)) if (typeof route === "string" && route.length > 0) out[host] = route;
 		return out;
 	}
-	function modelHostOf(entries, scope) {
-		if (scope !== "line") return "dsh";
+	function modelHostOf(entries, scope, localHost = "dsh") {
+		if (scope !== "line") return localHost;
 		const held = configText(entries["host"]);
-		return held.length === 0 || unstated(held) ? "dsh" : held;
+		return held.length === 0 || unstated(held) ? localHost : held;
 	}
-	function routeOfHost(entry, host) {
-		return routeMapOf(entry)[host] ?? "";
+	function routeOfHost(entry, host, localHost = "dsh") {
+		return routeMapOf(entry, localHost)[host] ?? "";
 	}
 	function withRouteOfHost(host, route) {
 		return JSON.stringify({ [host]: route });
 	}
-	function routesOfferableFor(host) {
-		return host === "dsh";
+	function routesOfferableFor(host, localHost = "dsh") {
+		return host === localHost;
 	}
-	function routeStatedOn(entry, scope, host, globalEntry) {
+	function routeStatedOn(entry, scope, host, globalEntry, localHost = "dsh") {
 		if (entry === void 0) return false;
 		const stated = sourceOfHost(entry, host);
 		if (scope === "line" ? stated !== "cycle" : stated !== "project") return false;
-		const held = routeOfHost(entry, host);
+		const held = routeOfHost(entry, host, localHost);
 		if (held.length === 0) return false;
-		if (scope === "project" && globalEntry !== void 0 && routeOfHost(globalEntry, host) === held) return false;
+		if (scope === "project" && globalEntry !== void 0 && routeOfHost(globalEntry, host, localHost) === held) return false;
 		return true;
 	}
-	function routeState(entry, routes, host = "dsh") {
-		const held = routeOfHost(entry, host);
+	function routeState(entry, routes, host = "dsh", localHost = host) {
+		const held = routeOfHost(entry, host, localHost);
 		if (held.length === 0) return {
 			value: "",
 			unset: true,
@@ -20842,6 +20851,7 @@ var SuperworkerUI = (function(exports) {
 	};
 	function ConfigPane(props) {
 		const { port, sessionId, workspaceRoot, noNodes, active, cycles, disabledPlugins = [], width, onWidth, onWidthCommit, includeGlobal = false } = props;
+		const panelHost = props.host ?? "dsh";
 		const t = useT();
 		const [load, setLoad] = import_react.useState({ phase: "loading" });
 		const [scope, setScope] = import_react.useState(includeGlobal && noNodes ? "global" : "project");
@@ -21088,6 +21098,7 @@ var SuperworkerUI = (function(exports) {
 			entries,
 			globalEntries,
 			routes,
+			host: panelHost,
 			revision: tick,
 			scope: projectScope,
 			pendingKeys,
@@ -21097,6 +21108,7 @@ var SuperworkerUI = (function(exports) {
 			entries,
 			globalEntries,
 			routes,
+			host: panelHost,
 			revision: tick,
 			scope: projectScope,
 			pendingKeys,
@@ -21157,6 +21169,7 @@ var SuperworkerUI = (function(exports) {
 			entries: props.entries,
 			globalEntry: props.globalEntries?.[row.key],
 			routes: props.routes,
+			host: props.host,
 			revision: props.revision,
 			idPrefix: "cfg-note",
 			scope: props.scope,
@@ -21218,6 +21231,7 @@ var SuperworkerUI = (function(exports) {
 			entries: props.entries,
 			globalEntry: props.globalEntries?.[switchRow.key],
 			routes: props.routes,
+			host: props.host,
 			revision: props.revision,
 			idPrefix: "cfg-note",
 			scope: props.scope,
@@ -21229,6 +21243,7 @@ var SuperworkerUI = (function(exports) {
 			entries: props.entries,
 			globalEntry: props.globalEntries?.[limitRow.key],
 			routes: props.routes,
+			host: props.host,
 			revision: props.revision,
 			idPrefix: "cfg-note",
 			scope: props.scope,
@@ -21289,6 +21304,7 @@ var SuperworkerUI = (function(exports) {
 			entries: props.entries,
 			globalEntry: props.globalEntries?.[row.key],
 			routes: props.routes,
+			host: props.host,
 			revision: props.revision,
 			idPrefix: "cfg-note",
 			scope: props.scope,
@@ -21300,6 +21316,7 @@ var SuperworkerUI = (function(exports) {
 			entries: props.entries,
 			globalEntries: props.globalEntries,
 			routes: props.routes,
+			host: props.host,
 			revision: props.revision,
 			scope: props.scope,
 			pendingKeys: props.pendingKeys,
@@ -21317,6 +21334,7 @@ var SuperworkerUI = (function(exports) {
 			entries: props.entries,
 			globalEntry: props.globalEntries?.[row.key],
 			routes: props.routes,
+			host: props.host,
 			revision: props.revision,
 			idPrefix: "cfg-note",
 			scope: props.scope,
@@ -21328,6 +21346,7 @@ var SuperworkerUI = (function(exports) {
 			entries: props.entries,
 			globalEntries: props.globalEntries,
 			routes: props.routes,
+			host: props.host,
 			revision: props.revision,
 			scope: props.scope,
 			pendingKeys: props.pendingKeys,
@@ -21344,6 +21363,7 @@ var SuperworkerUI = (function(exports) {
 			entries: props.entries,
 			globalEntry: props.globalEntries?.[row.key],
 			routes: props.routes,
+			host: props.host,
 			revision: props.revision,
 			idPrefix: "cfg-note",
 			scope: props.scope,
@@ -21354,15 +21374,16 @@ var SuperworkerUI = (function(exports) {
 	function Row(props) {
 		const t = useT();
 		const { row, entry, scope } = props;
+		const localHost = props.host;
 		const noteId = `${props.idPrefix}-${row.key}`;
-		const words = rowWords(t, row);
-		const modelHost = row.kind === "model" ? modelHostOf(props.entries, scope) : "dsh";
-		const overridden = row.kind === "model" ? routeStatedOn(entry, scope, modelHost, props.globalEntry) : overriddenOn(entry, scope, props.globalEntry);
+		const words = rowWords(t, row, localHost);
+		const modelHost = row.kind === "model" ? modelHostOf(props.entries, scope, localHost) : localHost;
+		const overridden = row.kind === "model" ? routeStatedOn(entry, scope, modelHost, props.globalEntry, localHost) : overriddenOn(entry, scope, props.globalEntry);
 		const gate = row.gate;
 		const disabled = gate !== void 0 || props.dimmed === true;
 		const nameClass = overridden ? " is-override" : "";
 		const pending = props.pending;
-		const offerRoutes = row.kind === "model" && routesOfferableFor(modelHost) && props.routes.length > 0;
+		const offerRoutes = row.kind === "model" && routesOfferableFor(modelHost, localHost) && props.routes.length > 0;
 		const control = import_react.createElement(import_react.Fragment, null, row.kind === "pick" ? import_react.createElement(Pick, {
 			row,
 			entry,
@@ -21388,6 +21409,7 @@ var SuperworkerUI = (function(exports) {
 			row,
 			entry,
 			host: modelHost,
+			localHost,
 			routes: props.routes,
 			noteId,
 			scope,
@@ -21398,6 +21420,7 @@ var SuperworkerUI = (function(exports) {
 			row,
 			entry,
 			host: modelHost,
+			localHost,
 			noteId,
 			overridden,
 			pending,
@@ -21457,7 +21480,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function ModelPick(props) {
 		const t = useT();
-		const held = routeState(props.entry, props.routes, props.host);
+		const held = routeState(props.entry, props.routes, props.host, props.localHost);
 		const groups = routeGroupsOf(props.routes);
 		return import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("select", {
 			"aria-label": rowWords(t, props.row).name,
@@ -21485,7 +21508,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function ModelText(props) {
 		const t = useT();
-		const held = routeOfHost(props.entry, props.host);
+		const held = routeOfHost(props.entry, props.host, props.localHost);
 		const [draft, setDraft] = import_react.useState(null);
 		import_react.useEffect(() => setDraft(null), [held]);
 		const value = draft ?? held;
@@ -23801,7 +23824,8 @@ var SuperworkerUI = (function(exports) {
 			onWidth: setCfgWidth,
 			onWidthCommit: (px) => rememberView("configWidth", px),
 			includeGlobal: props.includeGlobalSettings,
-			prefs: props.prefs
+			prefs: props.prefs,
+			host
 		}))) : props.includeGlobalSettings === true && effectiveTab === "config" ? import_react.createElement("div", { className: "superworker-stage" }, import_react.createElement("div", {
 			className: "superworker-frame is-fill",
 			id: "frame"
@@ -23818,7 +23842,8 @@ var SuperworkerUI = (function(exports) {
 			onWidth: setCfgWidth,
 			onWidthCommit: (px) => rememberView("configWidth", px),
 			includeGlobal: true,
-			prefs: props.prefs
+			prefs: props.prefs,
+			host
 		}))) : import_react.createElement("div", { className: "superworker-none" }, import_react.createElement("p", null, nothing), noRecord ? import_react.createElement(import_react.Fragment, null, import_react.createElement("button", {
 			type: "button",
 			className: "superworker-btn",
