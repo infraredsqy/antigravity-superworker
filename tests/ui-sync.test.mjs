@@ -81,8 +81,11 @@ test('the checked-in UI vendor matches the sibling checkout product, byte for by
   for (const file of manifest.files) {
     const source = await readFile(join(sibling, file.path))
     const vendored = await readFile(join(UI_VENDOR, file.path))
-    assert.deepEqual(vendored, source, `${file.path} is the product's own bytes`)
-    assert.equal(file.sha256, createHash('sha256').update(source).digest('hex'), `${file.path} manifest hash matches`)
+    const sourceHash = createHash('sha256').update(source).digest('hex')
+    const vendoredHash = createHash('sha256').update(vendored).digest('hex')
+    assert.equal(vendoredHash, sourceHash, `${file.path} is the product's own bytes (sha256)`)
+    assert.ok(vendored.equals(source), `${file.path} is the product's own bytes`)
+    assert.equal(file.sha256, sourceHash, `${file.path} manifest hash matches`)
   }
 })
 
