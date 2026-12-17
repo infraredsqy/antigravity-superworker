@@ -12,7 +12,7 @@ async function flushMicrotasks(rounds = 8) {
   }
 }
 
-async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetchImpl, toggleConversation }) {
+async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetchImpl, toggleConversation, defaultPrefs, prefFields, themeEnv }) {
   const source = await readFile(SHELL_PATH, 'utf8')
   let mountedProps = null
   const timers = new Set()
@@ -26,6 +26,7 @@ async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetch
         guideSeen: false,
         guideVersions: {},
         inboundDoor: true,
+        ...defaultPrefs,
       },
       /* The exported map still names the legacy view fields; DEFAULT_PREFS no longer holds them. */
       PANEL_PREF_FIELDS: {
@@ -43,6 +44,7 @@ async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetch
         guideVersions: 'guideVersions',
         configWidth: 'configWidth',
         inboundDoor: 'inboundDoor',
+        ...prefFields,
       },
       NO_WINDOWS: { kind: 'none' },
       mountSuperworkerPanel(props) {
@@ -55,17 +57,20 @@ async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetch
       onWorkspaceChange,
       ...(typeof toggleConversation === 'function' ? { ui: { toggleConversation } } : {}),
     },
+    ...(themeEnv?.windowProps ?? {}),
   }
 
   const context = {
     window: windowObj,
     document: {
       readyState: 'complete',
+      ...(themeEnv?.documentProps ?? {}),
       getElementById(id) {
         return id === 'superworker-root' ? { id } : null
       },
       addEventListener() {},
     },
+    ...(themeEnv?.MutationObserver ? { MutationObserver: themeEnv.MutationObserver } : {}),
     fetch: fetchImpl,
     encodeURIComponent,
     JSON,
@@ -417,4 +422,81 @@ test('shell wires openSession to window.sidecar.ui.toggleConversation and loads 
   })
   assert.ok(noUiSandbox.mounted)
   assert.equal(noUiSandbox.mounted.openSession, undefined)
+})
+
+test('prefsSource preserves mapStyle default and round-trips glow/plain writes', async (t) => {
+  const posted = []
+  const sandbox = await mountShellSandbox(t, {
+    defaultPrefs: { mapStyle: 'glow' },
+    prefFields: { mapStyle: 'mapStyle' },
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
+    fetchImpl: (path, init) => {
+      if (path === '/api/ui/prefs') {
+        if (init && init.method === 'POST') {
+          const payload = JSON.parse(init.body)
+          posted.push(payload)
+          return jsonResponse(200, { ok: true, doc: { [payload.field]: payload.value }, revision: posted.length + 1 })
+        }
+        return jsonResponse(200, { ok: true, doc: {}, revision: 1 })
+      }
+      if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })
+      return jsonResponse(404, { ok: false, error: 'not_found' })
+    },
+  })
+
+  assert.ok(sandbox.mounted)
+  const prefs = sandbox.mounted.prefs
+  assert.equal(prefs.getSnapshot().prefs.mapStyle, 'glow')
+  assert.equal(await prefs.write('mapStyle', 'plain'), true)
+  assert.deepEqual(posted, [{ field: 'mapStyle', value: 'plain' }])
+  assert.equal(prefs.getSnapshot().prefs.mapStyle, 'plain')
+})
+
+test('shell syncs data-ds-dark-theme on body from computed host background polarity and updates on theme change', async (t) => {
+  let bg = 'rgb(21, 21, 23)'
+  let prefersDark = false
+  let mediaListener = null
+  const observerCallbacks = []
+  const attrs = new Map()
+  const bodyEl = {
+    hasAttribute: (name) => attrs.has(name),
+    setAttribute: (name, value) => attrs.set(name, value),
+    removeAttribute: (name) => attrs.delete(name),
+  }
+  const htmlEl = { kind: 'html' }
+  const headEl = { kind: 'head' }
+
+  await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
+    fetchImpl: (path) => {
+      if (path === '/api/ui/prefs') return jsonResponse(200, { ok: true, doc: {}, revision: 0 })
+      if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })
+      return jsonResponse(404, { ok: false, error: 'not_found' })
+    },
+    themeEnv: {
+      documentProps: { body: bodyEl, documentElement: htmlEl, head: headEl },
+      windowProps: {
+        getComputedStyle: (el) => ({ backgroundColor: el === bodyEl ? bg : 'rgba(0, 0, 0, 0)' }),
+        matchMedia: () => ({
+          get matches() { return prefersDark },
+          addEventListener: (_event, fn) => { mediaListener = fn },
+        }),
+      },
+      MutationObserver: class {
+        constructor(cb) { observerCallbacks.push(cb) }
+        observe() {}
+      },
+    },
+  })
+
+  assert.equal(bodyEl.hasAttribute('data-ds-dark-theme'), true, 'dark computed background enables data-ds-dark-theme')
+
+  bg = 'rgb(246, 248, 252)'
+  for (const cb of observerCallbacks) cb()
+  assert.equal(bodyEl.hasAttribute('data-ds-dark-theme'), false, 'light computed background removes data-ds-dark-theme')
+
+  bg = 'rgba(0, 0, 0, 0)'
+  prefersDark = true
+  mediaListener?.()
+  assert.equal(bodyEl.hasAttribute('data-ds-dark-theme'), true, 'transparent background falls back to prefers-color-scheme')
 })
