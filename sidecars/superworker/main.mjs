@@ -10,6 +10,7 @@ import { createConductor } from './conductor.mjs'
 import { createModelCatalogReader, createRequestHandler } from './control-plane.mjs'
 import { createAgentApiExecutor } from './executor-agentapi.mjs'
 import { createUiGateway, readRequireExplicitModelPrefSync, serveUi } from './ui-gateway.mjs'
+import { DEFAULT_DISABLED_PLUGINS, disabledPluginsFromPrefs } from './ui-words.mjs'
 
 /**
  * The superworker sidecar's entry: a loopback-only, per-process-token HTTP control plane. At start
@@ -254,10 +255,9 @@ function disabledPluginsReader(dataDir) {
   return async () => {
     try {
       const parsed = JSON.parse(await readFile(file, 'utf8'))
-      const list = parsed?.fields?.disabledPlugins
-      return Array.isArray(list) ? list : []
+      return disabledPluginsFromPrefs(parsed?.fields)
     } catch {
-      return []
+      return [...DEFAULT_DISABLED_PLUGINS]
     }
   }
 }

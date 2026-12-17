@@ -119,9 +119,9 @@
       var live = true
       var lastVersion = null
       var push = function () {
-        refreshSessions()
-        return fetchFrame(workspaceRoot).then(
-          function (answer) {
+        return Promise.all([refreshSessions(), fetchFrame(workspaceRoot)]).then(
+          function (results) {
+            var answer = results[1]
             lastVersion = answer.version
             if (live) onFrame(answer.frame)
           },
@@ -547,7 +547,7 @@
     if (typeof document === 'undefined' || !document.body || typeof window.getComputedStyle !== 'function') return
     if (typeof MutationObserver === 'function') {
       var observer = new MutationObserver(syncThemePolarity)
-      var attrFilter = ['class', 'style', 'data-theme', 'data-color-theme']
+      var attrFilter = ['class', 'style', 'data-theme', 'data-color-theme', 'data-vscode-theme-kind', 'data-color-scheme']
       if (document.documentElement) observer.observe(document.documentElement, { attributes: true, attributeFilter: attrFilter })
       observer.observe(document.body, { attributes: true, attributeFilter: attrFilter })
       if (document.head) observer.observe(document.head, { childList: true, subtree: true, characterData: true })

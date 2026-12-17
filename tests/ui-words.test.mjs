@@ -287,3 +287,36 @@ test('machine-layer config and presets succeed when workspaceRoot is empty', asy
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('disabledPlugins defaults match DSH factory defaults and resetGlobalConfig clears disabled plugin global overrides', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-disabled-defaults-'))
+  let prefs = {}
+  const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home'), prefsOf: async () => prefs })
+  try {
+    // When ui-prefs.json omits disabledPlugins, review / file-split / test-audit stay disabled by default.
+    const defaultKnobs = await words.declaredKnobs()
+    assert.equal(defaultKnobs.review_auto, undefined, 'review starts disabled by default')
+    assert.equal(defaultKnobs.file_split, undefined, 'file-split starts disabled by default')
+    assert.equal(defaultKnobs.test_audit, undefined, 'test-audit starts disabled by default')
+    assert.ok(defaultKnobs.issue_pool, 'issue stays enabled by default')
+
+    // Enable test-audit, write a global override for one of its knobs, then disable test-audit again.
+    prefs = { disabledPlugins: [] }
+    const enabledKnobs = await words.declaredKnobs()
+    assert.ok(enabledKnobs.test_audit, 'explicit empty disabledPlugins enables all plugins')
+    const setGlobal = await words.setConfig('', 'global', undefined, 'test_seconds_limit', '42')
+    assert.equal(setGlobal.ok, true)
+
+    prefs = { disabledPlugins: ['review', 'file-split', 'test-audit'] }
+    const reset = await words.resetGlobalConfig('')
+    assert.equal(reset.ok, true)
+
+    // Re-enabling test-audit must show the factory default rather than the historical global override.
+    prefs = { disabledPlugins: [] }
+    const afterReset = await words.readGlobalConfig('')
+    assert.equal(afterReset.ok, true)
+    assert.notEqual(afterReset.entries.test_seconds_limit?.layer, 'global', 'resetGlobalConfig clears disabled plugins global overrides')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

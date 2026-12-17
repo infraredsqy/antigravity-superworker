@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { nowSeconds } from './registry.mjs'
+import { disabledPluginsFromPrefs } from './ui-words.mjs'
 
 /**
  * The session-opening doors: the one-click node session and the standing consult entrances
@@ -28,11 +29,7 @@ const CONSULT_PROMPTS = {
 export function createSessionDoors({ vendorRoot, executor, registry, homeDir, pluginsDir, prefsOf }) {
   const enginePromise = engineAt(vendorRoot)
 
-  const disabledOf = async () => {
-    const prefs = typeof prefsOf === 'function' ? await prefsOf() : null
-    const list = prefs?.disabledPlugins
-    return Array.isArray(list) ? list.filter((word) => typeof word === 'string' && word !== '') : []
-  }
+  const disabledOf = async () => disabledPluginsFromPrefs(typeof prefsOf === 'function' ? await prefsOf() : null)
 
   const track = async (root, result, prompt) => {
     if (registry !== undefined) {

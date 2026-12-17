@@ -500,3 +500,58 @@ test('shell syncs data-ds-dark-theme on body from computed host background polar
   mediaListener?.()
   assert.equal(bodyEl.hasAttribute('data-ds-dark-theme'), true, 'transparent background falls back to prefers-color-scheme')
 })
+
+test('port.watch awaits /api/ui/sessions before delivering frame so knownSessions is fresh', async (t) => {
+  let sessionsCalls = 0
+  let releaseDelayedSessions = null
+  const sandbox = await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
+    fetchImpl: (path) => {
+      if (path === '/api/ui/prefs') return jsonResponse(200, { ok: true, doc: {}, revision: 0 })
+      if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })
+      if (path === '/api/ui/sessions') {
+        sessionsCalls += 1
+        if (sessionsCalls === 1) {
+          return jsonResponse(200, { ok: true, sessions: { ids: [], byId: {} } })
+        }
+        return new Promise((resolve) => {
+          releaseDelayedSessions = () => resolve({
+            status: 200,
+            text: () => Promise.resolve(JSON.stringify({
+              ok: true,
+              sessions: {
+                ids: ['conv-fresh'],
+                byId: { 'conv-fresh': { id: 'conv-fresh', running: true } },
+              },
+            })),
+          })
+        })
+      }
+      if (path.startsWith('/api/ui/frame')) {
+        return jsonResponse(200, {
+          ok: true,
+          version: 'v1',
+          frame: { workspaceRoot: 'c:/Users/demo/dsh-superworker', at: 1, reading: { state: 'records' }, sessions: { notes: {} } },
+        })
+      }
+      return jsonResponse(404, { ok: false, error: 'not_found' })
+    },
+  })
+
+  assert.ok(sandbox.mounted)
+  let deliveredFrame = null
+  const stopWatch = sandbox.mounted.port.watch('antigravity', 'c:/Users/demo/dsh-superworker', (frame) => {
+    deliveredFrame = frame
+  })
+  t.after(stopWatch)
+  await flushMicrotasks()
+
+  assert.equal(deliveredFrame, null, 'frame waits until refreshSessions resolves')
+  assert.equal(typeof releaseDelayedSessions, 'function')
+  releaseDelayedSessions()
+  await flushMicrotasks()
+
+  assert.ok(deliveredFrame, 'frame delivered once refreshSessions settled')
+  assert.equal(sandbox.mounted.knownSessions.has('conv-fresh'), true)
+  assert.deepEqual([...sandbox.mounted.sessions.ids], ['conv-fresh'])
+})

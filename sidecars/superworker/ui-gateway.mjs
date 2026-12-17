@@ -291,6 +291,12 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
       : (process.env.SW_AG_PROJECTS_DIR ?? join(homedir(), '.gemini', 'config', 'projects'))
   const prefsFile = join(dataDir, 'ui-prefs.json')
   let prefsCache = null
+  let prefsQueue = Promise.resolve()
+  const enqueuePrefWrite = (task) => {
+    const run = prefsQueue.then(task, task)
+    prefsQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
   const prefsDoc = async () => {
     if (prefsCache !== null) return prefsCache
     const { readFile } = await import('node:fs/promises')
@@ -348,7 +354,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
       poolWeights: null,
       nodes: {}, cycles: [], instructions: [], issues: {}, sparks: {},
     },
-    sessions: { workspaceRoot: root, recordPath: '.superworker', state: 'missing', notes: {}, claims: {}, tickets: {}, alive: null },
+    sessions: { workspaceRoot: root, recordPath: '.superworker', state: 'missing', notes: {}, claims: {}, tickets: {}, relayFaults: {}, alive: null },
   })
 
   const writeRootOf = (body) => (typeof body.root === 'string' && body.root.length > 0 ? body.root : null)
@@ -491,12 +497,14 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         if (method !== 'POST') return fail(405, 'method_not_allowed')
         const field = typeof body.field === 'string' ? body.field : ''
         if (field.length === 0 || field.length > 64) return fail(400, 'invalid_body')
-        const doc = await prefsDoc()
-        doc.fields[field] = body.value === undefined ? null : body.value
-        doc.revision += 1
-        await savePrefs()
-        if (typeof onPrefWrite === 'function') await onPrefWrite(field, doc.fields[field])
-        return ok({ doc: doc.fields, revision: doc.revision })
+        return enqueuePrefWrite(async () => {
+          const doc = await prefsDoc()
+          doc.fields[field] = body.value === undefined ? null : body.value
+          doc.revision += 1
+          await savePrefs()
+          if (typeof onPrefWrite === 'function') await onPrefWrite(field, doc.fields[field])
+          return ok({ doc: doc.fields, revision: doc.revision })
+        })
       }
 
       case '/api/ui/config': {

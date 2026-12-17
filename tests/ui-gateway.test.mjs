@@ -129,6 +129,7 @@ test('the entry pages, the static half, and the theme bridge cover every token t
     assert.equal(JSON.parse(emptyRoot.body).version, 'empty')
     assert.equal(JSON.parse(emptyRoot.body).frame.reading.state, 'records')
     assert.deepEqual(Object.values(JSON.parse(emptyRoot.body).frame.reading.sources), ['missing', 'missing', 'missing', 'missing', 'missing'])
+    assert.deepEqual(JSON.parse(emptyRoot.body).frame.sessions.relayFaults, {})
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -632,6 +633,42 @@ test('GET /api/ui/config attaches ModelRoute[] from modelsCatalogOf across proje
       assert.equal(body.config.ok, true)
       assert.deepEqual(body.config.routes, expectedRoutes)
     }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('concurrent POST /api/ui/prefs writes serialize cleanly without losing fields or revisions', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-prefs-race-'))
+  const dataDir = join(root, 'data')
+  const gateway = createUiGateway({
+    vendorRoot: VENDOR_ROOT,
+    dataDir,
+    registry: null,
+    executor: fakeExecutor(),
+  })
+  const postPref = (field, value) =>
+    gateway.handle('POST', '/api/ui/prefs', new URLSearchParams(), JSON.stringify({ field, value }), undefined)
+      .then((res) => JSON.parse(res.body))
+
+  try {
+    const writes = await Promise.all([
+      postPref('disabledPlugins', ['review', 'file-split', 'test-audit']),
+      postPref('mapStyle', 'plain'),
+      postPref('inboundDoor', false),
+      postPref('requireExplicitModel', false),
+    ])
+    assert.equal(writes.every((body) => body.ok === true), true)
+    assert.deepEqual(writes.map((body) => body.revision), [1, 2, 3, 4])
+
+    const persisted = JSON.parse(await readFile(join(dataDir, 'ui-prefs.json'), 'utf8'))
+    assert.equal(persisted.revision, 4)
+    assert.deepEqual(persisted.fields, {
+      disabledPlugins: ['review', 'file-split', 'test-audit'],
+      mapStyle: 'plain',
+      inboundDoor: false,
+      requireExplicitModel: false,
+    })
   } finally {
     await rm(root, { recursive: true, force: true })
   }

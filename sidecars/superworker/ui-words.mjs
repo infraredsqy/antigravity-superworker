@@ -25,18 +25,34 @@ async function engineAt(vendorRoot) {
   return import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
 }
 
+/** Default disabled pluggable plugins, matching DSH host `PANEL_PREF_DEFAULTS.disabledPlugins`. */
+export const DEFAULT_DISABLED_PLUGINS = Object.freeze(['review', 'file-split', 'test-audit'])
+
+/**
+ * Resolve `disabledPlugins` from a prefs document/fields object: when absent or non-array, fall
+ * back to {@link DEFAULT_DISABLED_PLUGINS} so fresh installations do not enable token-spending
+ * inspections before Settings has written `ui-prefs.json`.
+ */
+export function disabledPluginsFromPrefs(prefs) {
+  const list = prefs?.disabledPlugins
+  if (!Array.isArray(list)) return [...DEFAULT_DISABLED_PLUGINS]
+  return list.filter((word) => typeof word === 'string' && word !== '')
+}
+
 /** Which plugin each declared knob belongs to, keyed by knob name: the folder the engine's own
  * gate-fold folds for it (`declaredKnobSpecs([folder])` is exactly the set that folder really
  * contributes), so a cell the gate turns away claims no name — the same first-claim rule the
  * merged table folds by. */
 function knobOwnersOf(engine, folders) {
   const out = new Map()
+  const builtins = engine.BUILTIN_KNOBS ?? {}
   for (const folder of folders) {
     if (folder.decl === null) continue
     const requires = Array.isArray(folder.decl.requires)
       ? folder.decl.requires.filter((word) => typeof word === 'string' && word !== '')
       : []
     for (const key of Object.keys(engine.declaredKnobSpecs([folder]))) {
+      if (Object.hasOwn(builtins, key)) continue
       if (out.has(key)) continue
       out.set(key, { plugin: folder.name, requires })
     }
@@ -53,11 +69,7 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
   const enginePromise = engineAt(vendorRoot)
   const pluginsDir = join(vendorRoot, 'plugins')
 
-  const disabledOf = async () => {
-    const prefs = typeof prefsOf === 'function' ? await prefsOf() : null
-    const list = prefs?.disabledPlugins
-    return Array.isArray(list) ? list.filter((word) => typeof word === 'string' && word !== '') : []
-  }
+  const disabledOf = async () => disabledPluginsFromPrefs(typeof prefsOf === 'function' ? await prefsOf() : null)
 
   const globalRootOf = (root) => (typeof root === 'string' && root.length > 0 ? root : (homeDir ?? homedir()))
 
@@ -69,9 +81,9 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
     ...(disabledPlugins !== undefined && disabledPlugins.length > 0 ? { disabledPlugins } : {}),
   })
 
-  const openOf = async (root) => {
+  const openOf = async (root, disabledOverride) => {
     const engine = await enginePromise
-    const disabled = await disabledOf()
+    const disabled = disabledOverride !== undefined ? disabledOverride : await disabledOf()
     return engine.open(root, {
       pluginsDir,
       drivingHost: 'antigravity',
@@ -85,9 +97,10 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
     pluginsDir,
 
     /** Run one word line: the engine answers in-process, a non-zero answer is a refusal with its own words. */
-    async run(root, argv) {
+    async run(root, argv, disabledOverride) {
       const engine = await enginePromise
-      const settled = await engine.answer(argv, ioOf(root, await disabledOf()))
+      const disabled = disabledOverride !== undefined ? disabledOverride : await disabledOf()
+      const settled = await engine.answer(argv, ioOf(root, disabled))
       if (settled.code === 0) return { ok: true, text: settled.stdout.trim() }
       const detail = [settled.stderr, settled.stdout].join('\n').trim()
       return { ok: false, code: 'tool-refused', ...(detail.length > 0 ? { detail } : {}) }
@@ -169,9 +182,10 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
      * plugins' declarations: candidate words, accepted layers, and the declaring plugin's own
      * identity with the parents it names. A key absent from this table is one nothing declared here.
      */
-    async declaredKnobs() {
+    async declaredKnobs(disabledOverride) {
       const engine = await enginePromise
-      const scan = await engine.loadPlugins(pluginsDir, await disabledOf())
+      const disabled = disabledOverride !== undefined ? disabledOverride : await disabledOf()
+      const scan = await engine.loadPlugins(pluginsDir, disabled)
       const specs = engine.knobSpecs(engine.declaredKnobSpecs(scan.folders))
       const owners = knobOwnersOf(engine, scan.folders)
       const out = {}
@@ -196,12 +210,12 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
      * a line that is not on the record) is the engine's refusal, carried on the same reading shape
      * as every other failed read.
      */
-    async configReading(root, at) {
+    async configReading(root, at, disabledOverride) {
       const base = { workspaceRoot: root, ok: false, text: '', refusal: null, entries: {} }
       try {
-        const handle = await openOf(root)
+        const handle = await openOf(root, disabledOverride)
         const listed = await handle.config.list(at ?? undefined, root)
-        const declared = await this.declaredKnobs()
+        const declared = await this.declaredKnobs(disabledOverride)
         const entries = {}
         for (const [key, reading] of Object.entries(listed)) {
           const normalizeLayer = (src) => (src === 'builtin' ? 'default' : src === 'node' ? null : src)
@@ -307,12 +321,12 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
      * names both halves — the keys that landed and the keys the words layer refused, with its own
      * words — so a refusal never strands a silent half state.
      */
-    async landAll(root, lines) {
+    async landAll(root, lines, disabledOverride) {
       const said = []
       const landed = []
       const refused = []
       for (const line of lines) {
-        const outcome = await this.run(root, line)
+        const outcome = await this.run(root, line, disabledOverride)
         const key = line[2] ?? ''
         if (outcome.ok) {
           if (outcome.text.length > 0) said.push(outcome.text)
@@ -345,30 +359,33 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
       }
       const effectiveRoot = globalRootOf(root)
       const fields = Object.entries(engine.STARTER_PRESETS[preset]).map(([key, value]) => ['config', 'set', key, String(value), '--global'])
-      const fieldsLanding = await this.landAll(effectiveRoot, fields)
+      const fieldsLanding = await this.landAll(effectiveRoot, fields, [])
       if (fieldsLanding.refused.length > 0) return this.landingRefused(fieldsLanding.landed, fieldsLanding.refused)
       const tail = [
         ['config', 'set', 'starter_preset', preset, '--global'],
         ...(preset === 'code' ? [['config', 'unset', 'worktree_mode', '--global']] : []),
       ]
-      const tailLanding = await this.landAll(effectiveRoot, tail)
+      const tailLanding = await this.landAll(effectiveRoot, tail, [])
       if (tailLanding.refused.length > 0) return this.landingRefused([...fieldsLanding.landed, ...tailLanding.landed], tailLanding.refused)
       const said = [fieldsLanding.said, tailLanding.said].filter((text) => text.length > 0)
       return { ok: true, text: said.join('\n') }
     },
 
-    /** Reset every machine-layer override back to factory defaults, one key at a time. */
+    /**
+     * Reset every machine-layer override back to factory defaults, one key at a time.
+     * Reads unfiltered global entries so historical overrides of currently disabled plugins are also cleared.
+     */
     async resetGlobalConfig(root) {
       const effectiveRoot = globalRootOf(root)
       const keys = new Set(['starter_preset'])
-      const listed = await this.configReading(effectiveRoot, { global: true })
+      const listed = await this.configReading(effectiveRoot, { global: true }, [])
       if (listed.ok) {
         for (const [key, entry] of Object.entries(listed.entries)) {
           if (entry.layer === 'global') keys.add(key)
         }
       }
       const lines = [...keys].map((key) => ['config', 'unset', key, '--global'])
-      const landing = await this.landAll(effectiveRoot, lines)
+      const landing = await this.landAll(effectiveRoot, lines, [])
       if (landing.refused.length > 0) return this.landingRefused(landing.landed, landing.refused)
       return { ok: true, text: landing.said }
     },
@@ -386,7 +403,7 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
         ? await engine.effectiveGlobalStarterFields(homeDir)
         : engine.STARTER_PRESETS[preset]
       const lines = Object.entries(table).map(([key, value]) => ['config', 'set', key, String(value)])
-      const landing = await this.landAll(root, lines)
+      const landing = await this.landAll(root, lines, [])
       if (landing.refused.length > 0) return this.landingRefused(landing.landed, landing.refused)
       return { ok: true, text: landing.said }
     },
