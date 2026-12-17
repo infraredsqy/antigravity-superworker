@@ -1,6 +1,7 @@
 /* dsh-superworker — the panel's common ground: what more than one view says, on top
- * of `theme.css`. No colour is named here (every ink is an alias, or a percentage of
- * one); the two contrast floors at the top are the panel's own numbers. */
+ * of `theme.css`. No colour is named here but the map's own palette at the bottom —
+ * every other ink is an alias, or a percentage of one — and the two contrast floors
+ * at the top are the panel's own numbers. */
 
 /* Box sizing, the page's own height and its reading ink. The theme keeps the
  * canvas, the palette, the focus ring and the scrollbar; a panel that re-states
@@ -1359,6 +1360,81 @@
   transform: none;
   transition: opacity 0.18s ease, transform 0.18s ease;
   pointer-events: auto;
+}
+
+/* ---- the map's palette -----------------------------------------------------
+ * The panel's second token layer: the semantic colours the map's flow skin and its
+ * delivered state speak in, read off the approved design prototype. Where the
+ * theme's own aliases already carry a role, the token reads the alias; the rest are
+ * stated here, once per palette — a literal is theme-blind, so a token that states
+ * one states it in both blocks, light on the page root and dark under the theme's
+ * own dark scope. The map sheet reads these through var() and re-states none of
+ * them, so the literals live nowhere but inside these palette declarations.
+ *
+ * The flowing rim's shared clock and reach live here too, so a card and a wire
+ * cannot grow apart: the cycle, the wash strength the running state mixes its own
+ * ink at, and the distance its halo reaches. The card corner is the one radius this
+ * panel states of its own — the user-set 14px — as a token, so no sheet writes the
+ * number a second time. */
+.superworker-page {
+  /* The field the map stands on, its dot grid, and the line between two nodes. */
+  --superworker-map-ground: #f6f8fc;
+  --superworker-map-dots: #dce2ec;
+  --superworker-map-wire: #a4b3c7;
+  /* The card's four word inks: the title, whose line it belongs to, where it came
+   * from, and the moment it speaks of. */
+  --superworker-map-title: #1d2636;
+  --superworker-map-owner: #586578;
+  --superworker-map-source: #586578;
+  --superworker-map-time: #586578;
+  /* The five states. The dark block reads run and delivered off the theme's own
+   * hues; the light block states them, because the theme's light steps are not the
+   * ones the prototype's flow skin spoke in. */
+  --superworker-map-state-idle: #abb6c7;
+  --superworker-map-state-run: #245ec7;
+  --superworker-map-state-done: #15815e;
+  --superworker-map-state-gate: #985900;
+  --superworker-map-state-fail: #bd393f;
+  /* The delivered state's two completion inks — the running and delivered hues at
+   * rest, not hues of their own: the line a branch merges along, and the line the
+   * day's last card closes with. */
+  --superworker-map-merge: #4876ac;
+  --superworker-map-finish: #148375;
+  /* The flowing rim's sweep colour, laid over running cards and travelling glints
+   * alike. */
+  --superworker-map-flow-shine: #ffffff75;
+  /* The wash strength the running state mixes its own ink at, and how far its halo
+   * reaches from the card. */
+  --superworker-map-flow-wash: 9%;
+  --superworker-map-flow-halo: 23px;
+  /* The flowing rim's clock: one cycle for the card sweep and the wire glint both. */
+  --superworker-map-flow-cycle: 7s;
+  /* The card's corner. */
+  --superworker-map-card-radius: 14px;
+  /* The hold beam's specular tip: bright light in both palettes so the glint reads as light
+   * rather than ink on the light ground. */
+  --superworker-map-hold-tip: #f2f7ff;
+}
+
+body[data-ds-dark-theme] .superworker-page {
+  --superworker-map-ground: var(--dsw-alias-bg-base);
+  /* A step stronger than the light dots: the same alpha reads faint on the dark ground. */
+  --superworker-map-dots: #ffffff24;
+  --superworker-map-wire: #53565e;
+  --superworker-map-title: #f9fafb;
+  --superworker-map-owner: #adb2b8;
+  --superworker-map-source: #bbc0c9;
+  --superworker-map-time: #abb1bc;
+  --superworker-map-state-idle: #61666b;
+  --superworker-map-state-run: var(--dsw-alias-link);
+  --superworker-map-state-done: var(--dsw-alias-state-success-primary);
+  --superworker-map-state-gate: #f3c474;
+  --superworker-map-state-fail: #ff8989;
+  --superworker-map-merge: #86b7eb;
+  --superworker-map-finish: #61d6b8;
+  --superworker-map-flow-shine: #ffffff75;
+  --superworker-map-flow-wash: 17%;
+  --superworker-map-hold-tip: #f2f7ff;
 }
 
 /* dsh-superworker · main panel (f-main) —— this page's skeleton: the header's two-row grid, the tab
@@ -2808,6 +2884,31 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+@keyframes superworker-oskel-pulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+.superworker-page .superworker-orow.is-placeholder {
+  animation: superworker-oskel-pulse 1.6s ease-in-out infinite;
+}
+.superworker-page .superworker-orow-skel-mark {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin: 0 1px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--superworker-ink-4);
+}
+.superworker-page .superworker-orow-skel-bar {
+  flex: none;
+  height: 8px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--superworker-ink-4);
+}
 
 /* ---- The concise drawing -------------------------------------------------- */
 /* One line per step, one line per answer, and nothing else. The two are told apart by three things at
@@ -3057,6 +3158,10 @@
   min-width: 0;
   overflow: hidden;
   cursor: grab;
+  /* The ground the drawing stands on, and the ground its edge fades say: the plain skin stands on
+   * the page's own base, the flow skin stands the field on the map's own ground (the token layer's),
+   * and both fades read this one word so a fade can never disagree with what is under it. */
+  --map-field-ground: var(--dsw-alias-bg-base);
   /* A drag holds the page, it does not select the words under the pointer; and the browser's own
      touch gestures stay out of the drawing, which is a map the reader moves rather than a page they
      scroll. */
@@ -3085,12 +3190,38 @@
 
 .superworker-page .superworker-field::before {
   left: 0;
-  background: linear-gradient(to right, var(--dsw-alias-bg-base), transparent);
+  background: linear-gradient(to right, var(--map-field-ground), transparent);
 }
 
 .superworker-page .superworker-field::after {
   right: 0;
-  background: linear-gradient(to left, var(--dsw-alias-bg-base), transparent);
+  background: linear-gradient(to left, var(--map-field-ground), transparent);
+}
+
+/* ---- The map page's footprint ---------------------------------------------
+ * The field's dotted ground is the page's own surface, not a picture hung inside the page's padding:
+ * while the map drawing is the one in front, the page root wears `is-map` (`panel.tsx`) and gives
+ * the field its whole footprint — the header and the band keep their own inset on their own. The
+ * other views and the board's other two drawings keep the padded footprint. */
+.superworker-page.is-map {
+  padding-right: 0;
+  padding-bottom: 0;
+  padding-left: 0;
+}
+
+.superworker-page.is-map .superworker-head {
+  margin-right: var(--superworker-pad);
+  margin-left: var(--superworker-pad);
+}
+
+.superworker-page.is-map .superworker-stage {
+  padding-bottom: 0;
+}
+
+.superworker-page.is-map .superworker-board .superworker-band,
+.superworker-page.is-map .superworker-board .superworker-unassigned {
+  margin-right: var(--superworker-pad);
+  margin-left: var(--superworker-pad);
 }
 
 /* The canvas is one absolutely positioned plane: everything is placed in canvas coordinates and
@@ -3114,20 +3245,38 @@
   overflow: visible;
 }
 
-/* One wire: 1px on screen, always (it narrows with the scale inside the canvas and `vector-effect`
- * pins it back to one pixel). A wire is a relation the reader resolves between two cards, so it
- * stands on the l3 step: the l2 hairline is where a relation stops reading on the light palette,
- * whose ground is white and whose every layer is white again. */
+/* One wire: 1.4px on screen, always (it narrows with the scale inside the canvas and `vector-effect`
+ * pins it back). A wire is a relation the reader resolves between two cards, so it stands on the l3
+ * step: the l2 hairline is where a relation stops reading on the light palette, whose ground is white
+ * and whose every layer is white again. */
 .superworker-page .superworker-mwire {
   fill: none;
   stroke: var(--dsw-alias-border-l3);
-  stroke-width: 1;
+  stroke-width: 1.4;
   vector-effect: non-scaling-stroke;
 }
 
-/* Both ends lit: this wire belongs to the chain being read, so it takes ink. */
+/* Both ends lit: this wire belongs to the chain being read, so it takes ink, and the reading's
+ * chain is drawn a step heavier than the drawing's base relation. */
 .superworker-page .superworker-mwire.is-lit {
   stroke: var(--dsw-alias-border-l4);
+  stroke-width: 1.9;
+  opacity: 1;
+}
+
+/* The wire into a cell in hand: the running ink, carried at a quiet opacity so a page of running
+ * work does not out-shout the card it leads to. The classifier (map-layout) lets a target wear
+ * `live` or `pending`, never both. */
+.superworker-page .superworker-mwire.is-live {
+  stroke: var(--superworker-state-run);
+  opacity: 0.72;
+}
+
+/* The wire into a cell nothing has taken up yet: the relation is real but the work is not, so the
+ * line promises rather than delivers — the dash, at its own quiet step. */
+.superworker-page .superworker-mwire.is-pending {
+  stroke-dasharray: 4 6;
+  opacity: 0.68;
 }
 
 /* ---- One card ------------------------------------------------------------
@@ -3139,20 +3288,38 @@
  * hand wears the link colour whoever is reading the page.
  *
  * The one state the frame cannot say is motion: the card in hand leads its foot row with the running
- * ring, the same drawing a detail row wears.
- *
- * The frame scales with the drawing (1.6px in canvas pixels) but never falls below 0.9px on screen:
- * at the overview it becomes a hairline that still circles every card, and zoomed in it does not grow
- * until it swallows half the box. */
+ * ring in the state column the grid gives every state — gate, stranded, not-started, delivered —
+ * so no state has to borrow the foot row to be seen. */
 .superworker-page .superworker-mnode {
+  /* The card's own design, stated once: the state column's width, the two gaps, the paddings, and
+     the type tiers of the title, the foot and the moment. */
+  /* The running state's tint over the card's fill, mixed here so the flow skin has one word to
+   * colour and the plain skin has one word to keep transparent. */
+  --map-wash: transparent;
+  --map-mark: 20px;
+  --map-gap-x: 11px;
+  --map-gap-y: 6px;
+  --map-pad-y: 14px;
+  --map-pad-x: 16px;
+  --map-title-size: 16px;
+  --map-title-line: 23px;
+  --map-foot-size: 13px;
+  --map-foot-line: 18px;
+  --map-time-size: 12px;
+
   position: absolute;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  display: grid;
+  grid-template-columns: var(--map-mark) minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  column-gap: var(--map-gap-x);
+  row-gap: var(--map-gap-y);
   width: var(--card-w);
   height: var(--card-h);
-  padding: 13px 17px;
-  overflow: hidden;
+  padding: var(--map-pad-y) var(--map-pad-x);
+  /* The flow skin's sweeping rim reaches one pixel past the frame, so the drawing is not clipped at
+     the border; the title and the foot clip their own text, and no card's content is wider than its
+     own box. */
+  overflow: visible;
   font-family: var(--dsw-font-family);
   text-align: left;
   /* The state's colour lands on --state-edge alone, and the frame inks with it unchanged: the frame
@@ -3160,12 +3327,15 @@
      default is the hairline itself (a cell no state has claimed yet). */
   --state-edge: var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-1);
-  border-style: solid;
-  border-width: clamp(calc(0.9px / var(--s, 1)), 1.6px, calc(2.4px / var(--s, 1)));
-  border-color: var(--state-edge);
-  border-radius: var(--dsw-radius-md);
+  background-image: linear-gradient(105deg, var(--map-wash), transparent 58%);
+  border: 1px solid var(--state-edge);
+  border-radius: var(--superworker-map-card-radius);
   /* The anchor is the centre: when the scale changes, this card's centre does not move. */
   transform: translate(-50%, -50%);
+  transition:
+    transform 140ms var(--ds-ease-in-out),
+    outline-color 120ms var(--ds-ease-in-out),
+    box-shadow 200ms var(--ds-ease-in-out);
   cursor: pointer;
 }
 
@@ -3214,7 +3384,7 @@
  * the answer takes ink. */
 .superworker-page .superworker-mnode.is-behind:not(.is-lit) {
   --state-edge: var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-base);
+  background-color: var(--dsw-alias-bg-base);
 }
 
 /* The card the reader is reading: the raised ground, and the material that stands it off the page.
@@ -3225,8 +3395,166 @@
  * The grounds here are opaque on purpose: wires run beneath the cards, and a half-transparent card
  * leaks a wire across its face. */
 .superworker-page .superworker-mnode.is-lit {
-  background: var(--dsw-alias-bg-layer-2);
+  background-color: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-elevation-panel);
+}
+
+/* A lit card stands a step above its neighbours, and the card the reader pressed above those —
+ * the press's outline rides the frame's own corner, never the card's box. */
+.superworker-page .superworker-mnode.is-lit {
+  z-index: 1;
+}
+
+.superworker-page .superworker-mnode.is-focused {
+  outline: 1.5px solid color-mix(in srgb, var(--superworker-ink-1) 55%, transparent);
+  outline-offset: 3px;
+  z-index: 3;
+}
+
+/* A held card's ring is the press's own outline: the focus mark fades cleanly aside into the
+ * hold track rather than snapping blank, while the card gives a subtle tactile depress. */
+.superworker-page .superworker-mnode.is-held {
+  transform: translate(-50%, -50%) scale(0.985);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--superworker-state-business) 22%, transparent);
+}
+
+.superworker-page .superworker-mnode.is-lit.is-held {
+  box-shadow: var(--dsw-elevation-panel), 0 0 22px color-mix(in srgb, var(--superworker-state-business) 22%, transparent);
+}
+
+.superworker-page .superworker-mnode.is-focused.is-held {
+  outline-color: transparent;
+}
+
+/* ---- The hold that opens a session ---------------------------------------
+ *
+ * A press that stays on a card is asking for its session, and the ring is that ask being answered:
+ * two symmetrical beams starting at top-center and tracing both sides of the concentric rounded
+ * frame at constant linear speed (`pathLength` + `offset-path` over the exact SVG geometry) until
+ * they meet and lock at bottom-center.
+ *
+ * `--map-hold` is written by the script from the one constant the hold's timer runs on, so the ring
+ * and the session cannot disagree about when the press has counted. The trace waits a short beat so
+ * a plain click leaves no ring behind (the tactile scale still answers at 0ms), while the guide
+ * rail eases in just ahead of the beams so a focused card dissolves smoothly into the hold track.
+ * Letting go early removes the overlay at once and springs the card back. */
+@keyframes superworker-map-hold-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes superworker-map-hold-trace {
+  0% {
+    opacity: 0;
+    stroke-dasharray: 0 200;
+    stroke-dashoffset: 0;
+  }
+  6% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    stroke-dasharray: 200 0;
+    stroke-dashoffset: 100;
+  }
+}
+
+@keyframes superworker-map-hold-head {
+  0% {
+    offset-distance: 0%;
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  92% {
+    opacity: 1;
+  }
+  100% {
+    offset-distance: 100%;
+    opacity: 0.9;
+  }
+}
+
+@keyframes superworker-map-hold-launch {
+  0% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.035, 1.09);
+  }
+}
+
+.superworker-page .superworker-mhold {
+  /* The beat the trace waits before lighting, keeping quick clicks free of ring flash. */
+  --map-hold-start: 95ms;
+
+  position: absolute;
+  z-index: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.superworker-page .superworker-mhold-wash-top {
+  stop-color: color-mix(in srgb, var(--superworker-state-business) 13%, transparent);
+}
+
+.superworker-page .superworker-mhold-wash {
+  animation: superworker-map-hold-fade calc(var(--map-hold) - var(--map-hold-start)) var(--ds-ease-in-out) var(--map-hold-start) both;
+}
+
+.superworker-page .superworker-mhold-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--superworker-state-business) 24%, transparent);
+  stroke-width: calc(1px / var(--s, 1));
+  animation: superworker-map-hold-fade 110ms var(--ds-ease-in-out) 55ms both;
+}
+
+.superworker-page .superworker-mhold-glow {
+  fill: none;
+  stroke: color-mix(in srgb, var(--superworker-state-business) 34%, transparent);
+  stroke-width: calc(5.5px / var(--s, 1));
+  stroke-linecap: round;
+  animation: superworker-map-hold-trace calc(var(--map-hold) - var(--map-hold-start)) linear var(--map-hold-start) both;
+}
+
+.superworker-page .superworker-mhold-beam {
+  fill: none;
+  stroke: var(--superworker-state-business);
+  stroke-width: calc(2px / var(--s, 1));
+  stroke-linecap: round;
+  animation: superworker-map-hold-trace calc(var(--map-hold) - var(--map-hold-start)) linear var(--map-hold-start) both;
+}
+
+.superworker-page .superworker-mhold-head-core {
+  stop-color: var(--superworker-map-hold-tip);
+}
+
+.superworker-page .superworker-mhold-head-mid {
+  stop-color: color-mix(in srgb, var(--superworker-state-business) 78%, transparent);
+}
+
+.superworker-page .superworker-mhold-head {
+  offset-anchor: 0 0;
+  animation: superworker-map-hold-head calc(var(--map-hold) - var(--map-hold-start)) linear var(--map-hold-start) both;
+}
+
+/* The completion bloom: rides outward briefly as the hold triggers the session. */
+.superworker-page .superworker-mlaunch {
+  position: absolute;
+  inset: -4px;
+  z-index: 2;
+  border: 1px solid var(--superworker-state-business);
+  border-radius: calc(var(--superworker-map-card-radius) + 3px);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--superworker-state-business) 40%, transparent);
+  pointer-events: none;
+  animation: superworker-map-hold-launch 260ms var(--ds-ease-in-out) forwards;
 }
 
 .superworker-page .superworker-mnode.is-gate.is-lit {
@@ -3239,7 +3567,11 @@
  * amount. */
 .superworker-page .superworker-mnode:hover,
 .superworker-page .superworker-mnode:focus-visible {
-  background-image: linear-gradient(var(--dsw-alias-interactive-bg-hover), var(--dsw-alias-interactive-bg-hover));
+  /* The hover veil rides over the state tint rather than replacing it: both layers are named, so a
+     running card answers the pointer without losing its wash. */
+  background-image:
+    linear-gradient(var(--dsw-alias-interactive-bg-hover), var(--dsw-alias-interactive-bg-hover)),
+    linear-gradient(105deg, var(--map-wash), transparent 58%);
 }
 
 /* ---- One line picked ----------------------------------------------------
@@ -3253,57 +3585,120 @@
  * Wires keep the rule they have everywhere: in ink only when both of their ends are lit.
  */
 .superworker-page .superworker-field.is-scoped .superworker-mnode.is-ahead {
-  background: var(--dsw-alias-bg-layer-1);
+  background-color: var(--dsw-alias-bg-layer-1);
 }
 
 .superworker-page .superworker-field.is-scoped .superworker-mnode.is-ahead .superworker-mtitle {
   color: var(--dsw-alias-label-secondary);
 }
 
-/* Two lines: the title, and the row of the line's id, the mark and the moment. The title leads —
- * every card's first line is its title, so a card that belongs to no line is not a line shorter than
- * its neighbours, and the row under it sits at the card's foot whatever the title's length.
+/* Three rows of one reading: the state's column on the left, the title over the foot on the right.
  *
  * The title is the reading ink at every rank. A card stands on this page because someone is being
  * asked about it, and a page that prints its subjects in the caption's grey has said nothing; the one
- * step down belongs to the record's past, and to the future under a picked line. */
+ * step down belongs to the record's past, and to the future under a picked line. Two lines, then the
+ * ellipsis — the whole text stays on the card's hover and its accessible name, and on the focused
+ * card's readout below. */
+.superworker-page .superworker-mmark {
+  position: relative;
+  z-index: 1;
+  grid-column: 1;
+  grid-row: 1 / 3;
+  align-self: start;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--map-mark);
+  height: var(--map-mark);
+  margin-top: 1px;
+}
+
+/* The shared state drawing (tokens.css) rides the column's box, so the card's states are the same
+ * drawing one size up — the ring, the pause, the dashed circle and the check scale with the box;
+ * their glyphs keep the drawing's own measure. */
+.superworker-page .superworker-mmark .superworker-state {
+  width: var(--map-mark);
+  height: var(--map-mark);
+}
+
 .superworker-page .superworker-mtitle {
-  flex: none;
+  position: relative;
+  z-index: 1;
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  font-size: 18px;
+  font-size: var(--map-title-size);
   font-weight: 500;
-  line-height: 26px;
+  line-height: var(--map-title-line);
   color: var(--dsw-alias-label-primary);
   text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .superworker-page .superworker-mnode.is-behind:not(.is-lit) .superworker-mtitle {
   color: var(--dsw-alias-label-secondary);
 }
 
-/* The card's foot: the running ring first when this card is in hand, then the line's id when there
- * is one, then whatever the cell is waiting for, and the moment against the right edge. The ring
- * takes a column of its own, so the one card that is running carries its id one step right of its
- * neighbours'. `margin-top: auto` pins the row to the foot of the box. */
+/* The card's foot: the lines' ids when there are any, then the source, then the one status word,
+ * and the moment against the right edge. `margin-*: auto` are the grid's — the foot takes the row
+ * the title leaves, pinned to the card's own foot whatever the title did above it. */
 .superworker-page .superworker-mmeta {
+  position: relative;
+  z-index: 1;
+  grid-column: 2;
+  grid-row: 2;
+  align-self: end;
   display: flex;
-  flex: none;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   overflow: hidden;
-  margin-top: auto;
-  font-size: 11px;
-  line-height: 15px;
+  font-size: var(--map-foot-size);
+  line-height: var(--map-foot-line);
+  color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
 }
 
-/* The moment stays the quietest reading on the card, but at the tertiary step rather than the
- * caption's: the caption alias is 2.1:1 on the light palette and falls to about the same on the dark
- * one, which is a 10px word drawn rather than read. */
+/* The foot's shared chips (tokens.css) take the foot's own tier, and the ids the lines own are the
+ * one item allowed to shrink: a card many lines color in yields its ids before it yields the status
+ * or the moment, which keep their places against the right edge. */
+.superworker-page .superworker-mmeta .superworker-mtag {
+  font-size: var(--map-foot-size);
+  line-height: var(--map-foot-line);
+}
+
+.superworker-page .superworker-mmeta .superworker-mowner {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.superworker-page .superworker-mmeta .superworker-gate,
+.superworker-page .superworker-mmeta .superworker-mtag.is-fault {
+  flex: none;
+}
+
+/* The one status word the foot says for an unstarted cell: ready, or what it still owes. */
+.superworker-page .superworker-mstateword {
+  flex: none;
+  font-size: var(--map-foot-size);
+  line-height: var(--map-foot-line);
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+/* The moment stays the quietest reading on the card, at the tertiary step, at its own smaller tier —
+ * a clock, read as a clock. */
 .superworker-page .superworker-mtime {
+  flex: none;
   margin-left: auto;
-  font-size: 10px;
+  font-size: var(--map-time-size);
+  line-height: var(--map-foot-line);
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -3313,22 +3708,141 @@
  * frames are still there, only the words leave. Scaled below the size at which a title reads, what
  * remains is the frame and the ground — and the ground is the state itself.
  *
- * The middle tier keeps the title alone, centred in the box: a single line pinned to the top of the
- * box reads as the top of something that was cut off. */
+ * The middle tier keeps the whole card's shape — the state column, the title, the foot — and gives
+ * up only the moment: from here the card reads as the card it is, just further away. */
 
-.superworker-page .superworker-field.is-lod-dot .superworker-mtag,
+.superworker-page .superworker-field.is-lod-dot .superworker-mmark,
 .superworker-page .superworker-field.is-lod-dot .superworker-mtitle,
 .superworker-page .superworker-field.is-lod-dot .superworker-mmeta {
   display: none;
 }
 
-.superworker-page .superworker-field.is-lod-mid .superworker-mnode {
-  justify-content: center;
+.superworker-page .superworker-field.is-lod-dot .superworker-mnode::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--state-edge);
+  opacity: 0.16;
+  pointer-events: none;
 }
 
-.superworker-page .superworker-field.is-lod-mid .superworker-mtag,
-.superworker-page .superworker-field.is-lod-mid .superworker-mmeta {
+.superworker-page .superworker-field.is-lod-mid .superworker-mtime {
   display: none;
+}
+
+/* The foot's words take a step up on this tier, so they hold their own against the title at the
+ * scales between a reading and a dot; the moment is gone, and the chips ride with the foot. */
+.superworker-page .superworker-field.is-lod-mid .superworker-mmeta {
+  font-size: 15px;
+}
+
+.superworker-page .superworker-field.is-lod-mid .superworker-mmeta .superworker-mtag {
+  font-size: 14px;
+}
+
+/* ---- The delivered end state ----------------------------------------------
+ *
+ * When the record as a whole has come to rest — at least one cell, every cell completed with no
+ * person's gate standing on it — the drawing reads as what it now is: finished work and its one
+ * final anchor. The facts are the model's (`deliveryOf`); this sheet only dresses them, and the
+ * root wears them as `is-delivered`:
+ *
+ *   - a delivered card's frame quiets to the wire's own ink mixed into the card's ground, so a
+ *     page of green frames becomes one field of quiet edges, and the state marks still say
+ *     "delivered";
+ *   - a join — two distinct prerequisites flowing into one cell — takes the wire ink whole and
+ *     the tint of a hairline, so the roads' meeting point stands out of that field;
+ *   - the last actual delivery is the anchor: the delivered hue whole on its frame, a wash of it
+ *     on the ground, and the check seated on a disc of that hue — the prototype's
+ *     delivered-snapshot rules, where the anchor inherits the done card's own ink;
+ *   - a wire being read takes the delivered ink, and under the flow skin the ending speaks in its
+ *     own two inks: the joins in the merge, the last delivery in the finish.
+ *
+ * The emphasis rides the frame and the wash channels, so the day's own rules compose with it: a
+ * card behind the day keeps its quiet ground and title while the delivered frame and tint stand
+ * over them, and the wire-into-a-join reading changes no state a wire already carries (a
+ * delivered record has no live or pending target left). A card wearing a stranded claim keeps
+ * its red through all of it — a round out with nothing moving it wants a person more than the
+ * day's ending says. The end state is presentation only: it moves no camera, no focus, no lens,
+ * no gate reading and no session entry.
+ */
+
+.superworker-page .superworker-map.is-delivered .superworker-mnode.is-done:not(.is-dead) {
+  --state-edge: color-mix(in srgb, var(--dsw-alias-border-l3) 60%, var(--dsw-alias-bg-layer-1));
+}
+
+.superworker-page .superworker-map.is-delivered .superworker-mnode.is-join:not(.is-dead) {
+  --state-edge: var(--dsw-alias-border-l3);
+  --map-wash: var(--dsw-alias-border-l1);
+}
+
+.superworker-page .superworker-map.is-delivered .superworker-mnode.is-latest:not(.is-dead) {
+  /* The prototype's chain, kept: a delivered card's ink is the delivered hue, so the anchor's
+   * frame, wash and mark all read green — the map palette's own delivered token, whose light
+   * step is the palette's 3:1-corrected green. */
+  --state-edge: var(--superworker-map-state-done);
+  --map-wash: color-mix(in srgb, var(--superworker-map-state-done) 9%, transparent);
+}
+
+/* The check seated on its ink: cut out of the card's own ground and a step louder, so the anchor
+ * reads first even where the words have left — at the dot tier the frames and this disc are the
+ * whole hierarchy, and they hold it. */
+.superworker-page .superworker-map.is-delivered .superworker-mnode.is-latest:not(.is-dead) .superworker-mmark {
+  background: var(--superworker-map-state-done);
+  border-radius: 50%;
+  corner-shape: round;
+}
+
+.superworker-page .superworker-map.is-delivered .superworker-mnode.is-latest:not(.is-dead) .superworker-state.is-done {
+  color: var(--dsw-alias-bg-layer-1);
+}
+
+.superworker-page .superworker-map.is-delivered .superworker-mnode.is-latest:not(.is-dead) .superworker-mmark svg path {
+  stroke-width: 2.6;
+}
+
+.superworker-page .superworker-map.is-delivered .superworker-mwire.is-lit {
+  stroke: var(--superworker-map-state-done);
+}
+
+/* The flow skin speaks the ending in the token layer's own two words for exactly these roles. */
+.superworker-page .superworker-map.is-flow.is-delivered .superworker-mnode.is-done:not(.is-dead) {
+  --state-edge: color-mix(in srgb, var(--superworker-map-wire) 60%, var(--dsw-alias-bg-layer-1));
+}
+
+.superworker-page .superworker-map.is-flow.is-delivered .superworker-mnode.is-join:not(.is-dead) {
+  --state-edge: color-mix(in srgb, var(--superworker-map-merge) 65%, var(--superworker-map-wire));
+  --map-wash: color-mix(in srgb, var(--superworker-map-merge) 16%, transparent);
+}
+
+.superworker-page .superworker-map.is-flow.is-delivered .superworker-mnode.is-latest:not(.is-dead) {
+  --state-edge: var(--superworker-map-finish);
+  --map-wash: color-mix(in srgb, var(--superworker-map-finish) 19%, transparent);
+  background-image: linear-gradient(112deg, color-mix(in srgb, var(--superworker-map-finish) 19%, transparent), transparent 68%, color-mix(in srgb, var(--superworker-map-merge) 12%, transparent));
+  box-shadow: 0 0 32px color-mix(in srgb, var(--superworker-map-finish) 14%, transparent);
+}
+
+/* The anchor in the reader's hand keeps its elevation beside the halo, the way the running card
+ * already composes the two. */
+.superworker-page .superworker-map.is-flow.is-delivered .superworker-mnode.is-latest.is-lit {
+  box-shadow: var(--dsw-elevation-panel), 0 0 32px color-mix(in srgb, var(--superworker-map-finish) 14%, transparent);
+}
+
+.superworker-page .superworker-map.is-flow.is-delivered .superworker-mnode.is-latest:not(.is-dead) .superworker-mmark {
+  background: var(--superworker-map-finish);
+}
+
+.superworker-page .superworker-map.is-flow.is-delivered .superworker-mnode.is-latest:not(.is-dead) .superworker-msource {
+  color: var(--superworker-map-finish);
+}
+
+.superworker-page .superworker-map.is-flow.is-delivered .superworker-mwire.is-lit {
+  stroke: var(--superworker-map-finish);
+}
+
+.superworker-page .superworker-map.is-flow.is-delivered .superworker-mwire.to-join:not(.is-lit) {
+  stroke: color-mix(in srgb, var(--superworker-map-merge) 45%, var(--superworker-map-wire));
 }
 
 /* ---- The lens control, at the field's own top-left corner -----------------
@@ -3389,6 +3903,173 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+/* ---- The focused card's whole title ---------------------------------------
+ *
+ * A card's two lines shorten a long title, and a reader who wants all of it should not have to
+ * guess the rest: the focused card's whole title is read again, at reading size, on a plate at the
+ * field's own foot-right corner — page content, selectable and copyable, not a hover and not a
+ * dialog. It asks for no focus of its own, and it is the drawing's own layer: a wheel, a press or
+ * a finger landing on it belongs to the plate, so dragging or rolling on it never moves the map
+ * (the map body's own gesture gate reads the same class it wears).
+ *
+ * The plate is the theme's soft material standing over the drawing — the elevation carries its
+ * hairline — and it caps itself at the viewport's own measures, so a long title scrolls inside the
+ * plate and a narrow field still keeps the plate clear of the lens at the top-left and the tools at
+ * the top-right. The dot tier is the drawing with every word gone; no plate there, and none without
+ * a focused card either. */
+.superworker-page .superworker-readout {
+  position: absolute;
+  right: var(--superworker-corner);
+  bottom: var(--superworker-corner);
+  z-index: 4;
+  max-width: min(560px, 62%);
+  max-height: 40%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 9px 11px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-panel);
+  color: var(--dsw-alias-label-primary);
+  cursor: text;
+  user-select: text;
+}
+
+/* The label is the plate's caption: the one word that says what the text under it is. */
+.superworker-page .superworker-readout-label {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.08em;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* The title itself, at the foot's reading tier, wrapping anywhere a long unbroken string needs. */
+.superworker-page .superworker-readout-title {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* ---- The flow skin --------------------------------------------------------
+ *
+ * The map's second look, the reader's own choice (`mapStyle`, a settings-document field): the
+ * running work is drawn as light. Every colour, strength, reach and the one shared clock come off
+ * the token layer (`tokens.css`'s map palette) — nothing here states a value of its own. The
+ * drawing wears the skin as a class on the map root (`is-flow` / `is-plain`, `map.tsx`), so a
+ * change re-dresses the drawing in place: no card is rebuilt, no camera is asked, and the plain
+ * skin is not a paused animation but a layer that is never drawn (the glints are not even
+ * rendered, and every rule below is scoped to the flow class).
+ *
+ * The motion's form is the original reference's own: a sweep that rides the frame as a masked
+ * conic ring, a wash that leans out of the card's corner, a halo of the same mixed ink, and on
+ * the wires into running cells a glint travelling the real path under a mask of that same path.
+ * The clock is one token, so the card's ring and the wire's light keep the same beat.
+ */
+
+/* The sweep animates a registered custom property: without the registration the angle cannot
+ * interpolate and the ring would jump its whole circle in one step. */
+@property --superworker-map-flow-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes superworker-map-sweep {
+  to {
+    --superworker-map-flow-angle: 360deg;
+  }
+}
+
+@keyframes superworker-map-glint {
+  0% {
+    offset-distance: 0%;
+    opacity: 0;
+  }
+
+  13%,
+  90% {
+    opacity: 1;
+  }
+
+  100% {
+    offset-distance: 100%;
+    opacity: 0;
+  }
+}
+
+/* The field stands on the map's own ground, and the dot grid — 22px cells, the design's own
+ * measure — is texture of the ground, not a mark on it: no pointer, no hit area, no words. The
+ * grid's phase is read off the canvas origin (`map.tsx` writes the shift), while its cell is stated
+ * in screen pixels: a drag carries the dots with the drawing, and a zoom leaves the spacing alone. */
+.superworker-page .superworker-map.is-flow .superworker-field {
+  --map-field-ground: var(--superworker-map-ground);
+  background-color: var(--map-field-ground);
+  background-image: radial-gradient(circle, var(--superworker-map-dots) 0.8px, transparent 1px);
+  background-position: var(--map-dot-shift, 0 0);
+  background-size: 22px 22px;
+}
+
+/* A card in hand takes the tint and the halo of its own state's ink, mixed at the token layer's
+ * strength; a lit card keeps its elevation beside the halo rather than under it. */
+.superworker-page .superworker-map.is-flow .superworker-mnode.is-run {
+  --map-wash: color-mix(in srgb, var(--superworker-map-state-run) var(--superworker-map-flow-wash), transparent);
+  box-shadow: 0 0 var(--superworker-map-flow-halo) var(--map-wash);
+}
+
+.superworker-page .superworker-map.is-flow .superworker-mnode.is-run.is-lit {
+  box-shadow: var(--dsw-elevation-panel), 0 0 var(--superworker-map-flow-halo) var(--map-wash);
+}
+
+/* The sweeping rim: one pixel past the frame, a masked ring so only the border's own width lights,
+ * riding the shared clock and the card's own phase. It paints nothing but the ring, catches no
+ * pointer, and adds no box of its own. */
+.superworker-page .superworker-map.is-flow .superworker-mnode.is-run::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  z-index: 2;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(from var(--superworker-map-flow-angle), transparent 70%, var(--superworker-map-flow-shine) 86%, transparent);
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask-composite: exclude;
+  animation: superworker-map-sweep var(--superworker-map-flow-cycle) linear infinite;
+  animation-delay: var(--map-phase, 0s);
+  pointer-events: none;
+}
+
+/* The travelling light, and the ink it travels in: the gradient's stop reads the token layer's
+ * shine, and the circle rides the wire's real path (`offset-path`, set by `map.tsx`) clipped to
+ * the line by a mask of that same path. */
+.superworker-page .superworker-mglint-stop {
+  stop-color: var(--superworker-map-flow-shine);
+}
+
+.superworker-page .superworker-mflow {
+  offset-anchor: 0 0;
+  stroke: none;
+  animation: superworker-map-glint var(--superworker-map-flow-cycle) linear infinite;
+  animation-delay: var(--map-phase, 0s);
+  pointer-events: none;
+}
+
+/* Reduced motion stops the layer, not its clock: a sweep frozen mid-turn would leave a bright arc
+ * stuck on the frame and a glint stuck on the wire, so both drawings leave the page entirely — the
+ * state's own ring already has its still form (`tokens.css`), and the static ground stays readable. */
+@media (prefers-reduced-motion: reduce) {
+  .superworker-page .superworker-map.is-flow .superworker-mnode.is-run::after,
+  .superworker-page .superworker-mflow,
+  .superworker-page .superworker-mhold-head,
+  .superworker-page .superworker-mlaunch {
+    display: none;
+  }
+}
+
 /* dsh-superworker · the node board — one reading, three drawings, and the band over them.
  *
  * The band is the panel's shared row (`tokens.css`): it takes the hairline the issue page's band
