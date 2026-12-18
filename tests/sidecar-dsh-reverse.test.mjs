@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { startFakeDshDoor } from './helpers/fake-dsh-door.mjs'
+import { announceFixtureSkip, loadFixtureValidator } from './helpers/cross-harness-fixtures.mjs'
+import { dshDoorRecord, startFakeDshDoor, writeDshDoorFile } from './helpers/fake-dsh-door.mjs'
+import { fakeExecutorSource } from './helpers/fake-executor.mjs'
+import { MAIN_SCRIPT, SECONDS_SHAPE, request, startSidecar, within } from './helpers/sidecar-harness.mjs'
 
 /**
  * The sidecar's reverse dispatch face (AG → DSH), driven end to end the way the host drives the
@@ -20,133 +20,20 @@ import { startFakeDshDoor } from './helpers/fake-dsh-door.mjs'
  * `/dsh/…` endpoints — each against its own fake.
  */
 
-const MAIN_SCRIPT = fileURLToPath(new URL('../sidecars/superworker/main.mjs', import.meta.url))
-const DEFAULT_FIXTURES_DIR = fileURLToPath(new URL('../../dsh-superworker/packages/superworker-core/fixtures/cross-harness', import.meta.url))
-const fixturesDir = process.env.SW_FIXTURES_DIR ? resolve(process.env.SW_FIXTURES_DIR) : DEFAULT_FIXTURES_DIR
-const SECONDS_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
 const DOOR_TOKEN = 'reverse-door-token-0123456789abcdef'
 
-let validate = null
-async function schemaOf(name) {
-  return JSON.parse(await readFile(join(fixturesDir, 'schemas', `${name}.schema.json`), 'utf8'))
-}
-if (existsSync(fixturesDir)) {
-  validate = (await import(pathToFileURL(join(fixturesDir, 'check.mjs')).href)).validate
-}
-
 /** A scripted executor standing in for `agentapi` — the DSH → AG road's fake. */
-const FAKE_EXECUTOR = `export function createExecutor() {
-  let created = 0
-  return {
-    name: 'fake',
-    async create() { created += 1; return { ok: true, sessionId: 'ag-' + created, state: 'idle' } },
-    async wake({ sessionId }) { return { ok: true, state: 'running' } },
-    async status({ sessionId }) { return { ok: true, state: 'idle' } },
-    async stop({ sessionId }) { return { ok: true, supported: true, state: 'stopped' } },
-  }
-}
-`
+const FAKE_EXECUTOR = fakeExecutorSource({ sessionIdPrefix: 'ag', createState: 'idle', statusState: 'idle' })
+
+const fixtures = await loadFixtureValidator()
+const validate = fixtures?.validate ?? null
+const schemaOf = fixtures?.schemaOf ?? null
+// The schema contracts ride the fixture bundle; with the directory absent they say so out loud.
+announceFixtureSkip()
 
 /** Lay the door file the real DSH host would write: one live pid (this test runner), the fake's port. */
 async function layDoorFile(doorsDir, port, startedAt = '2026-01-01T00:00:00Z') {
-  await mkdir(doorsDir, { recursive: true })
-  await writeFile(
-    join(doorsDir, `${process.pid}.json`),
-    `${JSON.stringify({
-      kind: 'superworker-dsh-door',
-      protocolVersion: '1',
-      pid: process.pid,
-      profile: 'web',
-      port,
-      host: '127.0.0.1',
-      token: DOOR_TOKEN,
-      startedAt,
-    }, null, 2)}\n`,
-    'utf8',
-  )
-}
-
-function delay(ms) {
-  return new Promise((resolvePromise) => {
-    const timer = setTimeout(resolvePromise, ms)
-    timer.unref?.()
-  })
-}
-
-function within(promise, ms, label) {
-  const guard = delay(ms).then(() => {
-    throw new Error(`${label} within ${ms}ms`)
-  })
-  return Promise.race([promise, guard]).finally(() => {
-    guard.catch(() => {})
-  })
-}
-
-/** Start one sidecar child; ready is its own stderr `{"event":"ready"}` line. */
-function startSidecar(env) {
-  const child = spawn(process.execPath, [MAIN_SCRIPT], {
-    env: { ...process.env, ...env },
-    stdio: ['pipe', 'ignore', 'pipe'],
-    windowsHide: true,
-  })
-  let stderr = ''
-  let readyResolve = null
-  const ready = new Promise((resolvePromise) => {
-    readyResolve = resolvePromise
-  })
-  child.stderr.setEncoding('utf8')
-  child.stderr.on('data', (chunk) => {
-    stderr += chunk
-    if (readyResolve) {
-      const match = /\{"event":"ready"[^\n]*\}/.exec(stderr)
-      if (match) {
-        try {
-          readyResolve(JSON.parse(match[0]))
-        } catch {
-          /* a partial line keeps waiting */
-        }
-        readyResolve = null
-      }
-    }
-  })
-  let exited = false
-  const exitedPromise = new Promise((resolvePromise) => {
-    child.once('close', (code) => {
-      exited = true
-      resolvePromise(code)
-    })
-  })
-  return { child, ready, stderr: () => stderr, exited: () => exited, exitedPromise }
-}
-
-function request(port, token, method, path, body) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const payload = body === undefined ? null : JSON.stringify(body)
-    const req = http.request(
-      {
-        host: '127.0.0.1',
-        port,
-        path,
-        method,
-        agent: false,
-        headers: {
-          ...(payload !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
-          ...(token !== null ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      },
-      (res) => {
-        let text = ''
-        res.setEncoding('utf8')
-        res.on('data', (chunk) => {
-          text += chunk
-        })
-        res.on('end', () => resolvePromise({ status: res.statusCode, body: text.length > 0 ? JSON.parse(text) : null }))
-      },
-    )
-    req.on('error', rejectPromise)
-    if (payload !== null) req.write(payload)
-    req.end()
-  })
+  await writeDshDoorFile(doorsDir, `${process.pid}.json`, dshDoorRecord({ port, startedAt, token: DOOR_TOKEN }))
 }
 
 test('reverse DSH face: the sidecar drives a fake DSH door end to end; offline says so plainly', async (t) => {
@@ -171,7 +58,7 @@ test('reverse DSH face: the sidecar drives a fake DSH door end to end; offline s
   })
 
   try {
-    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    await sidecar.waitFor('ready', 5000)
     const discovery = JSON.parse(await readFile(discoveryFile, 'utf8'))
     const { port, token } = discovery
 
@@ -269,7 +156,7 @@ test('reverse DSH face: the sidecar drives a fake DSH door end to end; offline s
       SW_DSH_DOORS_DIR: join(offlineRoot, 'doors'),
       SW_DOORS_DIR: join(offlineRoot, 'ag-doors'),
     })
-    await within(offlineSidecar.ready, 5000, 'offline sidecar never became ready')
+    await offlineSidecar.waitFor('ready', 5000)
     const offlineDiscovery = JSON.parse(await readFile(join(offlineRoot, 'sidecar-discovery.json'), 'utf8'))
     const project = join(offlineRoot, 'project')
     await mkdir(join(project, '.superworker'), { recursive: true })
@@ -311,7 +198,7 @@ test('one sidecar, both directions: the DSH→AG and AG→DSH roads answer the s
   })
 
   try {
-    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    await sidecar.waitFor('ready', 5000)
     const { port, token } = JSON.parse(await readFile(discoveryFile, 'utf8'))
     const registered = await request(port, token, 'POST', '/projects/register', { path: project })
     assert.equal(registered.body.ok, true)
@@ -381,7 +268,7 @@ test('AG -> DSH surfaces model_required from DSH inbound door cleanly across /ds
   })
 
   try {
-    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    await sidecar.waitFor('ready', 5000)
     const { port, token } = JSON.parse(await readFile(discoveryFile, 'utf8'))
     await request(port, token, 'POST', '/projects/register', { path: project })
 

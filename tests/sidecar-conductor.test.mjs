@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
@@ -20,7 +19,9 @@ import {
   resolveConductHost,
 } from '../sidecars/superworker/conductor.mjs'
 import { handleStopPayload, readConductDiscovery } from '../hooks/stop-bridge.mjs'
-import { startFakeDshDoor } from './helpers/fake-dsh-door.mjs'
+import { dshDoorRecord, startFakeDshDoor } from './helpers/fake-dsh-door.mjs'
+import { fakeExecutor, fakeExecutorSource } from './helpers/fake-executor.mjs'
+import { request, startSidecar } from './helpers/sidecar-harness.mjs'
 
 /**
  * The sidecar's own Conductor, driven end to end with no DSH anywhere: the inlined engine, a real
@@ -31,33 +32,7 @@ import { startFakeDshDoor } from './helpers/fake-dsh-door.mjs'
  */
 
 const VENDOR_ROOT = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-core', import.meta.url))
-const MAIN_SCRIPT = fileURLToPath(new URL('../sidecars/superworker/main.mjs', import.meta.url))
 const TOKEN = 'conduct-test-token-0123456789'
-
-/** A scripted executor standing in for `agentapi`: it mints ids and records every verb it is asked. */
-function fakeExecutor() {
-  const created = []
-  const woken = []
-  return {
-    created,
-    woken,
-    name: 'fake',
-    async create({ project, prompt, model }) {
-      created.push({ project, prompt, model })
-      return { ok: true, sessionId: `ag-${created.length}`, state: 'running' }
-    },
-    async wake({ sessionId, prompt }) {
-      woken.push({ sessionId, prompt })
-      return { ok: true, state: 'running' }
-    },
-    async status() {
-      return { ok: true, state: 'unknown' }
-    },
-    async stop() {
-      return { ok: true, supported: true, state: 'stopped' }
-    },
-  }
-}
 
 /**
  * One sandbox: a temporary workspace with its `.superworker/` tree, one machine layer both the
@@ -72,7 +47,7 @@ async function sandbox(t, overrides = {}) {
   await mkdir(project, { recursive: true })
   const engine = open(project, { homeDir: home })
   await engine.ledger.init()
-  const executor = fakeExecutor()
+  const executor = fakeExecutor({ sessionIdPrefix: 'ag' })
   const logs = []
   const waits = []
   const registry = new SidecarRegistry(dataDir)
@@ -129,36 +104,8 @@ async function startControlPlane(handler) {
   }
 }
 
-function httpPost(port, token, path, body) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const payload = JSON.stringify(body)
-    const req = http.request(
-      {
-        host: '127.0.0.1',
-        port,
-        path,
-        method: 'POST',
-        agent: false,
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(payload),
-          ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
-        },
-      },
-      (res) => {
-        let text = ''
-        res.setEncoding('utf8')
-        res.on('data', (chunk) => {
-          text += chunk
-        })
-        res.on('end', () => resolvePromise({ status: res.statusCode, body: text.length > 0 ? JSON.parse(text) : null }))
-      },
-    )
-    req.on('error', rejectPromise)
-    req.write(payload)
-    req.end()
-  })
-}
+/** The conductor verbs ride the shared loopback request, always as POSTs. */
+const httpPost = (port, token, path, body) => request(port, token, 'POST', path, body)
 
 test('a two-leg line carries itself: the first round closes and the second leg opens', async (t) => {
   const s = await sandbox(t)
@@ -232,8 +179,9 @@ test('a stop with background work still out is ignored, and the node keeps its c
 test('rework reuses a session that ran a round, and never writes to an empty one', async (t) => {
   const s = await sandbox(t)
   const { id, first } = await twoLegLine(s.engine)
-  await s.conduct.advance({ root: s.project, cycle: id })
-  assert.deepEqual(s.executor.created.map((_, index) => `ag-${index + 1}`), ['ag-1'])
+  const started = await s.conduct.advance({ root: s.project, cycle: id })
+  assert.deepEqual(started.sessions, ['ag-1'], 'the opening round opened the session the executor minted')
+  assert.equal(s.executor.created.length, 1, 'the opening round opened exactly one session')
 
   /* A rework before any round finished: the session has never been invoked, so it is empty and the
    * probe's hard boundary applies — nothing may be sent to it, and a fresh session opens instead. */
@@ -507,16 +455,7 @@ test('the host knob sends a line to DSH through the inbound door instead of agen
   const doorFile = join(tmpdir(), `ag-sw-conduct-door-${process.pid}-${Date.now()}.json`)
   await writeFile(
     doorFile,
-    JSON.stringify({
-      kind: 'superworker-dsh-door',
-      protocolVersion: '1',
-      pid: process.pid,
-      profile: 'web',
-      port: door.port(),
-      host: '127.0.0.1',
-      token: 'fake-door-token-0123456789abcdef',
-      startedAt: new Date().toISOString(),
-    }),
+    JSON.stringify(dshDoorRecord({ port: door.port() })),
     'utf8',
   )
   t.after(() => rm(doorFile, { force: true }))
@@ -558,7 +497,7 @@ test('the host word resolves call over env over the data directory record over t
   await twoLegLine(engine)
   await writeFile(join(dataDir, 'conductor.json'), JSON.stringify({ host: 'dsh' }), 'utf8')
 
-  const executor = fakeExecutor()
+  const executor = fakeExecutor({ sessionIdPrefix: 'ag' })
   const conductor = await createConductor({
     vendorRoot: VENDOR_ROOT,
     dataDir,
@@ -619,67 +558,7 @@ test('the callback record is judged strictly, and a dead publisher is no publish
 })
 
 /** A scripted executor for the child process, handed in through `SW_SIDECAR_EXECUTOR_SCRIPT`. */
-const FAKE_EXECUTOR_SCRIPT = `export function createExecutor() {
-  return {
-    name: 'fake',
-    async create() { return { ok: true, sessionId: 'fake-child', state: 'running' } },
-    async wake() { return { ok: true, state: 'running' } },
-    async status() { return { ok: true, state: 'unknown' } },
-    async stop() { return { ok: true, supported: true, state: 'stopped' } },
-  }
-}
-`
-
-/** Start one sidecar child and hand back the events it announces on its own stderr. */
-function startSidecar(env) {
-  const child = spawn(process.execPath, [MAIN_SCRIPT], {
-    env: { ...process.env, ...env },
-    stdio: ['pipe', 'ignore', 'pipe'],
-    windowsHide: true,
-  })
-  const events = []
-  const waiters = new Map()
-  let stderr = ''
-  const emit = (event) => {
-    if (events.some((held) => held.event === event.event)) return
-    events.push(event)
-    const waiting = waiters.get(event.event)
-    if (waiting !== undefined) {
-      for (const resolvePromise of [...waiting]) resolvePromise(event)
-      waiters.delete(event.event)
-    }
-  }
-  child.stderr.setEncoding('utf8')
-  child.stderr.on('data', (chunk) => {
-    stderr += chunk
-    for (const match of stderr.matchAll(/\{[^{}]*"event":[^{}]*\}/g)) {
-      try {
-        emit(JSON.parse(match[0]))
-      } catch {
-        /* a partial line keeps waiting */
-      }
-    }
-  })
-  const waitFor = (name, ms = 8_000) => new Promise((resolvePromise) => {
-    const found = events.find((event) => event.event === name)
-    if (found !== undefined) return resolvePromise(found)
-    const set = waiters.get(name) ?? new Set()
-    set.add(resolvePromise)
-    waiters.set(name, set)
-    const guard = setTimeout(() => {
-      if (set.delete(resolvePromise)) resolvePromise(events.find((event) => event.event === name) ?? null)
-    }, ms)
-    guard.unref?.()
-  })
-  let exited = false
-  const exitedPromise = new Promise((resolvePromise) => {
-    child.once('close', (code) => {
-      exited = true
-      resolvePromise(code)
-    })
-  })
-  return { child, stderr: () => stderr, exited: () => exited, exitedPromise, waitFor }
-}
+const FAKE_EXECUTOR_SCRIPT = fakeExecutorSource({ fixedSessionId: 'fake-child', createState: 'running' })
 
 test('a plain Node child assembles the conductor: the panel door drives a line and the record follows it', { timeout: 20000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-conduct-child-'))
@@ -705,8 +584,8 @@ test('a plain Node child assembles the conductor: the panel door drives a line a
     await rm(root, { recursive: true, force: true })
   })
 
-  const ready = await sidecar.waitFor('ready')
-  const uiReady = await sidecar.waitFor('ui-ready')
+  const ready = await sidecar.waitFor('ready', 8000)
+  const uiReady = await sidecar.waitFor('ui-ready', 8000)
   assert.ok(ready, 'the control plane is ready')
   assert.ok(uiReady, 'the UI road announced itself')
 
@@ -754,16 +633,7 @@ test('cross-host rework skips mismatched wake and only antigravity sessions are 
   const doorFile = join(tmpdir(), `ag-sw-conduct-cross-host-${process.pid}-${Date.now()}.json`)
   await writeFile(
     doorFile,
-    JSON.stringify({
-      kind: 'superworker-dsh-door',
-      protocolVersion: '1',
-      pid: process.pid,
-      profile: 'web',
-      port: door.port(),
-      host: '127.0.0.1',
-      token: 'fake-door-token-0123456789abcdef',
-      startedAt: new Date().toISOString(),
-    }),
+    JSON.stringify(dshDoorRecord({ port: door.port() })),
     'utf8',
   )
   t.after(() => rm(doorFile, { force: true }))
@@ -806,16 +676,7 @@ test('per-node and per-cycle host routing: node > cycle > project > driving host
   const doorFile = join(tmpdir(), `ag-sw-conduct-layer-host-${process.pid}-${Date.now()}.json`)
   await writeFile(
     doorFile,
-    JSON.stringify({
-      kind: 'superworker-dsh-door',
-      protocolVersion: '1',
-      pid: process.pid,
-      profile: 'web',
-      port: door.port(),
-      host: '127.0.0.1',
-      token: 'fake-door-token-0123456789abcdef',
-      startedAt: new Date().toISOString(),
-    }),
+    JSON.stringify(dshDoorRecord({ port: door.port() })),
     'utf8',
   )
   t.after(() => rm(doorFile, { force: true }))
@@ -861,16 +722,7 @@ test('conductor local AG dispatch runs without an explicit model even when DSH h
   const doorFile = join(tmpdir(), `ag-sw-conduct-req-model-${process.pid}-${Date.now()}.json`)
   await writeFile(
     doorFile,
-    JSON.stringify({
-      kind: 'superworker-dsh-door',
-      protocolVersion: '1',
-      pid: process.pid,
-      profile: 'web',
-      port: door.port(),
-      host: '127.0.0.1',
-      token: 'fake-door-token-0123456789abcdef',
-      startedAt: new Date().toISOString(),
-    }),
+    JSON.stringify(dshDoorRecord({ port: door.port() })),
     'utf8',
   )
   t.after(() => rm(doorFile, { force: true }))

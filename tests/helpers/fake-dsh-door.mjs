@@ -1,5 +1,25 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+/** The fixed default bearer token the fake demands — and the one a door record names by default. */
+export const FAKE_DOOR_TOKEN = 'fake-door-token-0123456789abcdef'
+
+/**
+ * The `superworker-dsh-door` record the real DSH host would write beside its `dsh web` process —
+ * one file per live pid in the doors directory. One assembly for every test that lays a door file,
+ * so the record contract evolves in one place; `overrides` drives the broken-field refusals.
+ */
+export function dshDoorRecord({ pid = process.pid, profile = 'web', port, host = '127.0.0.1', token = FAKE_DOOR_TOKEN, startedAt = new Date().toISOString(), overrides = {} } = {}) {
+  return { kind: 'superworker-dsh-door', protocolVersion: '1', pid, profile, port, host, token, startedAt, ...overrides }
+}
+
+/** Lay one door record into the doors directory under `name`, pretty-printed with a trailing newline. */
+export async function writeDshDoorFile(doorsDir, name, record) {
+  await mkdir(doorsDir, { recursive: true })
+  await writeFile(join(doorsDir, name), `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+}
 
 /**
  * One fake DSH inbound door for the AG-side tests: the bearer-authed loopback roads the real
@@ -18,7 +38,7 @@ import { once } from 'node:events'
  *   refusal), `pid-mismatch` (`/health` naming another pid).
  */
 export async function startFakeDshDoor(options = {}) {
-  const tokens = new Set(options.tokens ?? [options.token ?? 'fake-door-token-0123456789abcdef'])
+  const tokens = new Set(options.tokens ?? [options.token ?? FAKE_DOOR_TOKEN])
   const pid = options.pid ?? 424242
   const profile = options.profile ?? 'web'
   const state = {

@@ -1,20 +1,17 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-
-const DEFAULT_FIXTURES_DIR = fileURLToPath(new URL('../../dsh-superworker/packages/superworker-core/fixtures/cross-harness', import.meta.url))
-const fixturesDir = process.env.SW_FIXTURES_DIR ? resolve(process.env.SW_FIXTURES_DIR) : DEFAULT_FIXTURES_DIR
+import { FIXTURES_SKIP_REASON, fixturesDir, loadFixtureValidator } from './helpers/cross-harness-fixtures.mjs'
 
 test('cross-harness fixture records and vocabulary satisfy their schemas', async (t) => {
   if (!existsSync(fixturesDir)) {
-    t.skip(`cross-harness fixtures directory not present at ${fixturesDir}`)
+    t.skip(FIXTURES_SKIP_REASON)
     return
   }
 
-  const { validate } = await import(pathToFileURL(join(fixturesDir, 'check.mjs')).href)
+  const { validate } = await loadFixtureValidator()
   const schemasDir = join(fixturesDir, 'schemas')
   const recordsDir = join(fixturesDir, 'records')
 

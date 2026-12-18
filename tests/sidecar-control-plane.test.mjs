@@ -4,11 +4,13 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import { answer, open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
 import { hostsProbe } from '../sidecars/superworker/hosts-probe.mjs'
+import { announceFixtureSkip, loadFixtureValidator } from './helpers/cross-harness-fixtures.mjs'
+import { fakeExecutorSource } from './helpers/fake-executor.mjs'
+import { MAIN_SCRIPT, SECONDS_SHAPE, delay, request, startSidecar, within } from './helpers/sidecar-harness.mjs'
 
 /**
  * The sidecar control plane, driven end to end the way the host drives it: a real child process on
@@ -16,120 +18,14 @@ import { hostsProbe } from '../sidecars/superworker/hosts-probe.mjs'
  * against a scripted executor, and the discovery file's removal at exit.
  */
 
-const MAIN_SCRIPT = fileURLToPath(new URL('../sidecars/superworker/main.mjs', import.meta.url))
-const DEFAULT_FIXTURES_DIR = fileURLToPath(new URL('../../dsh-superworker/packages/superworker-core/fixtures/cross-harness', import.meta.url))
-const fixturesDir = process.env.SW_FIXTURES_DIR ? resolve(process.env.SW_FIXTURES_DIR) : DEFAULT_FIXTURES_DIR
-const SECONDS_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
-
-let validate = null
-async function schemaOf(name) {
-  return JSON.parse(await readFile(join(fixturesDir, 'schemas', `${name}.schema.json`), 'utf8'))
-}
-if (existsSync(fixturesDir)) {
-  validate = (await import(pathToFileURL(join(fixturesDir, 'check.mjs')).href)).validate
-}
-
 /** A scripted executor standing in for `agentapi`, handed to the sidecar through the seam. */
-const FAKE_EXECUTOR = `export function createExecutor() {
-  const stopped = new Set()
-  let created = 0
-  return {
-    name: 'fake',
-    async create() { created += 1; return { ok: true, sessionId: 'fake-' + created, state: 'idle' } },
-    async wake({ sessionId }) { return stopped.has(sessionId) ? { ok: false, error: 'session_stopped' } : { ok: true, state: 'running' } },
-    async status({ sessionId }) { return { ok: true, state: stopped.has(sessionId) ? 'stopped' : 'idle' } },
-    async stop({ sessionId }) { stopped.add(sessionId); return { ok: true, supported: true, state: 'stopped' } },
-  }
-}
-`
+const FAKE_EXECUTOR = fakeExecutorSource({ sessionIdPrefix: 'fake', createState: 'idle', statusState: 'idle' })
 
-function delay(ms) {
-  return new Promise((resolvePromise) => {
-    const timer = setTimeout(resolvePromise, ms)
-    timer.unref?.() // the guard never holds the loop open on its own
-  })
-}
-
-/** Time-boxed guard around an event wait: resolve the event, or throw when it never arrives. */
-function within(promise, ms, label) {
-  const guard = delay(ms).then(() => {
-    throw new Error(`${label} within ${ms}ms`)
-  })
-  return Promise.race([promise, guard]).finally(() => {
-    guard.catch(() => {}) // the losing guard must not surface as an unhandled rejection
-  })
-}
-
-/**
- * Start one sidecar child. The ready signal is the child's own stderr `{"event":"ready"}` line —
- * written only after the discovery file has landed — so the test hangs off that event instead of
- * polling the file.
- */
-function startSidecar(env) {
-  const child = spawn(process.execPath, [MAIN_SCRIPT], {
-    env: { ...process.env, ...env },
-    stdio: ['pipe', 'ignore', 'pipe'],
-    windowsHide: true,
-  })
-  let stderr = ''
-  let readyResolve = null
-  const ready = new Promise((resolvePromise) => {
-    readyResolve = resolvePromise
-  })
-  child.stderr.setEncoding('utf8')
-  child.stderr.on('data', (chunk) => {
-    stderr += chunk
-    if (readyResolve) {
-      const match = /\{"event":"ready"[^\n]*\}/.exec(stderr)
-      if (match) {
-        try {
-          readyResolve(JSON.parse(match[0]))
-        } catch {
-          /* a partial line keeps waiting */
-        }
-        readyResolve = null
-      }
-    }
-  })
-  let exited = false
-  const exitedPromise = new Promise((resolvePromise) => {
-    child.once('close', (code) => {
-      exited = true
-      resolvePromise(code)
-    })
-  })
-  return { child, ready, stderr: () => stderr, exited: () => exited, exitedPromise }
-}
-
-function request(port, token, method, path, body) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const payload = body === undefined ? null : JSON.stringify(body)
-    const req = http.request(
-      {
-        host: '127.0.0.1',
-        port,
-        path,
-        method,
-        agent: false,
-        headers: {
-          ...(payload !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
-          ...(token !== null ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      },
-      (res) => {
-        let text = ''
-        res.setEncoding('utf8')
-        res.on('data', (chunk) => {
-          text += chunk
-        })
-        res.on('end', () => resolvePromise({ status: res.statusCode, body: text.length > 0 ? JSON.parse(text) : null }))
-      },
-    )
-    req.on('error', rejectPromise)
-    if (payload !== null) req.write(payload)
-    req.end()
-  })
-}
+const fixtures = await loadFixtureValidator()
+const validate = fixtures?.validate ?? null
+const schemaOf = fixtures?.schemaOf ?? null
+// The schema contracts ride the fixture bundle; with the directory absent they say so out loud.
+announceFixtureSkip()
 
 /** A raw-text body, for the malformed-JSON refusal. */
 function rawRequest(port, token, method, path, text) {
@@ -169,6 +65,28 @@ async function waitForExit(child, timeoutMs = 5000) {
   return code === Symbol('timeout') ? null : code
 }
 
+/** The port the child's own `ui-ready` announcement names — or null while it has not landed. */
+function uiPortOf(sidecar) {
+  const match = /\{"event":"ui-ready"[^\n]*\}/.exec(sidecar.stderr())
+  if (!match) return null
+  try {
+    return JSON.parse(match[0]).port
+  } catch {
+    return null
+  }
+}
+
+async function waitForUiPort(sidecar) {
+  return within(
+    (async () => {
+      while (uiPortOf(sidecar) === null) await delay(20)
+      return uiPortOf(sidecar)
+    })(),
+    5000,
+    'ui never became ready',
+  )
+}
+
 test('sidecar control plane: discovery file, token gate, endpoint contracts, exit cleanup', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-sidecar-'))
   const project = join(root, 'project')
@@ -190,7 +108,7 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
 
   try {
     // ── startup writes the discovery file, atomically, with the pinned shape ──
-    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    await sidecar.waitFor('ready', 5000)
     const discovery = JSON.parse(await readFile(discoveryFile, 'utf8'))
     assert.equal(discovery.kind, 'superworker-sidecar')
     assert.equal(discovery.plugin, 'antigravity-superworker')
@@ -408,27 +326,9 @@ test('inboundDoor defaults to true and hot-toggles discovery file and external i
   const { child } = sidecar
   const unifiedDoorFile = join(doorsDir, `antigravity-${child.pid}.json`)
 
-  const uiPortOf = () => {
-    const match = /\{"event":"ui-ready"[^\n]*\}/.exec(sidecar.stderr())
-    if (!match) return null
-    try {
-      return JSON.parse(match[0]).port
-    } catch {
-      return null
-    }
-  }
-
   try {
-    await within(sidecar.ready, 5000, 'sidecar never became ready')
-    await within(
-      (async () => {
-        while (uiPortOf() === null) await delay(20)
-        return uiPortOf()
-      })(),
-      5000,
-      'ui never became ready',
-    )
-    const uiPort = uiPortOf()
+    await sidecar.waitFor('ready', 5000)
+    const uiPort = await waitForUiPort(sidecar)
     const discovery = JSON.parse(await readFile(discoveryFile, 'utf8'))
     const { port, token } = discovery
 
@@ -493,27 +393,6 @@ test('inboundDoor defaults to true and hot-toggles discovery file and external i
     await rm(root, { recursive: true, force: true })
   }
 })
-
-function uiPortOf(sidecar) {
-  const match = /\{"event":"ui-ready"[^\n]*\}/.exec(sidecar.stderr())
-  if (!match) return null
-  try {
-    return JSON.parse(match[0]).port
-  } catch {
-    return null
-  }
-}
-
-async function waitForUiPort(sidecar) {
-  return within(
-    (async () => {
-      while (uiPortOf(sidecar) === null) await delay(20)
-      return uiPortOf(sidecar)
-    })(),
-    5000,
-    'ui never became ready',
-  )
-}
 
 test('GET /models queries LS GetAvailableModels via env, filters non-text/image models, and integrates with hosts --models antigravity', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-models-live-'))
@@ -605,7 +484,7 @@ test('GET /models queries LS GetAvailableModels via env, filters non-text/image 
   }
 
   try {
-    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    await sidecar.waitFor('ready', 5000)
     const { port, token } = JSON.parse(await readFile(discoveryFile, 'utf8'))
 
     const modelsRes = await request(port, token, 'GET', '/models')
@@ -694,7 +573,7 @@ test('GET /models degrades gracefully when LS env is missing or LS RPC fails', a
   })
 
   try {
-    await within(sidecarNoEnv.ready, 5000, 'sidecarNoEnv never became ready')
+    await sidecarNoEnv.waitFor('ready', 5000)
     const discA = JSON.parse(await readFile(join(root, 'a', 'sidecar-discovery.json'), 'utf8'))
     const modelsA = await request(discA.port, discA.token, 'GET', '/models')
     assert.equal(modelsA.status, 200)
@@ -706,7 +585,7 @@ test('GET /models degrades gracefully when LS env is missing or LS RPC fails', a
     assert.ok(modelsA.body.models.some((m) => m.id === 'flash_lite'))
     if (validate) assert.deepEqual(validate(await schemaOf('models-response'), modelsA.body), [])
 
-    await within(sidecarLsFail.ready, 5000, 'sidecarLsFail never became ready')
+    await sidecarLsFail.waitFor('ready', 5000)
     const discB = JSON.parse(await readFile(join(root, 'b', 'sidecar-discovery.json'), 'utf8'))
     const modelsB = await request(discB.port, discB.token, 'GET', '/models')
     assert.equal(modelsB.status, 200)
@@ -752,7 +631,7 @@ test('requireExplicitModel defaults to true, hot-reloads from ui-prefs.json, fal
   })
 
   try {
-    await within(sidecar.ready, 5000, 'sidecar never became ready')
+    await sidecar.waitFor('ready', 5000)
     const uiPort = await waitForUiPort(sidecar)
     const { port, token } = JSON.parse(await readFile(discoveryFile, 'utf8'))
 
@@ -848,7 +727,7 @@ test('unified door respects SUPERWORKER_HOME_DIR, SW_DOORS_DIR, and ownership-sa
   })
 
   try {
-    await within(sidecarHome.ready, 5000, 'sidecarHome never became ready')
+    await sidecarHome.waitFor('ready', 5000)
     const homeDoorFile = join(swHome, '.superworker', 'doors', `antigravity-${sidecarHome.child.pid}.json`)
     assert.equal(existsSync(homeDoorFile), true)
     const homeDisc = JSON.parse(await readFile(join(root, 'h', 'sidecar-discovery.json'), 'utf8'))
@@ -856,7 +735,7 @@ test('unified door respects SUPERWORKER_HOME_DIR, SW_DOORS_DIR, and ownership-sa
     await within(sidecarHome.exitedPromise, 5000, 'sidecarHome exit')
     assert.equal(existsSync(homeDoorFile), false)
 
-    await within(sidecarOverride.ready, 5000, 'sidecarOverride never became ready')
+    await sidecarOverride.waitFor('ready', 5000)
     const overrideDoorFile = join(overrideDoors, `antigravity-${sidecarOverride.child.pid}.json`)
     assert.equal(existsSync(overrideDoorFile), true)
     // Simulate foreign process replacing the file before exit; sidecar must leave foreign file alone.

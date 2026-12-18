@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
 import { createConductor } from '../sidecars/superworker/conductor.mjs'
 import { SidecarRegistry } from '../sidecars/superworker/registry.mjs'
 import { createRecordReader } from '../sidecars/superworker/ui-reading.mjs'
@@ -10,11 +11,11 @@ import { createRecordReader } from '../sidecars/superworker/ui-reading.mjs'
 const VENDOR_ROOT = join(import.meta.dirname, '..', 'sidecars', 'superworker', 'vendor', 'superworker-core')
 
 test('conductor persists recovery-spent fault and ui-reading surfaces it + moves version', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'ag-relay-fault-'))
-  const dataDir = mkdtempSync(join(tmpdir(), 'ag-relay-data-'))
+  const root = await mkdtemp(join(tmpdir(), 'ag-relay-fault-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'ag-relay-data-'))
+  let conductor = null
   try {
-    const engine = await import(new URL(`file:///${VENDOR_ROOT.replace(/\\/g, '/')}/dist/index.mjs`).href)
-    const sw = engine.open(root, { homeDir: dataDir })
+    const sw = open(root, { homeDir: dataDir })
     await sw.ledger.init()
     const added = await sw.ledger.dag.add({ title: 'Recoverable node', description: 'Check recovery-spent fault' })
     await sw.ledger.cycles.start({ id: 'c1', title: 'Cycle 1', nodes: [added.id] })
@@ -23,7 +24,7 @@ test('conductor persists recovery-spent fault and ui-reading surfaces it + moves
     await registry.load()
 
     let sessionsOpened = 0
-    const conductor = await createConductor({
+    conductor = await createConductor({
       vendorRoot: VENDOR_ROOT,
       dataDir,
       registry,
@@ -83,10 +84,9 @@ test('conductor persists recovery-spent fault and ui-reading surfaces it + moves
     assert.equal(parsed.code, 'recovery-spent')
     assert.equal(parsed.source, 'recovery')
     assert.equal(parsed.detail, 'transient failure 2')
-
-    await conductor.dispose()
   } finally {
-    rmSync(root, { recursive: true, force: true })
-    rmSync(dataDir, { recursive: true, force: true })
+    if (conductor) await conductor.dispose()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
   }
 })

@@ -14,7 +14,7 @@ import {
   resolveDoorDiscoveryConfig,
   validateDoorRecord,
 } from '../sidecars/superworker/dsh-adapter.mjs'
-import { startFakeDshDoor } from './helpers/fake-dsh-door.mjs'
+import { dshDoorRecord, startFakeDshDoor, writeDshDoorFile } from './helpers/fake-dsh-door.mjs'
 
 /**
  * The DSH adapter, driven against a local fake DSH inbound door and a temporary doors directory —
@@ -39,18 +39,14 @@ async function tempDoorsDir() {
   return mkdtemp(join(tmpdir(), 'ag-sw-doors-'))
 }
 
-async function writeDoorRecord(doorsDir, name, record) {
-  await mkdir(doorsDir, { recursive: true })
-  await writeFile(join(doorsDir, name), `${JSON.stringify(record, null, 2)}\n`, 'utf8')
-}
-
 async function writeRawFile(doorsDir, name, text) {
   await mkdir(doorsDir, { recursive: true })
   await writeFile(join(doorsDir, name), text, 'utf8')
 }
 
-function doorRecord({ pid, port, token, startedAt, profile = 'web', overrides = {} }) {
-  return { kind: 'superworker-dsh-door', protocolVersion: '1', pid, profile, port, host: '127.0.0.1', token, startedAt, ...overrides }
+/** The door record, assembled by the shared helper; overrides drive the broken-field refusals. */
+function doorRecord({ pid, port, token, startedAt, overrides }) {
+  return dshDoorRecord({ pid, port, token, startedAt, overrides })
 }
 
 /** The machine seams under the test's hand: pid liveness and request counts, rest real. */
@@ -144,12 +140,12 @@ test('discoverDshDoors: scans *.json, skips broken files and dead pids, orders l
   try {
     const alivePids = new Set([PID_A, PID_B])
     await writeRawFile(doorsDir, 'garbage.json', '{oops')
-    await writeDoorRecord(doorsDir, '998.json', doorRecord({ pid: 998, port: 4001, token: TOKEN_A, startedAt: isoAt(0), overrides: { kind: 'something-else' } }))
-    await writeDoorRecord(doorsDir, '997.json', doorRecord({ pid: 997, port: 0, token: TOKEN_A, startedAt: isoAt(0) }))
-    await writeDoorRecord(doorsDir, '996.json', doorRecord({ pid: 996, port: 4002, token: 'short', startedAt: isoAt(0) }))
-    await writeDoorRecord(doorsDir, '995.json', doorRecord({ pid: 995, port: 4003, token: TOKEN_A, startedAt: isoAt(60) }), )
-    await writeDoorRecord(doorsDir, 'a.json', doorRecord({ pid: PID_A, port: 4004, token: TOKEN_A, startedAt: isoAt(0) }))
-    await writeDoorRecord(doorsDir, 'b.json', doorRecord({ pid: PID_B, port: 4005, token: TOKEN_B, startedAt: isoAt(30) }))
+    await writeDshDoorFile(doorsDir, '998.json', doorRecord({ pid: 998, port: 4001, token: TOKEN_A, startedAt: isoAt(0), overrides: { kind: 'something-else' } }))
+    await writeDshDoorFile(doorsDir, '997.json', doorRecord({ pid: 997, port: 0, token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, '996.json', doorRecord({ pid: 996, port: 4002, token: 'short', startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, '995.json', doorRecord({ pid: 995, port: 4003, token: TOKEN_A, startedAt: isoAt(60) }), )
+    await writeDshDoorFile(doorsDir, 'a.json', doorRecord({ pid: PID_A, port: 4004, token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, 'b.json', doorRecord({ pid: PID_B, port: 4005, token: TOKEN_B, startedAt: isoAt(30) }))
     await writeRawFile(doorsDir, 'stray.tmp', 'not a door')
 
     const found = await discoverDshDoors(testDeps({ alivePids }), { SW_DSH_DOORS_DIR: doorsDir })
@@ -175,7 +171,7 @@ test('health and the five verbs ride the door with the bearer token and the pinn
   const fake = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A, goneSessionIds: ['door-gone'] })
   const doorsDir = await tempDoorsDir()
   try {
-    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
 
     assert.deepEqual(await adapter.health(), { ok: true, pid: PID_A, profile: 'web', protocolVersion: '1' })
@@ -213,8 +209,8 @@ test('two live doors: the later start wins while it lives, and its own token rid
   const later = await startFakeDshDoor({ pid: PID_B, token: TOKEN_B })
   const doorsDir = await tempDoorsDir()
   try {
-    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: early.port(), token: TOKEN_A, startedAt: isoAt(0) }))
-    await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
+    await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: early.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A, PID_B]) })
 
     const opened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1', model: 'deepseek/glm-5.3-flash' })
@@ -234,8 +230,8 @@ test('the later door exits: the cached road fails once and the re-read falls bac
   const later = await startFakeDshDoor({ pid: PID_B, token: TOKEN_B })
   const doorsDir = await tempDoorsDir()
   try {
-    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: early.port(), token: TOKEN_A, startedAt: isoAt(0) }))
-    await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
+    await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: early.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
     const calls = []
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A, PID_B]), calls })
 
@@ -263,8 +259,8 @@ test('a crashed door leaves its file behind: the dead pid is filtered on the re-
   const doorsDir = await tempDoorsDir()
   const alivePids = new Set([PID_A, PID_B])
   try {
-    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: early.port(), token: TOKEN_A, startedAt: isoAt(0) }))
-    await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
+    await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: early.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: later.port(), token: TOKEN_B, startedAt: isoAt(30) }))
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids })
 
     const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1', model: 'deepseek/glm-5.3-flash' })
@@ -292,13 +288,13 @@ test('a token rotation: the stale cached token earns one 401, the re-read rides 
   const doorsDir = await tempDoorsDir()
   const doorFile = join(doorsDir, `${PID_A}.json`)
   try {
-    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
     const first = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1', model: 'deepseek/glm-5.3-flash' })
     assert.equal(first.ok, true)
 
     fake.retireToken(TOKEN_A)
-    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_B, startedAt: isoAt(30) }))
+    await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_B, startedAt: isoAt(30) }))
     const second = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2', model: 'deepseek/glm-5.3-flash' })
     assert.equal(second.ok, true, JSON.stringify(second))
     assert.equal(fake.state.opens.length, 2, 'the retry rode the rotated token from the re-read file')
@@ -313,14 +309,14 @@ test('a port rotation: the cached dead port earns one ECONNREFUSED, the re-read 
   const doorsDir = await tempDoorsDir()
   const first = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A })
   try {
-    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: first.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: first.port(), token: TOKEN_A, startedAt: isoAt(0) }))
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
     assert.equal((await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-1', model: 'deepseek/glm-5.3-flash' })).ok, true)
     await stopFake(first)
 
     const second = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A }) // the restarted door: same pid word, new port
     try {
-      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: second.port(), token: TOKEN_A, startedAt: isoAt(30) }))
+      await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: second.port(), token: TOKEN_A, startedAt: isoAt(30) }))
       const reopened = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go-2', model: 'deepseek/glm-5.3-flash' })
       assert.equal(reopened.ok, true, JSON.stringify(reopened))
       assert.deepEqual(second.state.opens.map((open) => open.prompt), ['go-2'], 'the re-read found the rotated port')
@@ -343,7 +339,7 @@ test('a door that stays broken is retried exactly once, then the refusal stands'
 
   const doorsDir = await tempDoorsDir()
   try {
-    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: deadPort, token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: deadPort, token: TOKEN_A, startedAt: isoAt(0) }))
     const calls = []
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]), calls })
     const offline = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go' })
@@ -354,7 +350,7 @@ test('a door that stays broken is retried exactly once, then the refusal stands'
 
     const stubborn = await startFakeDshDoor({ pid: PID_A, token: TOKEN_B })
     try {
-      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: stubborn.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+      await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: stubborn.port(), token: TOKEN_A, startedAt: isoAt(0) }))
       const refused = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) }).open({ cwd: 'C:/demo/project', prompt: 'go' })
       assert.equal(refused.ok, false)
       assert.equal(refused.code, 'dsh-unauthorized')
@@ -402,7 +398,7 @@ test('a broken door answer is refused by word: not JSON, missing fields, and a r
   try {
     const notJson = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A, fault: () => 'not-json' })
     try {
-      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: notJson.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+      await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: notJson.port(), token: TOKEN_A, startedAt: isoAt(0) }))
       const answer = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) }).open({ cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' })
       assert.equal(answer.code, 'dsh-invalid-response')
       assert.match(answer.detail, /not JSON/)
@@ -412,7 +408,7 @@ test('a broken door answer is refused by word: not JSON, missing fields, and a r
 
     const wrongShape = await startFakeDshDoor({ pid: PID_B, token: TOKEN_A, fault: () => 'wrong-shape' })
     try {
-      await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: wrongShape.port(), token: TOKEN_A, startedAt: isoAt(1) }))
+      await writeDshDoorFile(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: wrongShape.port(), token: TOKEN_A, startedAt: isoAt(1) }))
       const noId = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_B]) }).open({ cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' })
       assert.equal(noId.code, 'dsh-invalid-response')
       assert.match(noId.detail, /named no session id/)
@@ -422,7 +418,7 @@ test('a broken door answer is refused by word: not JSON, missing fields, and a r
 
     const refusing = await startFakeDshDoor({ pid: PID_B, token: TOKEN_A, fault: () => 'refuse' })
     try {
-      await writeDoorRecord(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: refusing.port(), token: TOKEN_A, startedAt: isoAt(2) }))
+      await writeDshDoorFile(doorsDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: refusing.port(), token: TOKEN_A, startedAt: isoAt(2) }))
       const refused = await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_B]) }).open({ cwd: 'C:/demo/project', prompt: 'go', model: 'deepseek/glm-5.3-flash' })
       assert.equal(refused.code, 'dsh-refused')
       assert.match(refused.detail, /door\/refused/)
@@ -456,7 +452,7 @@ test('the loopback seam crosses no proxy: agent:false lands on the door with pro
     assert.equal(fake.state.opens.length, 1)
     const doorsDir = await tempDoorsDir()
     try {
-      await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+      await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
       assert.deepEqual(
         await adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) }).probe(),
         { ok: true },
@@ -492,7 +488,7 @@ test('open preserves model_required code from DSH inbound door and discoverDshDo
   const doorsDir = await tempDoorsDir()
   const unifiedDir = await tempDoorsDir()
   try {
-    await writeDoorRecord(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
     const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
 
     const refused = await adapter.open({ cwd: 'C:/demo/project', prompt: 'go without model' })
@@ -521,7 +517,7 @@ test('open preserves model_required code from DSH inbound door and discoverDshDo
     assert.equal(checked.door.host, '127.0.0.1')
     assert.equal(checked.door.port, fake.port())
 
-    await writeDoorRecord(unifiedDir, `dsh-${PID_B}.json`, unifiedRecord)
+    await writeDshDoorFile(unifiedDir, `dsh-${PID_B}.json`, unifiedRecord)
     const foundUnified = await discoverDshDoors(testDeps({ alivePids: new Set([PID_B]) }), { SW_DOORS_DIR: unifiedDir, HOME: unifiedDir })
     assert.equal(foundUnified.ok, true)
     assert.equal(foundUnified.doors.length, 1)

@@ -2,22 +2,20 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import { RECORD_DIR_NAME, answer, open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
+import { FIXTURES_SKIP_REASON, loadFixtureValidator } from './helpers/cross-harness-fixtures.mjs'
 
 /**
  * The inlined `superworker-core` product, exercised exactly the way the sidecar consumes it: the
- * vendored `dist` imports under plain Node, opens a workspace, writes and reads the `.superworker`
- * record tree through the engine, and everything written validates against the cross-harness
- * fixture schemas.
+ * vendored `dist` imports under plain Node, opens a workspace, and writes and reads the
+ * `.superworker` record tree through the engine. The fixture-schema side is its own test — it
+ * names the cross-harness contract through the shared fixture loader and skips out loud when the
+ * fixtures directory is absent.
  */
 
-const DEFAULT_FIXTURES_DIR = fileURLToPath(new URL('../../dsh-superworker/packages/superworker-core/fixtures/cross-harness', import.meta.url))
-const fixturesDir = process.env.SW_FIXTURES_DIR ? resolve(process.env.SW_FIXTURES_DIR) : DEFAULT_FIXTURES_DIR
-
-test('the vendored engine imports, opens a workspace, and writes readable records', async (t) => {
+test('the vendored engine imports, opens a workspace, and writes readable records', async () => {
   assert.equal(RECORD_DIR_NAME, '.superworker')
 
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-inline-'))
@@ -44,24 +42,25 @@ test('the vendored engine imports, opens a workspace, and writes readable record
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
 
-  // The fixture schemas are the contract these records must satisfy.
-  if (!existsSync(fixturesDir)) {
-    t.skip(`cross-harness fixtures directory not present at ${fixturesDir}`)
+test('engine-written records satisfy the cross-harness fixture schemas', async (t) => {
+  const fixtures = await loadFixtureValidator()
+  if (!fixtures) {
+    t.skip(FIXTURES_SKIP_REASON)
     return
   }
-  const { validate } = await import(pathToFileURL(join(fixturesDir, 'check.mjs')).href)
-  const readFixture = async (...parts) => JSON.parse(await readFile(join(fixturesDir, ...parts), 'utf8'))
+  const { validate, readFixture } = fixtures
 
-  const root2 = await mkdtemp(join(tmpdir(), 'ag-sw-inline-fixture-'))
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-inline-fixture-'))
   try {
-    const engine = open(root2, { homeDir: join(root2, 'home') })
+    const engine = open(root, { homeDir: join(root, 'home') })
     await engine.ledger.init()
     const node = await engine.ledger.dag.add({ title: 'fixture probe node', mode: 'checkpoint', weight: 'light' })
     await engine.ledger.cycles.start({ id: 'demo', title: 'Demo line', nodes: [node.id], parallel: 2 })
 
-    const ideas = JSON.parse(await readFile(join(root2, RECORD_DIR_NAME, 'ideas.json'), 'utf8'))
-    const state = JSON.parse(await readFile(join(root2, RECORD_DIR_NAME, 'state.json'), 'utf8'))
+    const ideas = JSON.parse(await readFile(join(root, RECORD_DIR_NAME, 'ideas.json'), 'utf8'))
+    const state = JSON.parse(await readFile(join(root, RECORD_DIR_NAME, 'state.json'), 'utf8'))
     assert.deepEqual(
       validate(readFixture('schemas', 'node-record.schema.json'), ideas.nodes[node.id]),
       [],
@@ -73,17 +72,17 @@ test('the vendored engine imports, opens a workspace, and writes readable record
       'the engine-written cycle record satisfies the fixture schema',
     )
   } finally {
-    await rm(root2, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
   }
 })
 
 test('fixture samples pin the sidecar control-plane contract', async (t) => {
-  if (!existsSync(fixturesDir)) {
-    t.skip(`cross-harness fixtures directory not present at ${fixturesDir}`)
+  const fixtures = await loadFixtureValidator()
+  if (!fixtures) {
+    t.skip(FIXTURES_SKIP_REASON)
     return
   }
-  const { validate } = await import(pathToFileURL(join(fixturesDir, 'check.mjs')).href)
-  const readFixture = async (...parts) => JSON.parse(await readFile(join(fixturesDir, ...parts), 'utf8'))
+  const { readFixture, validate } = fixtures
 
   for (const name of ['sidecar-discovery', 'sidecar-session', 'control-plane-request', 'control-plane-response', 'door', 'models-response', 'door-refusal']) {
     const schema = await readFixture('schemas', `${name}.schema.json`)

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { writeAgentApiStub } from './helpers/agentapi-stub.mjs'
 import {
   batchTargetOfText,
   childRoadOf,
@@ -61,23 +62,10 @@ test('resolveProjectIdForRoot and createAgentApiExecutor.create override ANTIGRA
     assert.equal(resolveProjectIdForRoot(join(root, 'unknown'), projectsDir), null)
 
     const envFile = join(root, 'seen-env.json')
-    const stubScript = join(root, 'stub-agentapi.mjs')
-    await writeFile(
-      stubScript,
-      `import { writeFileSync } from 'node:fs'
+    const wrapperPath = await writeAgentApiStub(root, `import { writeFileSync } from 'node:fs'
 writeFileSync(${JSON.stringify(envFile)}, JSON.stringify({ projectId: process.env.ANTIGRAVITY_PROJECT_ID ?? null }), 'utf8')
 process.stdout.write('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\\n')
-`,
-      'utf8',
-    )
-    const isWin = process.platform === 'win32'
-    const wrapperPath = join(root, isWin ? 'agentapi.bat' : 'agentapi')
-    if (isWin) {
-      await writeFile(wrapperPath, `@echo off\r\n"${process.execPath}" ${stubScript} %*\r\n`, 'utf8')
-    } else {
-      await writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${stubScript}" "$@"\n`, 'utf8')
-      await chmod(wrapperPath, 0o755)
-    }
+`)
 
     const executor = createAgentApiExecutor({ agentApiPath: wrapperPath, projectsDir })
     const created = await executor.create({ project: parentWs, prompt: 'run pipeline', model: 'flash' })
@@ -96,27 +84,13 @@ test('createAgentApiExecutor propagates project cwd, unwraps .bat wrapper, and t
     const projectDir = join(root, 'workspace')
     await mkdir(projectDir, { recursive: true })
     const logFile = join(root, 'invocations.jsonl')
-    const stubScript = join(root, 'stub-agentapi.mjs')
-    await writeFile(
-      stubScript,
-      `import { appendFileSync } from 'node:fs'
+    const wrapperPath = await writeAgentApiStub(root, `import { appendFileSync } from 'node:fs'
 const [,, ...args] = process.argv
 appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ cwd: process.cwd(), args }) + '\\n', 'utf8')
 if (args[0] === 'new-conversation') {
   process.stdout.write('11111111-2222-3333-4444-555555555555\\n')
 }
-`,
-      'utf8',
-    )
-
-    const isWin = process.platform === 'win32'
-    const wrapperPath = join(root, isWin ? 'agentapi.bat' : 'agentapi')
-    if (isWin) {
-      await writeFile(wrapperPath, `@echo off\r\n"${process.execPath}" ${stubScript} %*\r\n`, 'utf8')
-    } else {
-      await writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${stubScript}" "$@"\n`, 'utf8')
-      await chmod(wrapperPath, 0o755)
-    }
+`)
 
     const executor = createAgentApiExecutor({ agentApiPath: wrapperPath })
     const created = await executor.create({ project: projectDir, prompt: 'build phase', model: 'flash' })
@@ -158,63 +132,6 @@ if (args[0] === 'new-conversation') {
   }
 })
 
-test('resolveProjectIdForRoot and createAgentApiExecutor.create override ANTIGRAVITY_PROJECT_ID for target workspace', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ag-sw-proj-'))
-  const prevProjectId = process.env.ANTIGRAVITY_PROJECT_ID
-  process.env.ANTIGRAVITY_PROJECT_ID = 'sidecar-pseudo-project'
-  try {
-    const projectsDir = join(root, 'projects')
-    const parentWs = join(root, 'repo')
-    const nestedWs = join(parentWs, '.superworker', 'worktrees', 'n-1')
-    await mkdir(projectsDir, { recursive: true })
-    await mkdir(nestedWs, { recursive: true })
-    const toFileUri = (p) => {
-      const norm = p.replace(/\\/g, '/')
-      return norm.startsWith('/') ? `file://${norm}` : `file:///${norm}`
-    }
-    await writeFile(join(projectsDir, 'parent-proj.json'), JSON.stringify({
-      id: 'parent-proj',
-      projectResources: { resources: [{ gitFolder: { folderUri: toFileUri(parentWs) } }] },
-    }), 'utf8')
-    await writeFile(join(projectsDir, 'nested-proj.json'), JSON.stringify({
-      id: 'nested-proj',
-      projectResources: { resources: [{ gitFolder: { folderUri: toFileUri(nestedWs) } }] },
-    }), 'utf8')
-
-    assert.equal(resolveProjectIdForRoot(parentWs, projectsDir), 'parent-proj')
-    assert.equal(resolveProjectIdForRoot(nestedWs, projectsDir), 'nested-proj')
-    assert.equal(resolveProjectIdForRoot(join(root, 'unknown'), projectsDir), null)
-
-    const envFile = join(root, 'seen-env.json')
-    const stubScript = join(root, 'stub-agentapi.mjs')
-    await writeFile(
-      stubScript,
-      `import { writeFileSync } from 'node:fs'
-writeFileSync(${JSON.stringify(envFile)}, JSON.stringify({ projectId: process.env.ANTIGRAVITY_PROJECT_ID ?? null }), 'utf8')
-process.stdout.write('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\\n')
-`,
-      'utf8',
-    )
-    const isWin = process.platform === 'win32'
-    const wrapperPath = join(root, isWin ? 'agentapi.bat' : 'agentapi')
-    if (isWin) {
-      await writeFile(wrapperPath, `@echo off\r\n"${process.execPath}" ${stubScript} %*\r\n`, 'utf8')
-    } else {
-      await writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${stubScript}" "$@"\n`, 'utf8')
-      await chmod(wrapperPath, 0o755)
-    }
-
-    const executor = createAgentApiExecutor({ agentApiPath: wrapperPath, projectsDir })
-    const created = await executor.create({ project: parentWs, prompt: 'run pipeline', model: 'flash' })
-    assert.equal(created.ok, true)
-    assert.deepEqual(JSON.parse(await readFile(envFile, 'utf8')), { projectId: 'parent-proj' })
-  } finally {
-    if (prevProjectId === undefined) delete process.env.ANTIGRAVITY_PROJECT_ID
-    else process.env.ANTIGRAVITY_PROJECT_ID = prevProjectId
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
 test('extractConversationId ignores echoed prompt UUIDs in JSON and plain text stdout', () => {
   const nodeUuid = '5c356799-2086-49fc-8f7f-c5a0217474eb'
   const convUuid = 'e9f475c8-7da7-4255-91c6-ccb8226796c0'
@@ -238,23 +155,9 @@ test('createAgentApiExecutor.create skips echoed prompt node UUID and returns mi
   try {
     const nodeUuid = '5c356799-2086-49fc-8f7f-c5a0217474eb'
     const convUuid = 'e9f475c8-7da7-4255-91c6-ccb8226796c0'
-    const stubScript = join(root, 'stub-agentapi.mjs')
-    await writeFile(
-      stubScript,
-      `const prompt = process.argv[process.argv.length - 1]
+    const wrapperPath = await writeAgentApiStub(root, `const prompt = process.argv[process.argv.length - 1]
 process.stdout.write(JSON.stringify({ request: { prompt }, response: { conversationId: '${convUuid}' } }) + '\\n')
-`,
-      'utf8',
-    )
-
-    const isWin = process.platform === 'win32'
-    const wrapperPath = join(root, isWin ? 'agentapi.bat' : 'agentapi')
-    if (isWin) {
-      await writeFile(wrapperPath, `@echo off\r\n"${process.execPath}" ${stubScript} %*\r\n`, 'utf8')
-    } else {
-      await writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${stubScript}" "$@"\n`, 'utf8')
-      await chmod(wrapperPath, 0o755)
-    }
+`)
 
     const executor = createAgentApiExecutor({ agentApiPath: wrapperPath })
     const created = await executor.create({
@@ -268,59 +171,33 @@ process.stdout.write(JSON.stringify({ request: { prompt }, response: { conversat
   }
 })
 
-test('resolveProjectIdForRoot and createAgentApiExecutor.create override ANTIGRAVITY_PROJECT_ID for target workspace', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ag-sw-proj-'))
-  const prevProjectId = process.env.ANTIGRAVITY_PROJECT_ID
-  process.env.ANTIGRAVITY_PROJECT_ID = 'sidecar-pseudo-project'
+test('createAgentApiExecutor uses defaultModelOf when explicit model is omitted, and prefers explicit model', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-sw-default-model-'))
+  const logFile = join(dir, 'args.log')
   try {
-    const projectsDir = join(root, 'projects')
-    const parentWs = join(root, 'repo')
-    const nestedWs = join(parentWs, '.superworker', 'worktrees', 'n-1')
-    await mkdir(projectsDir, { recursive: true })
-    await mkdir(nestedWs, { recursive: true })
-    const toFileUri = (p) => {
-      const norm = p.replace(/\\/g, '/')
-      return norm.startsWith('/') ? `file://${norm}` : `file:///${norm}`
-    }
-    await writeFile(join(projectsDir, 'parent-proj.json'), JSON.stringify({
-      id: 'parent-proj',
-      projectResources: { resources: [{ gitFolder: { folderUri: toFileUri(parentWs) } }] },
-    }), 'utf8')
-    await writeFile(join(projectsDir, 'nested-proj.json'), JSON.stringify({
-      id: 'nested-proj',
-      projectResources: { resources: [{ gitFolder: { folderUri: toFileUri(nestedWs) } }] },
-    }), 'utf8')
+    const wrapper = await writeAgentApiStub(dir, `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + '\\n')\nconsole.log(JSON.stringify({ conversationId: '11111111-1111-4111-8111-111111111111' }))\n`)
 
-    assert.equal(resolveProjectIdForRoot(parentWs, projectsDir), 'parent-proj')
-    assert.equal(resolveProjectIdForRoot(nestedWs, projectsDir), 'nested-proj')
-    assert.equal(resolveProjectIdForRoot(join(root, 'unknown'), projectsDir), null)
+    let currentDefault = 'gemini-4-hydrogen-tiered-high'
+    const executor = createAgentApiExecutor({
+      agentApiPath: wrapper,
+      defaultModelOf: () => currentDefault,
+    })
 
-    const envFile = join(root, 'seen-env.json')
-    const stubScript = join(root, 'stub-agentapi.mjs')
-    await writeFile(
-      stubScript,
-      `import { writeFileSync } from 'node:fs'
-writeFileSync(${JSON.stringify(envFile)}, JSON.stringify({ projectId: process.env.ANTIGRAVITY_PROJECT_ID ?? null }), 'utf8')
-process.stdout.write('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\\n')
-`,
-      'utf8',
-    )
-    const isWin = process.platform === 'win32'
-    const wrapperPath = join(root, isWin ? 'agentapi.bat' : 'agentapi')
-    if (isWin) {
-      await writeFile(wrapperPath, `@echo off\r\n"${process.execPath}" ${stubScript} %*\r\n`, 'utf8')
-    } else {
-      await writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${stubScript}" "$@"\n`, 'utf8')
-      await chmod(wrapperPath, 0o755)
-    }
+    const r1 = await executor.create({ project: dir, prompt: 'hello' })
+    assert.equal(r1.ok, true)
 
-    const executor = createAgentApiExecutor({ agentApiPath: wrapperPath, projectsDir })
-    const created = await executor.create({ project: parentWs, prompt: 'run pipeline', model: 'flash' })
-    assert.equal(created.ok, true)
-    assert.deepEqual(JSON.parse(await readFile(envFile, 'utf8')), { projectId: 'parent-proj' })
+    const r2 = await executor.create({ project: dir, prompt: 'hello2', model: 'flash_lite' })
+    assert.equal(r2.ok, true)
+
+    currentDefault = null
+    const r3 = await executor.create({ project: dir, prompt: 'hello3' })
+    assert.equal(r3.ok, true)
+
+    const lines = (await readFile(logFile, 'utf8')).trim().split('\n').map((l) => JSON.parse(l))
+    assert.deepEqual(lines[0], ['new-conversation', '--model=gemini-4-hydrogen-tiered-high', 'hello'])
+    assert.deepEqual(lines[1], ['new-conversation', '--model=flash_lite', 'hello2'])
+    assert.deepEqual(lines[2], ['new-conversation', 'hello3'])
   } finally {
-    if (prevProjectId === undefined) delete process.env.ANTIGRAVITY_PROJECT_ID
-    else process.env.ANTIGRAVITY_PROJECT_ID = prevProjectId
-    await rm(root, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true })
   }
 })

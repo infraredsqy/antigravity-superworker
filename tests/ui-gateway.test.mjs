@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
 import { SidecarRegistry } from '../sidecars/superworker/registry.mjs'
 import { createUiGateway, readRequireExplicitModelPrefSync, serveUi } from '../sidecars/superworker/ui-gateway.mjs'
 import { THEME_STYLESHEET } from '../sidecars/superworker/ui-theme.mjs'
+import { announceFixtureSkip, loadFixtureValidator } from './helpers/cross-harness-fixtures.mjs'
+import { fakeExecutor as sharedFakeExecutor, fakeExecutorSource } from './helpers/fake-executor.mjs'
+import { MAIN_SCRIPT, startSidecar } from './helpers/sidecar-harness.mjs'
 
 /**
  * The native Web UI's one protocol face: the two entry pages and the static half (the vendored
@@ -21,30 +23,15 @@ import { THEME_STYLESHEET } from '../sidecars/superworker/ui-theme.mjs'
 
 const VENDOR_ROOT = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-core', import.meta.url))
 const UI_VENDOR = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-ui', import.meta.url))
-const MAIN_SCRIPT = fileURLToPath(new URL('../sidecars/superworker/main.mjs', import.meta.url))
 
-const DEFAULT_FIXTURES_DIR = fileURLToPath(new URL('../../dsh-superworker/packages/superworker-core/fixtures/cross-harness', import.meta.url))
-const fixturesDir = process.env.SW_FIXTURES_DIR ? resolve(process.env.SW_FIXTURES_DIR) : DEFAULT_FIXTURES_DIR
-let validate = null
-if (existsSync(fixturesDir)) {
-  validate = (await import(pathToFileURL(join(fixturesDir, 'check.mjs')).href)).validate
-}
+const fixtures = await loadFixtureValidator()
+const validate = fixtures?.validate ?? null
+const schemaOf = fixtures?.schemaOf ?? null
+// The schema contracts ride the fixture bundle; with the directory absent they say so out loud.
+announceFixtureSkip()
 
-/** A scripted executor standing in for `agentapi`, handed straight to the doors. */
-function fakeExecutor() {
-  const created = []
-  return {
-    created,
-    name: 'fake',
-    async create({ project, prompt, model }) {
-      created.push({ project, prompt, model })
-      return { ok: true, sessionId: `fake-${created.length}`, state: 'running' }
-    },
-    async wake() { return { ok: true, state: 'running' } },
-    async status() { return { ok: true, state: 'unknown' } },
-    async stop() { return { ok: false, error: 'stop_unsupported', supported: false } },
-  }
-}
+/** A scripted executor standing in for `agentapi`, handed straight to the doors: stop refused. */
+const fakeExecutor = () => sharedFakeExecutor({ stopSupported: false })
 
 async function workspaceOf(root, name) {
   const project = join(root, name)
@@ -160,7 +147,7 @@ test('the API face reads frames and workspaces, keeps preferences, and writes re
     const version = await call('GET', '/api/ui/version', '', new URLSearchParams({ root: project }))
     assert.equal(version.body.version, frame.body.version, 'the fingerprint is the same number on both doors')
     if (validate) {
-      assert.deepEqual(validate(await readFile(join(fixturesDir, 'schemas', 'node-record.schema.json'), 'utf8').then(JSON.parse), frame.body.frame.reading.nodes[node.id]), [])
+      assert.deepEqual(validate(await schemaOf('node-record'), frame.body.frame.reading.nodes[node.id]), [])
     }
 
     // Preferences: machine-local, revisioned, persisted past this gateway instance.
@@ -250,68 +237,8 @@ test('the zero-dependency loopback server answers the page over a real socket, a
   }
 })
 
-const FAKE_EXECUTOR_SCRIPT = `export function createExecutor() {
-  return {
-    name: 'fake',
-    async create() { return { ok: true, sessionId: 'fake-child', state: 'idle' } },
-    async wake() { return { ok: true, state: 'running' } },
-    async status() { return { ok: true, state: 'unknown' } },
-    async stop() { return { ok: false, supported: false } },
-  }
-}
-`
-
-function startSidecar(env) {
-  const child = spawn(process.execPath, [MAIN_SCRIPT], {
-    env: { ...process.env, ...env },
-    stdio: ['pipe', 'ignore', 'pipe'],
-    windowsHide: true,
-  })
-  let stderr = ''
-  const events = []
-  /** One waiter per event name, resolved the moment the child's stderr carries the line; the wait
-   * is on the child's own announcement, never on a clock. */
-  const waiters = new Map()
-  const emit = (event) => {
-    if (events.some((held) => held.event === event.event)) return
-    events.push(event)
-    const waiting = waiters.get(event.event)
-    if (waiting !== undefined) {
-      for (const resolvePromise of [...waiting]) resolvePromise(event)
-      waiters.delete(event.event)
-    }
-  }
-  child.stderr.setEncoding('utf8')
-  child.stderr.on('data', (chunk) => {
-    stderr += chunk
-    for (const match of stderr.matchAll(/\{[^{}]*"event":[^{}]*\}/g)) {
-      try {
-        emit(JSON.parse(match[0]))
-      } catch {
-        /* a partial line keeps waiting */
-      }
-    }
-  })
-  const waitFor = (name, ms = 5000) => new Promise((resolvePromise) => {
-    const found = events.find((event) => event.event === name)
-    if (found !== undefined) {
-      resolvePromise(found)
-      return
-    }
-    const set = waiters.get(name) ?? new Set()
-    set.add(resolvePromise)
-    waiters.set(name, set)
-    const guard = setTimeout(() => {
-      if (set.delete(resolvePromise)) resolvePromise(events.find((event) => event.event === name) ?? null)
-    }, ms)
-    guard.unref?.()
-  })
-  let exited = false
-  const exitedPromise = new Promise((resolvePromise) => {
-    child.once('close', (code) => { exited = true; resolvePromise(code) })
-  })
-  return { child, events: () => events, stderr: () => stderr, exited: () => exited, exitedPromise, waitFor }
-}
+/** A scripted executor for the child process, handed in through `SW_SIDECAR_EXECUTOR_SCRIPT`. */
+const FAKE_EXECUTOR_SCRIPT = fakeExecutorSource({ fixedSessionId: 'fake-child', stopSupported: false })
 
 test('a plain Node child boots the control plane and the UI on the loopback road, and the SDK-less sidecar env falls back', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-child-'))
@@ -325,8 +252,8 @@ test('a plain Node child boots the control plane and the UI on the loopback road
     SW_DOORS_DIR: join(root, 'doors'),
   })
   try {
-    const ready = await sidecar.waitFor('ready')
-    const uiReady = await sidecar.waitFor('ui-ready')
+    const ready = await sidecar.waitFor('ready', 5000)
+    const uiReady = await sidecar.waitFor('ui-ready', 5000)
     assert.ok(ready, 'the control plane ready line is intact')
     assert.ok(uiReady, 'the UI announces its own road')
     assert.ok(Number.isInteger(uiReady.port) && uiReady.port > 0)
@@ -364,7 +291,7 @@ test('a plain Node child boots the control plane and the UI on the loopback road
     ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
   })
   try {
-    const seen = await fallback.waitFor('ui-ready')
+    const seen = await fallback.waitFor('ui-ready', 5000)
     assert.ok(seen, 'the fallback road announces itself')
     assert.match(fallback.stderr(), /sidecar_sdk unavailable/, 'the fallback is stated, not silent')
     const page = await httpGet(seen.port, '/')
