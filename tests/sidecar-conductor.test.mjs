@@ -743,3 +743,24 @@ test('conductor local AG dispatch runs without an explicit model even when DSH h
   assert.equal(dshRefused.code, 'model_required')
   assert.match(dshRefused.detail ?? '', /model_required/)
 })
+
+test('a host-level dispatch failure during the carry lands as host-offline, not dispatch-refused', async (t) => {
+  const noDoorFile = join(tmpdir(), `ag-sw-no-door-${process.pid}.json`)
+  const s = await sandbox(t, { env: { SW_DSH_DOOR_FILE: noDoorFile } })
+  const first = await s.engine.ledger.dag.add({ title: 'local leg' })
+  const second = await s.engine.ledger.dag.add({ title: 'leg on a dead door', depends_on: [first.id] })
+  await s.engine.ledger.cycles.start({ id: 'dead-door', title: 'Dead door line', nodes: [first.id, second.id] })
+  await s.engine.config.set('host', 'dsh', { node: second.id })
+
+  const started = await s.conduct.advance({ root: s.project, cycle: 'dead-door' })
+  assert.deepEqual(started.sessions, ['ag-1'])
+  await s.engine.conductor.handoff({ cycle: 'dead-door', node: first.id, status: 'completed', summary: 'done' })
+
+  const judged = await s.conduct.stopNotice({ sessionId: 'ag-1', fullyIdle: true, terminationReason: 'ERROR' })
+  assert.equal(judged.action, 'wait', 'the failed leg is a wait, and the shape of the judge answer is unchanged')
+
+  /* The structured refusal word rides the fault record: the panel's host-offline reading fires. */
+  const fault = JSON.parse(await readFile(join(s.project, '.superworker', 'meta', 'relay-faults', `${second.id}.json`), 'utf8'))
+  assert.equal(fault.code, 'host-offline')
+  assert.match(fault.detail, /no live DSH door found at/)
+})

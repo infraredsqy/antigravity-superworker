@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createDshAdapter } from './dsh-adapter.mjs'
+import { classifyFaultCode, isModelRequiredFailure } from './sidecar-faults.mjs'
 import { nowSeconds, projectKeyOf } from './registry.mjs'
 
 /**
@@ -131,13 +132,15 @@ function cellKeyOf(rootKey, cycle, node) {
 }
 
 /**
- * The bound on the two bookkeeping tables (`rounds`, `retriesSpent`), on the same reasoning the DSH
- * half's per-root tables carry: a long-lived host keeps meeting new sessions, and losing the oldest
- * seat only makes the next question more conservative (a dropped round count makes a session look
- * empty, so a rework opens a new session instead of waking it; a dropped retry count gives one cell
- * a fresh chain). The ownership table is deliberately *not* bounded — dropping a live seat would
- * make its knock unrecognisable and stall the line, so its bound is the number of sessions this
- * process actually opened, which shrinks as every notice is consumed.
+ * The bound on the three bookkeeping tables (`cellSessions`, `rounds`, `retriesSpent`), on the same
+ * reasoning the DSH half's per-root tables carry: a long-lived host keeps meeting new sessions, and
+ * losing the oldest seat only makes the next question more conservative (a dropped round count makes
+ * a session look empty, so a rework opens a new session instead of waking it; a dropped retry count
+ * gives one cell a fresh chain; a dropped cell→session mapping makes a rework open a new session
+ * instead of reusing the old one — a fresh conversation, never a wrong one). The ownership table is
+ * deliberately *not* bounded — dropping a live seat would make its knock unrecognisable and stall
+ * the line, so its bound is the number of sessions this process actually opened, which shrinks as
+ * every notice is consumed.
  */
 const BOOKKEEPING_CAP = 128
 
@@ -211,14 +214,6 @@ export async function createConductor(options = {}) {
     return engineModule
   }
 
-  function classifyFaultCode(detail) {
-    if (/^(?:dsh[-_]offline|host-offline|no-hub|sidecar-unreachable)\b/i.test(detail)) return 'host-offline'
-    if (/^(?:dsh[-_]unauthorized|sidecar-auth|sidecar-unauthorized)\b/i.test(detail)) return 'host-auth-failed'
-    if (/^project-not-mapped\b/i.test(detail)) return 'host-workspace-unregistered'
-    if (/^approval-required\b/i.test(detail)) return 'host-approval-required'
-    return 'dispatch-refused'
-  }
-
   async function persistFault({ root, node, cycle, code, detail, source, host }) {
     if (typeof root !== 'string' || root.length === 0 || typeof node !== 'string' || node.length === 0 || typeof cycle !== 'string' || cycle.length === 0) return
     try {
@@ -242,7 +237,6 @@ export async function createConductor(options = {}) {
     if (settingsRead) return settingsRecord
     settingsRead = true
     try {
-      const { readFile } = await import('node:fs/promises')
       settingsRecord = JSON.parse(await readFile(join(dataDir, CONDUCT_SETTINGS_FILE), 'utf8'))
     } catch {
       settingsRecord = null
@@ -256,6 +250,49 @@ export async function createConductor(options = {}) {
     const mine = chain.then(step, step)
     chain = mine.then(() => undefined, () => undefined)
     return mine
+  }
+
+  /** The one no_cycle sentence the carrying verbs answer when the workspace runs no line. */
+  const NO_LINE_DETAIL = 'no line is in service on this workspace'
+
+  /** That sentence as the shaped refusal the four carrying verbs hand back. */
+  function noLineRefused() {
+    return { ok: false, code: 'no_cycle', detail: NO_LINE_DETAIL }
+  }
+
+  /**
+   * The carrying verbs' catch: the engine's missing-model word passes through named, every other
+   * throw is this verb's own refusal word with the engine's message.
+   */
+  function carryingRefusalOf(word) {
+    return (error) => refused(isModelRequiredFailure(error) ? 'model_required' : word, messageOf(error))
+  }
+
+  /**
+   * The conduct verbs' shared prelude: validate the root (and the verb's own required words, in
+   * order), resolve the host, take the process chain, open the engine handle and read the line in
+   * service — then hand the verb its own engine call and answer shaping. `step` gets the handle,
+   * the line id and the chosen host; a workspace running no line answers `noLineOf(chosen)` (the
+   * four carrying verbs share the one no_cycle refusal; `plan` shapes the plan reading instead),
+   * and a throw inside the chain answers `refuseOf(error)`.
+   */
+  async function withLineHandle({ root, cycle, host, fields = [], refuseOf, noLineOf = noLineRefused }, step) {
+    if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
+    for (const [value, word] of fields) {
+      if (typeof value !== 'string' || value.length === 0) return refused(word)
+    }
+    const chosen = await hostOf(host)
+    const rootKey = projectKeyOf(root)
+    return chained(async () => {
+      try {
+        const handle = await handleOf(root, rootKey, chosen)
+        const line = await lineOf(handle, cycle)
+        if (line === null) return noLineOf(chosen)
+        return await step(handle, line, chosen)
+      } catch (error) {
+        return refuseOf(error)
+      }
+    })
   }
 
   /** One note in the sidecar's log: readable, one line, the fields a person needs to see what happened. */
@@ -286,10 +323,25 @@ export async function createConductor(options = {}) {
       executor: {
         dispatch: async (request) => {
           if (request.dryRun === true) return {}
+          /* Every dispatch refusal lands its fault here, where the structured code is still in hand
+           * — the engine keeps only the message when it turns a throw into a receipt failure, so
+           * the closure is the one spot a fault record can carry its real classification. */
+          const landFault = async (detail, code) => {
+            await persistFault({
+              root,
+              node: request.node,
+              cycle: request.cycle,
+              code,
+              detail,
+              source: 'dispatch',
+              host: typeof request.host === 'string' && request.host.length > 0 ? request.host : host,
+            })
+            return new Error(detail)
+          }
           let targetHost = host
           if (typeof request.host === 'string' && request.host.length > 0) {
             if (!isConductHost(request.host)) {
-              throw new Error(`unsupported conduct host "${request.host}" (this host supports ${CONDUCT_HOSTS.join(', ')})`)
+              throw await landFault(`unsupported conduct host "${request.host}" (this host supports ${CONDUCT_HOSTS.join(', ')})`, classifyFaultCode(undefined))
             }
             targetHost = request.host
           }
@@ -298,11 +350,12 @@ export async function createConductor(options = {}) {
           if (woken !== null) return woken
           const opened = await openSession(root, request.prompt, request.model, targetHost)
           if (!opened.ok) {
-            const err = new Error(opened.detail ?? opened.error ?? 'executor_failed')
+            const detail = opened.detail ?? opened.error ?? 'executor_failed'
+            const err = await landFault(detail, classifyFaultCode(typeof opened.error === 'string' ? opened.error : undefined))
             if (typeof opened.error === 'string' && opened.error.length > 0) err.code = opened.error
             throw err
           }
-          cellSessions.set(cell, { sessionId: opened.sessionId, host: targetHost })
+          remember(cellSessions, cell, { sessionId: opened.sessionId, host: targetHost })
           await adopt(opened.sessionId, { root, cycle: request.cycle, node: request.node, host: targetHost, prompt: request.prompt, model: request.model })
           return { sessionId: opened.sessionId, host: targetHost }
         },
@@ -357,6 +410,10 @@ export async function createConductor(options = {}) {
 
   /** Register one session: AG sessions join ownership/conduct-stop.json; DSH sessions are one-way baton-pass dispatches. */
   async function adopt(sessionId, { root, cycle, node, host, prompt, model, reused }) {
+    if (disposed) {
+      note({ action: 'adopt-refused', session: sessionId, note: 'the sidecar is stopping: no session joins a table the callback record would have to name' })
+      return
+    }
     if (host === 'dsh') {
       if (!reused && registry !== undefined) {
         registry.registerProject(root)
@@ -465,28 +522,12 @@ export async function createConductor(options = {}) {
   }
 
   /** The plan read, and the step carried when it asks for one — the relay's own judge, spelled once. */
-  async function carryLine(handle, cycle, model, { root, host, persist = false } = {}) {
+  async function carryLine(handle, cycle, model) {
     const plan = await handle.conductor.next({ cycle })
     if (plan.action !== 'dispatch' && plan.action !== 'open_node') {
       return { carried: false, plan: plan.action }
     }
     const receipt = await handle.conductor.advance({ cycle, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
-    if (persist && Array.isArray(receipt.failures)) {
-      for (const failure of receipt.failures) {
-        if (typeof failure?.node_id === 'string' && failure.node_id.length > 0) {
-          const detail = typeof failure.error === 'string' ? failure.error : ''
-          await persistFault({
-            root,
-            node: failure.node_id,
-            cycle,
-            code: classifyFaultCode(detail),
-            detail,
-            source: 'stop-bridge',
-            host,
-          })
-        }
-      }
-    }
     const sessions = receipt.dispatches
       .map((cell) => cell.receipt.session?.sessionId)
       .filter((id) => typeof id === 'string' && id.length > 0)
@@ -550,7 +591,7 @@ export async function createConductor(options = {}) {
           root,
           node,
           cycle,
-          code: classifyFaultCode(detail),
+          code: classifyFaultCode(typeof error?.code === 'string' ? error.code : undefined),
           detail,
           source: 'recovery',
           host,
@@ -559,6 +600,93 @@ export async function createConductor(options = {}) {
         return { ok: true, action: 'refused', reason: 'retry-refused', detail }
       }
     })
+  }
+
+  /**
+   * Judge 1, the budget gate: terminal — the round was cut by a gate, so nothing settles and
+   * nothing is retried (retrying would drive the cell straight back into that gate). The line
+   * itself is parked, the engine's own bit for "claims and opens nothing new", and one readable
+   * line says what happened.
+   */
+  async function haltJudge({ handle, cycle, sessionId, entry, reason, consume }) {
+    await chained(async () => {
+      try {
+        await handle.ledger.cycles.pause(cycle)
+      } catch (error) {
+        note({ action: 'halt-pause-refused', cycle, error: messageOf(error) })
+      }
+    })
+    await consume()
+    note({
+      action: 'halted',
+      cycle,
+      node: entry.node ?? null,
+      session: sessionId,
+      terminationReason: reason,
+      note: 'the budget gate cut this round: the line is paused, the node is not settled, and no next leg opens',
+    })
+    return { ok: true, action: 'halted', reason: 'budget-gate', cycle, node: entry.node ?? null, plan: 'stop_pipeline' }
+  }
+
+  /**
+   * Judge 2, the verdict: the ticket the worker filed is the round's result — settle it, then let
+   * the plan say where the line goes. This is the one place the sidecar settles, and only on a
+   * real ticket; the settle lands before the plan is read (reading first would hand the plan a
+   * cell still in hand), and the settle and the step it earns are one chained act, so no other
+   * caller's advance can slip between them and claim what this one just closed. Answers
+   * `{ answer }` when this knock ends here; `{ settled, carried }` when the line still waits on
+   * this cell and the wait or recovery judge takes over.
+   */
+  async function verdictJudge({ handle, cycle, sessionId, entry, consume }) {
+    const { settled, carried } = await chained(async () => {
+      const verdict = await settleVerdict(handle, cycle, entry.node)
+      const step = await carryLine(handle, cycle, entry.model ?? null)
+      return { settled: verdict, carried: step }
+    })
+    if (carried.carried) {
+      await consume()
+      if (carried.sessions.length === 0) {
+        note({ action: 'carried', cycle, session: sessionId, note: 'the plan moved and opened no session (a cell already out)' })
+        return { answer: { ok: true, action: 'wait', plan: carried.plan, cycle, settled } }
+      }
+      return { answer: { ok: true, action: 'settled', plan: carried.plan, cycle, settled, sessions: carried.sessions } }
+    }
+    if (carried.plan === 'stop_pipeline' || carried.plan === 'ask_user' || carried.plan === 'no_cycle') {
+      await consume()
+      note({ action: 'parked', cycle, session: sessionId, plan: carried.plan })
+      return { answer: { ok: true, action: 'settled', reason: carried.plan, plan: carried.plan, cycle, settled } }
+    }
+    return { settled, carried }
+  }
+
+  /**
+   * Judge 3, the wait: the line still waits on this cell (a held cell without a verdict, a
+   * `pending` ticket, a checkpoint gate) and the round ended without closing its node — the knock
+   * is a wait, never a forced settle.
+   */
+  async function waitJudge({ cycle, reason, plan, settled, consume }) {
+    await consume()
+    return { ok: true, action: 'wait', plan, cycle, settled, reason: reason.length > 0 ? reason : 'no-verdict' }
+  }
+
+  /**
+   * Judge 4, the recovery: `ERROR` is the one word that walks the bounded recovery chain here —
+   * and only here, because a plan that asked for a step already closed the cell.
+   */
+  async function recoveryJudge({ cycle, entry, rootKey, summary, plan, settled, consume }) {
+    const recovered = await recoverCell({
+      root: entry.root,
+      rootKey,
+      cycle,
+      node: entry.node,
+      model: entry.model ?? null,
+      host: entry.host,
+      summary,
+    })
+    /* A refused re-dispatch keeps the watch (a later knock judges again); a spent chain is the
+     * cell's own end on this host, and nothing more arrives for that session. */
+    if (recovered.reason !== 'retry-refused') await consume()
+    return { ...recovered, cycle, plan, settled }
   }
 
   /** Read one line's id: the caller's own word, else the engine's "line in service" reading. */
@@ -594,19 +722,22 @@ export async function createConductor(options = {}) {
 
     /** Read the next step of one line: the engine's plan, nothing written. */
     async plan({ root, cycle, host } = {}) {
-      if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
-      const chosen = await hostOf(host)
-      const rootKey = projectKeyOf(root)
-      return chained(async () => {
-        try {
-          const handle = await handleOf(root, rootKey, chosen)
-          const line = await lineOf(handle, cycle)
-          if (line === null) return { ok: true, word: 'plan', host: chosen, plan: { action: 'no_cycle' } }
-          return { ok: true, word: 'plan', host: chosen, cycle: line, plan: await handle.conductor.next({ cycle: line }) }
-        } catch (error) {
-          return refused('plan-refused', messageOf(error))
-        }
-      })
+      return withLineHandle(
+        {
+          root,
+          cycle,
+          host,
+          refuseOf: (error) => refused('plan-refused', messageOf(error)),
+          noLineOf: (chosen) => ({ ok: true, word: 'plan', host: chosen, plan: { action: 'no_cycle' } }),
+        },
+        async (handle, line, chosen) => ({
+          ok: true,
+          word: 'plan',
+          host: chosen,
+          cycle: line,
+          plan: await handle.conductor.next({ cycle: line }),
+        }),
+      )
     },
 
     /**
@@ -614,46 +745,31 @@ export async function createConductor(options = {}) {
      * same act: claim the free slots, land the material, open one session per cell.
      */
     async advance({ root, cycle, model, host } = {}) {
-      if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
-      const chosen = await hostOf(host)
-      const rootKey = projectKeyOf(root)
-      return chained(async () => {
-        try {
-          const handle = await handleOf(root, rootKey, chosen)
-          const line = await lineOf(handle, cycle)
-          if (line === null) return { ok: false, code: 'no_cycle', detail: 'no line is in service on this workspace' }
-          const receipt = await handle.conductor.advance({
-            cycle: line,
-            ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
-            ...(isConductHost(host) ? { host } : {}),
-          })
-          const sessions = receipt.dispatches
-            .map((cell) => cell.receipt.session?.sessionId)
-            .filter((id) => typeof id === 'string' && id.length > 0)
-          const failures = Array.isArray(receipt.failures) ? receipt.failures : []
-          if (
-            sessions.length === 0
-            && failures.some((entry) => typeof entry?.error === 'string' && entry.error.includes('model_required'))
-          ) {
-            return refused(
-              'model_required',
-              failures.map((entry) => entry.error).filter((text) => typeof text === 'string' && text.length > 0).join('; '),
-            )
-          }
-          return {
-            ok: true,
-            word: 'advance',
-            host: chosen,
-            cycle: receipt.cycle,
-            pinned: [...receipt.pinned],
-            sessions,
-            ...(failures.length > 0 ? { failures } : {}),
-            plan: receipt.plan.action,
-          }
-        } catch (error) {
-          const msg = messageOf(error)
-          const code = error?.code === 'model_required' || msg.includes('model_required') ? 'model_required' : 'advance-refused'
-          return refused(code, msg)
+      return withLineHandle({ root, cycle, host, refuseOf: carryingRefusalOf('advance-refused') }, async (handle, line, chosen) => {
+        const receipt = await handle.conductor.advance({
+          cycle: line,
+          ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+          ...(isConductHost(host) ? { host } : {}),
+        })
+        const sessions = receipt.dispatches
+          .map((cell) => cell.receipt.session?.sessionId)
+          .filter((id) => typeof id === 'string' && id.length > 0)
+        const failures = Array.isArray(receipt.failures) ? receipt.failures : []
+        if (sessions.length === 0 && failures.some((entry) => isModelRequiredFailure(entry))) {
+          return refused(
+            'model_required',
+            failures.map((entry) => entry.error).filter((text) => typeof text === 'string' && text.length > 0).join('; '),
+          )
+        }
+        return {
+          ok: true,
+          word: 'advance',
+          host: chosen,
+          cycle: receipt.cycle,
+          pinned: [...receipt.pinned],
+          sessions,
+          ...(failures.length > 0 ? { failures } : {}),
+          plan: receipt.plan.action,
         }
       })
     },
@@ -664,15 +780,9 @@ export async function createConductor(options = {}) {
      * a cell whose session died needs before it can be handed out again.
      */
     async dispatchCell({ root, cycle, node, model, host, rework } = {}) {
-      if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
-      if (typeof node !== 'string' || node.length === 0) return refused('invalid_node')
-      const chosen = await hostOf(host)
-      const rootKey = projectKeyOf(root)
-      return chained(async () => {
-        try {
-          const handle = await handleOf(root, rootKey, chosen)
-          const line = await lineOf(handle, cycle)
-          if (line === null) return { ok: false, code: 'no_cycle', detail: 'no line is in service on this workspace' }
+      return withLineHandle(
+        { root, cycle, host, fields: [[node, 'invalid_node']], refuseOf: carryingRefusalOf('dispatch-refused') },
+        async (handle, line, chosen) => {
           if (rework === true) await handle.ledger.cycles.retry(line, node, { drop: true })
           const receipt = await handle.conductor.dispatch({
             cycle: line,
@@ -689,48 +799,24 @@ export async function createConductor(options = {}) {
             action: receipt.action,
             session: receipt.session?.sessionId ?? null,
           }
-        } catch (error) {
-          const msg = messageOf(error)
-          const code = error?.code === 'model_required' || msg.includes('model_required') ? 'model_required' : 'dispatch-refused'
-          return refused(code, msg)
-        }
-      })
+        },
+      )
     },
 
     /** Park one line: the engine's explicit pause bit — it claims and opens nothing new, its holds settle. */
     async pause({ root, cycle } = {}) {
-      if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
-      const chosen = await hostOf(null)
-      const rootKey = projectKeyOf(root)
-      return chained(async () => {
-        try {
-          const handle = await handleOf(root, rootKey, chosen)
-          const line = await lineOf(handle, cycle)
-          if (line === null) return { ok: false, code: 'no_cycle', detail: 'no line is in service on this workspace' }
-          await handle.ledger.cycles.pause(line)
-          note({ action: 'paused', cycle: line, root })
-          return { ok: true, word: 'pause', cycle: line, host: chosen }
-        } catch (error) {
-          return refused('pause-refused', messageOf(error))
-        }
+      return withLineHandle({ root, cycle, host: null, refuseOf: (error) => refused('pause-refused', messageOf(error)) }, async (handle, line, chosen) => {
+        await handle.ledger.cycles.pause(line)
+        note({ action: 'paused', cycle: line, root })
+        return { ok: true, word: 'pause', cycle: line, host: chosen }
       })
     },
 
     /** Take one line off pause. */
     async resume({ root, cycle } = {}) {
-      if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
-      const chosen = await hostOf(null)
-      const rootKey = projectKeyOf(root)
-      return chained(async () => {
-        try {
-          const handle = await handleOf(root, rootKey, chosen)
-          const line = await lineOf(handle, cycle)
-          if (line === null) return { ok: false, code: 'no_cycle', detail: 'no line is in service on this workspace' }
-          await handle.ledger.cycles.resume(line)
-          return { ok: true, word: 'resume', cycle: line, host: chosen }
-        } catch (error) {
-          return refused('resume-refused', messageOf(error))
-        }
+      return withLineHandle({ root, cycle, host: null, refuseOf: (error) => refused('resume-refused', messageOf(error)) }, async (handle, line, chosen) => {
+        await handle.ledger.cycles.resume(line)
+        return { ok: true, word: 'resume', cycle: line, host: chosen }
       })
     },
 
@@ -784,78 +870,24 @@ export async function createConductor(options = {}) {
           await consume()
           return { ok: true, action: 'ignored', reason: 'no-line' }
         }
-        /* 1. The budget gate is terminal: the round was cut by a gate, so nothing settles and nothing
-         *    is retried — retrying would drive the cell straight back into that gate. The line itself is
-         *    parked, which is the engine's own bit for "claims and opens nothing new", and one readable
-         *    line says what happened. */
-        if (reason === TERMINAL_CUSTOM_HOOK) {
-          await chained(async () => {
-            try {
-              await handle.ledger.cycles.pause(cycle)
-            } catch (error) {
-              note({ action: 'halt-pause-refused', cycle, error: messageOf(error) })
-            }
-          })
-          await consume()
-          note({
-            action: 'halted',
-            cycle,
-            node: entry.node ?? null,
-            session: sessionId,
-            terminationReason: reason,
-            note: 'the budget gate cut this round: the line is paused, the node is not settled, and no next leg opens',
-          })
-          return { ok: true, action: 'halted', reason: 'budget-gate', cycle, node: entry.node ?? null, plan: 'stop_pipeline' }
-        }
-        /* 2. The verdict the worker filed is the round's result: settle it, then let the plan say where
-         *    the line goes. This is the one place the sidecar settles — and only on a real ticket. The
-         *    settle and the step it earns are one chained act, so no other caller's advance can slip
-         *    between them and claim what this one just closed. */
-        const { settled, carried } = await chained(async () => {
-          const verdict = await settleVerdict(handle, cycle, entry.node)
-          const step = await carryLine(handle, cycle, entry.model ?? null, { root: entry.root, host: entry.host, persist: true })
-          return { settled: verdict, carried: step }
-        })
-        if (carried.carried) {
-          await consume()
-          if (carried.sessions.length === 0) {
-            note({ action: 'carried', cycle, session: sessionId, note: 'the plan moved and opened no session (a cell already out)' })
-            return { ok: true, action: 'wait', plan: carried.plan, cycle, settled }
-          }
-          return { ok: true, action: 'settled', plan: carried.plan, cycle, settled, sessions: carried.sessions }
-        }
-        if (carried.plan === 'stop_pipeline' || carried.plan === 'ask_user' || carried.plan === 'no_cycle') {
-          await consume()
-          note({ action: 'parked', cycle, session: sessionId, plan: carried.plan })
-          return { ok: true, action: 'settled', reason: carried.plan, plan: carried.plan, cycle, settled }
-        }
-        /* 3. The line still waits on this cell (a held cell without a verdict, a `pending` ticket, a
-         *    checkpoint gate). `ERROR` is the one word that walks the bounded recovery chain here —
-         *    and only here, because a plan that asked for a step already closed the cell. */
+        const judging = { handle, cycle, sessionId, entry, rootKey, reason, summary, consume }
+        /* The gates stay in order: the budget gate is terminal and comes first, then the verdict
+         * (settle first, then the plan read), then — only when the line still waits on this cell —
+         * the recovery word or the plain wait. */
+        if (reason === TERMINAL_CUSTOM_HOOK) return await haltJudge(judging)
+        const judged = await verdictJudge(judging)
+        if (judged.answer !== undefined) return judged.answer
         if (reason === RETRYABLE_TERMINATION_REASON) {
-          const recovered = await recoverCell({
-            root: entry.root,
-            rootKey,
-            cycle,
-            node: entry.node,
-            model: entry.model ?? null,
-            host: entry.host,
-            summary,
-          })
-          /* A refused re-dispatch keeps the watch (a later knock judges again); a spent chain is the
-           * cell's own end on this host, and nothing more arrives for that session. */
-          if (recovered.reason !== 'retry-refused') await consume()
-          return { ...recovered, cycle, plan: carried.plan, settled }
+          return await recoveryJudge({ ...judged, cycle, entry, rootKey, summary, plan: judged.carried.plan, consume })
         }
-        await consume()
-        return { ok: true, action: 'wait', plan: carried.plan, cycle, settled, reason: reason.length > 0 ? reason : 'no-verdict' }
+        return await waitJudge({ cycle, reason, plan: judged.carried.plan, settled: judged.settled, consume })
       } catch (error) {
         const detail = messageOf(error)
         await persistFault({
           root: entry.root,
           node: entry.node,
           cycle: entry.cycle,
-          code: classifyFaultCode(detail),
+          code: classifyFaultCode(typeof error?.code === 'string' ? error.code : undefined),
           detail,
           source: 'stop-bridge',
           host: entry.host,
@@ -868,6 +900,12 @@ export async function createConductor(options = {}) {
     /** Withdraw the callback record and forget the table: the sidecar's clean stop. */
     async dispose() {
       if (disposed) return
+      /* One chained act may still be landing — a stopNotice judge settling and carrying, a dispatch
+       * adopting its session. Let the queue drain before the tables drop, so a landing verdict can
+       * neither re-adopt a session into a table this process is forgetting nor open a session the
+       * record no longer names; `adopt` still refuses any latecomer, and this drain is the common
+       * case. The chain never rejects (every step is wrapped), so the await is safe. */
+      await chain
       disposed = true
       ownership.clear()
       cellSessions.clear()

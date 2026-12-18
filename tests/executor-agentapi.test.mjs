@@ -9,6 +9,7 @@ import {
   childRoadOf,
   createAgentApiExecutor,
   extractConversationId,
+  promptArgvHazardOf,
   resolveProjectIdForRoot,
 } from '../sidecars/superworker/executor-agentapi.mjs'
 
@@ -19,6 +20,14 @@ test('batchTargetOfText unwraps Antigravity agentapi.bat wrapper text', () => {
     fixedArgs: ['agentapi'],
   })
   assert.equal(batchTargetOfText('@echo off\r\ncall something.exe %*\r\n'), undefined)
+})
+
+test('batchTargetOfText keeps a quoted fixed word with spaces one argument', () => {
+  const sample = '@echo off\r\n"C:\\Program Files\\tool.exe" --config "C:\\my settings\\cfg.json" %*\r\n'
+  assert.deepEqual(batchTargetOfText(sample), {
+    file: 'C:\\Program Files\\tool.exe',
+    fixedArgs: ['--config', 'C:\\my settings\\cfg.json'],
+  })
 })
 
 test('childRoadOf falls back to cmd.exe for non-simple batch wrappers on win32', async () => {
@@ -57,9 +66,18 @@ test('resolveProjectIdForRoot and createAgentApiExecutor.create override ANTIGRA
       projectResources: { resources: [{ gitFolder: { folderUri: toFileUri(nestedWs) } }] },
     }), 'utf8')
 
-    assert.equal(resolveProjectIdForRoot(parentWs, projectsDir), 'parent-proj')
-    assert.equal(resolveProjectIdForRoot(nestedWs, projectsDir), 'nested-proj')
-    assert.equal(resolveProjectIdForRoot(join(root, 'unknown'), projectsDir), null)
+    assert.equal(await resolveProjectIdForRoot(parentWs, projectsDir), 'parent-proj')
+    assert.equal(await resolveProjectIdForRoot(nestedWs, projectsDir), 'nested-proj')
+    assert.equal(await resolveProjectIdForRoot(join(root, 'unknown'), projectsDir), null)
+
+    /* The claim list is cached per directory mtime: a project file added later is picked up. */
+    const otherWs = join(root, 'other')
+    await mkdir(otherWs, { recursive: true })
+    await writeFile(join(projectsDir, 'other-proj.json'), JSON.stringify({
+      id: 'other-proj',
+      projectResources: { resources: [{ gitFolder: { folderUri: toFileUri(otherWs) } }] },
+    }), 'utf8')
+    assert.equal(await resolveProjectIdForRoot(otherWs, projectsDir), 'other-proj')
 
     const envFile = join(root, 'seen-env.json')
     const wrapperPath = await writeAgentApiStub(root, `import { writeFileSync } from 'node:fs'
@@ -199,5 +217,30 @@ test('createAgentApiExecutor uses defaultModelOf when explicit model is omitted,
     assert.deepEqual(lines[2], ['new-conversation', 'hello3'])
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a prompt that begins with a dash is refused instead of handed to argv', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-exec-dash-'))
+  try {
+    const logFile = join(root, 'args.log')
+    const wrapper = await writeAgentApiStub(root, `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + '\\n')\nconsole.log(JSON.stringify({ conversationId: '11111111-1111-4111-8111-111111111111' }))\n`)
+    const executor = createAgentApiExecutor({ agentApiPath: wrapper })
+
+    const refused = await executor.create({ project: root, prompt: '-flags look like instructions' })
+    assert.equal(refused.ok, false)
+    assert.match(refused.error, /^agentapi_prompt_unsafe_for_argv:/)
+    assert.match(refused.error, /positional argument/)
+
+    const wakeRefused = await executor.wake({ sessionId: '11111111-1111-4111-8111-111111111111', prompt: '--model=flash' })
+    assert.equal(wakeRefused.ok, false)
+    assert.match(wakeRefused.error, /^agentapi_prompt_unsafe_for_argv:/)
+
+    assert.equal(await readFile(logFile, 'utf8').catch(() => 'absent'), 'absent', 'no command ran for a refused prompt')
+    assert.match(promptArgvHazardOf('-dash'), /^agentapi_prompt_unsafe_for_argv:/)
+    assert.equal(promptArgvHazardOf('plain instruction'), null)
+    assert.equal(promptArgvHazardOf('/sw-conduct node-1 [pipeline]'), null)
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })

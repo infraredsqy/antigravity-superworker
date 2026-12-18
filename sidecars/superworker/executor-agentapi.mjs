@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
+import { AGENTAPI_FAULT_PREFIX } from './sidecar-faults.mjs'
 
 /**
  * The default executor: the `agentapi` CLI the Antigravity host puts on a sidecar's PATH or
@@ -88,12 +90,39 @@ export function batchTargetOfText(text) {
     if (line.length === 0 || line.startsWith('@') || line.toLowerCase().startsWith('rem ')) continue
     const quoted = /^"([^"]+)"/.exec(line)
     if (quoted === null) continue
-    const exe = quoted[1]
-    if (exe === undefined) continue
     const fixed = line.slice(quoted[0].length).trim().replace(/%\*$/, '').trim()
-    return { file: exe, fixedArgs: fixed.length > 0 ? fixed.split(/\s+/) : [] }
+    return { file: quoted[1], fixedArgs: argvWordsOf(fixed) }
   }
   return undefined
+}
+
+/**
+ * One command-line row split the way the line means it: runs inside double quotes keep their
+ * spaces (the quotes come off), whitespace outside quotes separates words. The lightweight
+ * character scan is what keeps a quoted path with spaces one argument instead of two.
+ */
+function argvWordsOf(text) {
+  const words = []
+  let word = ''
+  let inQuotes = false
+  let quoted = false
+  const flush = () => {
+    if (word.length > 0 || quoted) words.push(word)
+    word = ''
+    quoted = false
+  }
+  for (const ch of text) {
+    if (ch === '"') {
+      inQuotes = !inQuotes
+      quoted = true
+    } else if (!inQuotes && /\s/.test(ch)) {
+      flush()
+    } else {
+      word += ch
+    }
+  }
+  flush()
+  return words
 }
 
 /**
@@ -158,6 +187,19 @@ function nonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
+/**
+ * The one argv hazard a prompt can carry: a leading dash turns the prompt into a CLI flag on the
+ * `agentapi` command line. The CLI documents the prompt only as a positional argument — its help
+ * names no `--` separator and no stdin or file channel, and the machine probe could not get past
+ * argument validation to test one (every verb answers `ANTIGRAVITY_LS_ADDRESS is not set` before
+ * parsing) — so such a prompt is refused instead of handed to the command line to be misparsed.
+ */
+export function promptArgvHazardOf(promptText) {
+  return typeof promptText === 'string' && promptText.startsWith('-')
+    ? `${AGENTAPI_FAULT_PREFIX}prompt_unsafe_for_argv: the prompt begins with "-" and the CLI takes the prompt as a positional argument with no -- separator, so it would be parsed as a command-line flag; pass an instruction that does not start with a dash`
+    : null
+}
+
 function folderKey(value) {
   let text = value.trim()
   if (text.toLowerCase().startsWith('file://')) text = text.slice('file://'.length)
@@ -179,25 +221,53 @@ function folderHolds(folder, root) {
 /**
  * Resolve the Antigravity project ID owning `workspaceRoot` from `~/.gemini/config/projects/*.json`
  * (deepest `gitFolder.folderUri` containing `workspaceRoot`). Returns `null` when no project matches.
+ * The directory is read asynchronously — the control plane's event loop answers /health and Stop
+ * callbacks while a session opens — and once per directory mtime: the claim list is cached in
+ * process memory until the directory's mtime moves (a project file added or removed), so repeated
+ * session creations do not rescan it.
  */
-export function resolveProjectIdForRoot(
+export async function resolveProjectIdForRoot(
   workspaceRoot,
   projectsDir = process.env.SW_AG_PROJECTS_DIR ?? join(homedir(), '.gemini', 'config', 'projects'),
 ) {
   if (typeof workspaceRoot !== 'string' || workspaceRoot.trim().length === 0) return null
-  let names
-  try {
-    names = readdirSync(projectsDir)
-  } catch {
-    return null
-  }
   const rootKey = folderKey(workspaceRoot)
+  const hit = (await projectClaimsOf(projectsDir)).find((entry) => folderHolds(entry.folder, rootKey))
+  return hit?.projectId ?? null
+}
+
+/** The claim list cache: projectsDir → `{ mtimeMs, claimed }`, valid until the directory's mtime moves. */
+const projectClaimsCache = new Map()
+
+/** One projects directory's claims, deepest folder first — read once per directory mtime, not per session. */
+async function projectClaimsOf(projectsDir) {
+  let mtimeMs = null
+  try {
+    mtimeMs = (await stat(projectsDir)).mtimeMs
+  } catch {
+    /* no stamp: the scan below answers an unreadable directory with an empty claim list */
+  }
+  const cached = mtimeMs === null ? undefined : projectClaimsCache.get(projectsDir)
+  if (cached !== undefined && cached.mtimeMs === mtimeMs) return cached.claimed
+  let claimed
+  try {
+    claimed = await scanProjectClaims(projectsDir)
+  } catch {
+    return []
+  }
+  if (mtimeMs !== null) projectClaimsCache.set(projectsDir, { mtimeMs, claimed })
+  return claimed
+}
+
+/** Read and sort one projects directory's claims: deepest `gitFolder.folderUri` first. */
+async function scanProjectClaims(projectsDir) {
+  const names = await readdir(projectsDir)
   const claimed = []
   for (const name of names) {
     if (!name.endsWith('.json')) continue
     let parsed
     try {
-      parsed = JSON.parse(readFileSync(join(projectsDir, name), 'utf8'))
+      parsed = JSON.parse(await readFile(join(projectsDir, name), 'utf8'))
     } catch {
       continue
     }
@@ -208,13 +278,11 @@ export function resolveProjectIdForRoot(
       const folderUri = nonEmptyString(resource?.gitFolder?.folderUri)
       if (folderUri === null) continue
       const folder = folderKey(folderUri)
-      if (folder.length > 0 && folderHolds(folder, rootKey)) {
-        claimed.push({ projectId: id, folder })
-      }
+      if (folder.length > 0) claimed.push({ projectId: id, folder })
     }
   }
   claimed.sort((first, second) => second.folder.length - first.folder.length || first.projectId.localeCompare(second.projectId))
-  return claimed[0]?.projectId ?? null
+  return claimed
 }
 
 export function createAgentApiExecutor(options = {}) {
@@ -234,9 +302,11 @@ export function createAgentApiExecutor(options = {}) {
       const effectiveModel = slash > 0 && slash < rawModel.length - 1 ? rawModel.slice(slash + 1) : rawModel
       if (effectiveModel !== null) args.push(`--model=${effectiveModel}`)
       const promptText = promptOf(prompt)
+      const hazard = promptArgvHazardOf(promptText)
+      if (hazard !== null) return { ok: false, error: hazard }
       args.push(promptText)
       const cwd = typeof project === 'string' && project.length > 0 ? project : undefined
-      const projectId = cwd !== undefined ? resolveProjectIdForRoot(cwd, projectsDir) : null
+      const projectId = cwd !== undefined ? await resolveProjectIdForRoot(cwd, projectsDir) : null
       const env = projectId !== null ? { ...process.env, ANTIGRAVITY_PROJECT_ID: projectId } : undefined
       const run = await runProcess(bin, args, { cwd, env, timeoutMs })
       if (!run.ok) return { ok: false, error: `agentapi_new_conversation_failed${firstWords(run)}` }
@@ -245,7 +315,10 @@ export function createAgentApiExecutor(options = {}) {
       return { ok: true, sessionId, state: 'running' }
     },
     async wake({ sessionId, prompt }) {
-      const run = await runProcess(bin, ['send-message', sessionId, promptOf(prompt)], { timeoutMs })
+      const promptText = promptOf(prompt)
+      const hazard = promptArgvHazardOf(promptText)
+      if (hazard !== null) return { ok: false, error: hazard }
+      const run = await runProcess(bin, ['send-message', sessionId, promptText], { timeoutMs })
       if (!run.ok) return { ok: false, error: `agentapi_send_message_failed${firstWords(run)}` }
       return { ok: true, state: 'running' }
     },
