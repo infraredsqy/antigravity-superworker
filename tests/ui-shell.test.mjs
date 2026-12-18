@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 const SHELL_PATH = fileURLToPath(new URL('../sidecars/superworker/shell.js', import.meta.url))
+const THEME_POLARITY_PATH = fileURLToPath(new URL('../sidecars/superworker/ui-theme-polarity.js', import.meta.url))
 const PANEL_ARTIFACT = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-ui/superworker-ui.js', import.meta.url))
 
 /**
@@ -64,8 +65,10 @@ async function flushMicrotasks(turns = 8) {
 
 async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetchImpl, toggleConversation, defaultPrefs, prefFields, themeEnv }) {
   const source = await readFile(SHELL_PATH, 'utf8')
+  const themePolaritySource = await readFile(THEME_POLARITY_PATH, 'utf8')
   let mountedProps = null
   const timers = new Set()
+  const intervalCallbacks = []
 
   const windowObj = {
     SuperworkerUI: {
@@ -116,14 +119,22 @@ async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetch
     clearTimeout(handle) {
       globalThis.clearTimeout(handle)
     },
-    setInterval() {
+    setInterval(fn) {
       const handle = { fakeInterval: true }
+      intervalCallbacks.push(fn)
       timers.add({ kind: 'interval', handle })
       return handle
     },
     clearInterval() {},
   }
   context.globalThis = context
+
+  /* The page loads the theme bridge's polarity half as its own script before the shell; the sandbox
+   * runs the same two files in the same order, so the shell reads the module off `window` exactly
+   * as it does in the served page. */
+  const sandboxContext = vm.createContext(context)
+  vm.runInContext(themePolaritySource, sandboxContext, { filename: 'ui-theme-polarity.js' })
+  vm.runInContext(source, sandboxContext, { filename: 'shell.js' })
 
   t.after(() => {
     for (const entry of timers) {
@@ -137,6 +148,9 @@ async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetch
   return {
     get mounted() {
       return mountedProps
+    },
+    get intervals() {
+      return intervalCallbacks
     },
   }
 }
@@ -210,6 +224,30 @@ test('workspaceSource handles async getWorkspaceUris, Windows file:///c%3A/... n
   assert.equal(updated[0].path, 'c:/Users/demo/other-repo')
   assert.deepEqual([...updated[0].sessionIds], ['antigravity'])
   assert.equal(updated[1].path, 'C:\\Users\\demo\\dsh-superworker')
+})
+
+test('the two-port workspace key agrees with the registry: the same workspace never draws as two rows', async (t) => {
+  const { projectKeyOf } = await import('../sidecars/superworker/registry.mjs')
+  /* The same workspace as the server spells it (the registered path, any spelling Windows hands
+   * over) and as the host hands it to the shell (a file URI): every pair must fold to one key on
+   * both ends — the registry's `projectKeyOf` and the shell's own merge key. */
+  const cases = [
+    { server: 'C:\\Users\\demo\\Superworker', host: 'file:///c%3A/Users/demo/Superworker' },
+    { server: 'C:\\Users\\demo\\Superworker\\', host: 'file:///c:/users/demo/superworker' },
+    { server: 'C:/Users/demo/Superworker', host: 'file:///C:/Users/DEMO/Superworker/' },
+  ]
+  for (const { server, host } of cases) {
+    assert.equal(projectKeyOf(server), projectKeyOf(fileURLToPath(host)), `the registry folds the pair: ${host}`)
+    const sandbox = await mountShellSandbox(t, {
+      getWorkspaceUris: () => Promise.resolve([host]),
+      fetchImpl: defaultShellFetch({
+        workspacesItems: [{ path: server, title: 'Superworker', sessionIds: ['s1'] }],
+      }),
+    })
+    const items = sandbox.mounted.workspaces.getSnapshot().items
+    assert.equal(items.length, 1, `the shell draws one workspace row for the pair: ${host}`)
+    assert.equal(projectKeyOf(items[0].path), projectKeyOf(server), 'the drawn row is the registered workspace')
+  }
 })
 
 test('port write and open endpoints preserve Outcome code and detail on HTTP 200 refusals and map HTTP errors to tool-refused', async (t) => {
@@ -523,6 +561,29 @@ test('port.watch awaits /api/ui/sessions before delivering frame so knownSession
   assert.ok(deliveredFrame, 'frame delivered once refreshSessions settled')
   assert.equal(sandbox.mounted.knownSessions.has('conv-fresh'), true)
   assert.deepEqual([...sandbox.mounted.sessions.ids], ['conv-fresh'])
+})
+
+test('boot keeps one sessions channel: firing the poll intervals never re-fetches /api/ui/sessions', async (t) => {
+  let sessionsCalls = 0
+  const sandbox = await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
+    fetchImpl: defaultShellFetch({
+      prefsRevision: 0,
+      routes: {
+        '/api/ui/sessions': () => {
+          sessionsCalls += 1
+          return jsonResponse(200, { ok: true, sessions: { ids: [], byId: {} } })
+        },
+      },
+    }),
+  })
+
+  assert.ok(sandbox.mounted)
+  const afterMount = sessionsCalls
+  assert.ok(afterMount >= 1, 'the pre-mount prefetch ran once')
+  for (const callback of [...sandbox.intervals]) await callback()
+  await flushMicrotasks()
+  assert.equal(sessionsCalls, afterMount, 'no poll interval re-fetches the sessions endpoint beside the watch channel')
 })
 
 test('the sandbox host globals mirror the panel artifact: every PANEL_PREF_FIELDS key is carried', async () => {

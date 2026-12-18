@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SidecarRegistry } from '../sidecars/superworker/registry.mjs'
+import { createWordsFace } from '../sidecars/superworker/ui-words.mjs'
 import { createUiGateway, readRequireExplicitModelPrefSync, serveUi } from '../sidecars/superworker/ui-gateway.mjs'
 import { THEME_STYLESHEET } from '../sidecars/superworker/ui-theme.mjs'
 import { announceFixtureSkip, loadFixtureValidator } from './helpers/cross-harness-fixtures.mjs'
@@ -61,7 +62,11 @@ test('the entry pages, the static half, and the theme bridge cover every token t
       assert.match(page.body, /<link rel="stylesheet" href="\/theme\.css">/, `${path} loads the theme bridge`)
       assert.match(page.body, /<link rel="stylesheet" href="\/app\.css">/, `${path} loads the panel stylesheet`)
       assert.match(page.body, /id="superworker-root"/, `${path} holds the mount point`)
-      assert.match(page.body, /var\(--background,#151517\)/, `${path} states the white-screen guard before anything loads`)
+      // The canvas color lives only in the theme bridge (`/theme.css`): the page carries no inline
+      // style of its own, so the fallback colors cannot fork between document and stylesheet.
+      assert.doesNotMatch(page.body, /<style>/, `${path} carries no inline style block`)
+      assert.doesNotMatch(page.body, / style=/, `${path} carries no inline style attribute`)
+      assert.match(page.body, /<script src="\/theme-polarity\.js"><\/script>/, `${path} loads the theme polarity half before the shell`)
     }
 
     const theme = await gateway.handle('GET', '/theme.css', new URLSearchParams(), '', undefined)
@@ -70,6 +75,11 @@ test('the entry pages, the static half, and the theme bridge cover every token t
     assert.equal(theme.body, THEME_STYLESHEET, 'the theme bridge is the module one spelling of the bridge')
     assert.match(theme.body, /--dsw-alias-bg-base:\s*var\(--background,/, 'the canvas maps the host background')
     assert.match(theme.body, /--dsw-alias-label-primary:\s*var\(--foreground,/, 'the reading ink maps the host foreground')
+
+    const themePolarity = await gateway.handle('GET', '/theme-polarity.js', new URLSearchParams(), '', undefined)
+    assert.equal(themePolarity.status, 200)
+    assert.match(themePolarity.contentType, /javascript/)
+    assert.match(themePolarity.body.toString('utf8'), /data-ds-dark-theme/, 'the polarity half is the module one spelling of the bridge')
 
     // Every `--dsw-*`/`--ds-*` token the vendored panel consumes is defined by the bridge — the
     // invariant that keeps the page from coming up unstyled while the host hands its palette over.
@@ -598,6 +608,64 @@ test('concurrent POST /api/ui/prefs writes serialize cleanly without losing fiel
       inboundDoor: false,
       requireExplicitModel: false,
     })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('GET /api/ui/prefs follows an externally edited document instead of serving a stale snapshot', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-prefs-fresh-'))
+  const dataDir = join(root, 'data')
+  const gateway = createUiGateway({
+    vendorRoot: VENDOR_ROOT,
+    dataDir,
+    registry: null,
+    executor: fakeExecutor(),
+  })
+  const call = callGateway.bind(null, gateway)
+
+  try {
+    // The document exists before the first read, so the face's document cache is primed by it.
+    await mkdir(dataDir, { recursive: true })
+    await writeFile(join(dataDir, 'ui-prefs.json'), JSON.stringify({ revision: 1, fields: {} }), 'utf8')
+    const first = await call('GET', '/api/ui/prefs')
+    assert.equal(first.body.revision, 1)
+    assert.deepEqual(first.body.doc, {})
+
+    // Another writer edits the document behind the gateway's back — the machine-layer readers and
+    // this face read the same file, so the face must follow the file, not a snapshot it once took.
+    await writeFile(join(dataDir, 'ui-prefs.json'), JSON.stringify({ revision: 7, fields: { mapStyle: 'plain', inboundDoor: false } }), 'utf8')
+
+    const second = await call('GET', '/api/ui/prefs')
+    assert.equal(second.body.revision, 7, 'the external revision shows up on the next read')
+    assert.equal(second.body.doc.mapStyle, 'plain')
+    assert.equal(second.body.doc.inboundDoor, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the node door opens with the sidecar driving host, so an antigravity-keyed model route rides the dispatch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-driving-'))
+  const executor = fakeExecutor()
+  const registry = new SidecarRegistry(join(root, 'data'))
+  await registry.load()
+  const gateway = createUiGateway({ vendorRoot: VENDOR_ROOT, dataDir: join(root, 'data'), registry, executor })
+  const call = callGateway.bind(null, gateway)
+
+  try {
+    const { project, engine } = await workspaceOf(root, 'hosted')
+    const node = await engine.ledger.dag.add({ title: 'host route probe' })
+    await engine.ledger.cycles.start({ id: 'demo', title: 'Demo', nodes: [node.id] })
+
+    // The route the panel states for the antigravity host, set through the words layer itself.
+    const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'hosted-home') })
+    const said = await words.run(project, ['config', 'set', 'model', 'provider/x', '--host', 'antigravity'])
+    assert.equal(said.ok, true, `the host route lands: ${said.detail ?? ''}`)
+
+    const opened = await call('POST', '/api/ui/open', JSON.stringify({ root: project, kind: 'node', cycle: 'demo', node: node.id }))
+    assert.equal(opened.body.ok, true, `the node session opens: ${opened.body.detail ?? ''}`)
+    assert.equal(executor.created[0].model, 'provider/x', 'the dispatch carries the route keyed to the driving host')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

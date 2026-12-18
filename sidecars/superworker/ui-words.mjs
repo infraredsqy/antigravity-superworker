@@ -1,6 +1,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { disabledOf, engineAt, engineIoOf, engineOpenOptions } from './ui-engine.mjs'
+import { instructionScopesAt } from './ui-reading.mjs'
 
 /**
  * The record-write face and the settings doors, all answered by the vendored engine — the words
@@ -20,24 +21,6 @@ import { pathToFileURL } from 'node:url'
  * weight table via `ui-reading.mjs`, the knob list) are read off the vendored plugins' own storage
  * modules and the engine's one merge — never copied into a second table here.
  */
-
-async function engineAt(vendorRoot) {
-  return import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
-}
-
-/** Default disabled pluggable plugins, matching DSH host `PANEL_PREF_DEFAULTS.disabledPlugins`. */
-export const DEFAULT_DISABLED_PLUGINS = Object.freeze(['review', 'file-split', 'test-audit'])
-
-/**
- * Resolve `disabledPlugins` from a prefs document/fields object: when absent or non-array, fall
- * back to {@link DEFAULT_DISABLED_PLUGINS} so fresh installations do not enable token-spending
- * inspections before Settings has written `ui-prefs.json`.
- */
-export function disabledPluginsFromPrefs(prefs) {
-  const list = prefs?.disabledPlugins
-  if (!Array.isArray(list)) return [...DEFAULT_DISABLED_PLUGINS]
-  return list.filter((word) => typeof word === 'string' && word !== '')
-}
 
 /** Which plugin each declared knob belongs to, keyed by knob name: the folder the engine's own
  * gate-fold folds for it (`declaredKnobSpecs([folder])` is exactly the set that folder really
@@ -69,27 +52,16 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
   const enginePromise = engineAt(vendorRoot)
   const pluginsDir = join(vendorRoot, 'plugins')
 
-  const disabledOf = async () => disabledPluginsFromPrefs(typeof prefsOf === 'function' ? await prefsOf() : null)
+  const disabledNow = disabledOf(prefsOf)
 
   const globalRootOf = (root) => (typeof root === 'string' && root.length > 0 ? root : (homeDir ?? homedir()))
 
-  const ioOf = (root, disabledPlugins) => ({
-    root,
-    pluginsDir,
-    ...(homeDir !== undefined ? { homeDir } : {}),
-    ...(packageRoot !== undefined ? { packageRoot } : {}),
-    ...(disabledPlugins !== undefined && disabledPlugins.length > 0 ? { disabledPlugins } : {}),
-  })
+  const ioOf = (root, disabledPlugins) => engineIoOf(root, { pluginsDir, homeDir, packageRoot, disabled: disabledPlugins })
 
   const openOf = async (root, disabledOverride) => {
     const engine = await enginePromise
-    const disabled = disabledOverride !== undefined ? disabledOverride : await disabledOf()
-    return engine.open(root, {
-      pluginsDir,
-      drivingHost: 'antigravity',
-      ...(homeDir !== undefined ? { homeDir } : {}),
-      ...(disabled.length > 0 ? { disabledPlugins: disabled } : {}),
-    })
+    const list = disabledOverride !== undefined ? disabledOverride : await disabledNow()
+    return engine.open(root, engineOpenOptions({ pluginsDir, homeDir, disabled: list }))
   }
 
   const handle = {
@@ -99,8 +71,8 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
     /** Run one word line: the engine answers in-process, a non-zero answer is a refusal with its own words. */
     async run(root, argv, disabledOverride) {
       const engine = await enginePromise
-      const disabled = disabledOverride !== undefined ? disabledOverride : await disabledOf()
-      const settled = await engine.answer(argv, ioOf(root, disabled))
+      const list = disabledOverride !== undefined ? disabledOverride : await disabledNow()
+      const settled = await engine.answer(argv, ioOf(root, list))
       if (settled.code === 0) return { ok: true, text: settled.stdout.trim() }
       const detail = [settled.stderr, settled.stdout].join('\n').trim()
       return { ok: false, code: 'tool-refused', ...(detail.length > 0 ? { detail } : {}) }
@@ -108,16 +80,7 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
 
     /** The instruction account's scope vocabulary, read off the plugin's own storage layer. */
     async instructionScopes() {
-      try {
-        const storage = await import(pathToFileURL(join(pluginsDir, 'instruction', 'tools', 'storage.mjs')).href)
-        const valid = storage.VALID_SCOPES
-        const retired = storage.RETIRED_SCOPES
-        const isList = (value) => Array.isArray(value) && value.every((word) => typeof word === 'string')
-        if (!isList(valid) || valid.length === 0 || !isList(retired)) return null
-        return { valid: [...valid], retired: [...retired] }
-      } catch {
-        return null
-      }
+      return instructionScopesAt(vendorRoot)
     },
 
     /**
@@ -184,8 +147,8 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
      */
     async declaredKnobs(disabledOverride) {
       const engine = await enginePromise
-      const disabled = disabledOverride !== undefined ? disabledOverride : await disabledOf()
-      const scan = await engine.loadPlugins(pluginsDir, disabled)
+      const list = disabledOverride !== undefined ? disabledOverride : await disabledNow()
+      const scan = await engine.loadPlugins(pluginsDir, list)
       const specs = engine.knobSpecs(engine.declaredKnobSpecs(scan.folders))
       const owners = knobOwnersOf(engine, scan.folders)
       const out = {}

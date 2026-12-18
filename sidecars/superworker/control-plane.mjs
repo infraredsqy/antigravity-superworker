@@ -5,9 +5,6 @@ import { isConductHost } from './conductor.mjs'
 import { createDshAdapter } from './dsh-adapter.mjs'
 import { isSessionState, nowSeconds } from './registry.mjs'
 import { nonEmptyString } from './sidecar-util.mjs'
-import { createModelCatalogReader, modelRoutesFromCatalog, parseLsAddressEnv } from './model-catalog.mjs'
-
-export { createModelCatalogReader, modelRoutesFromCatalog, parseLsAddressEnv }
 
 /**
  * The control plane's protocol face: one (method, url, headers, body) in, one `{ status, body }`

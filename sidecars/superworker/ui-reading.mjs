@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { engineAt } from './ui-engine.mjs'
 
 /**
  * The record reading face the panel draws from, read straight off a workspace's own `.superworker/`
@@ -56,6 +57,21 @@ async function declarationAt(vendorRoot, plugin, judge) {
   return reading
 }
 
+/**
+ * The instruction scope vocabulary, read and judged at the plugin's own storage module — the one
+ * loader and the one judge for both faces that consume it: the reader filters retired-scope rows
+ * through it and the words face judges `instruction add` scope words against it, so the set the
+ * add door admits is the set the reading face filters by, whatever the plugin declares.
+ */
+export function instructionScopesAt(vendorRoot) {
+  return declarationAt(vendorRoot, 'instruction', (declared) => {
+    const valid = declared.VALID_SCOPES
+    const retired = declared.RETIRED_SCOPES
+    if (!isScopeList(valid) || valid.length === 0 || !isScopeList(retired)) return null
+    return { valid: [...valid], retired: [...retired] }
+  })
+}
+
 /** Whether a value is a usable weight table: a non-empty plain object of finite numbers. */
 function isWeights(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
@@ -70,11 +86,6 @@ function isScopeList(value) {
 
 function isMapLike(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/** Load the vendored engine once per vendor root; the module cache makes repeat calls free. */
-async function engineAt(vendorRoot) {
-  return import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
 }
 
 /** List every file under a directory, relative to it, sorted; a missing directory answers `null`. */
@@ -149,12 +160,7 @@ export function createRecordReader({ vendorRoot }) {
     const table = declared.SEVERITY_WEIGHTS
     return isWeights(table) ? { ...table } : null
   })
-  const instructionScopesPromise = declarationAt(vendorRoot, 'instruction', (declared) => {
-    const valid = declared.VALID_SCOPES
-    const retired = declared.RETIRED_SCOPES
-    if (!isScopeList(valid) || valid.length === 0 || !isScopeList(retired)) return null
-    return { valid: [...valid], retired: [...retired] }
-  })
+  const instructionScopesPromise = instructionScopesAt(vendorRoot)
 
   const emptyReading = (root, state) => ({
     workspaceRoot: root,
@@ -169,6 +175,22 @@ export function createRecordReader({ vendorRoot }) {
     sparks: Object.create(null),
   })
 
+  /** The session side of a workspace that never held a record: the same shape `sessions` answers
+   * for a missing record layer, spelled from the same fields without touching the disk. */
+  const emptySessions = async (root) => {
+    const engine = await enginePromise
+    return {
+      workspaceRoot: root,
+      recordPath: engine.RECORD_DIR_NAME,
+      state: 'missing',
+      notes: Object.create(null),
+      claims: Object.create(null),
+      tickets: Object.create(null),
+      relayFaults: Object.create(null),
+      alive: null,
+    }
+  }
+
   return {
     /** The plugin declarations this reader reads, for callers that must spell them (a diagnostic). */
     declarations: {
@@ -180,6 +202,13 @@ export function createRecordReader({ vendorRoot }) {
     async declarationsOf() {
       const [poolWeights, instructionScopes] = await Promise.all([poolWeightsPromise, instructionScopesPromise])
       return { poolWeights, instructionScopes }
+    },
+
+    /** The frame of no workspace at all: the ordinary empty reading beside the session side of a
+     * recordless root — the one spelling of the empty frame, produced here instead of a second
+     * copy of the schema in the gateway. */
+    async emptyFrame(root) {
+      return { reading: emptyReading(root, 'records'), sessions: await emptySessions(root) }
     },
 
     /** The five records of one workspace, shaped the way the panel draws them. */

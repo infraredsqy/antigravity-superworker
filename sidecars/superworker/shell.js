@@ -347,6 +347,10 @@
     }
 
     var workspaceKey = function (path) {
+      /* This is the client's one key spelling, and it folds a drive path exactly the way the
+       * registry's `projectKeyOf` does on Windows (separator-fold, trailing-strip, case-fold) —
+       * the alignment test in tests/ui-shell.test.mjs pins the two ports to one grouping, so a
+       * workspace the server registered and the host handed over cannot draw as two rows. */
       var normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
       return /^[a-zA-Z]:(\/|$)/.test(normalized) ? normalized.toLowerCase() : normalized
     }
@@ -501,70 +505,16 @@
     )
   }
 
-  function parseRgbColor(cssColor) {
-    if (typeof cssColor !== 'string') return null
-    var m = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(cssColor.trim())
-    if (!m) return null
-    if (m[4] !== undefined) {
-      var rawAlpha = m[4]
-      var alpha = rawAlpha.endsWith('%') ? parseFloat(rawAlpha) / 100 : parseFloat(rawAlpha)
-      if (!Number.isFinite(alpha) || alpha <= 0) return null
-    }
-    var r = Number(m[1])
-    var g = Number(m[2])
-    var b = Number(m[3])
-    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null
-    return { r: r, g: g, b: b }
-  }
-
-  function isDarkBackground() {
-    var candidates = [document.body, document.documentElement]
-    for (var i = 0; i < candidates.length; i += 1) {
-      var el = candidates[i]
-      if (!el) continue
-      var rgb = parseRgbColor(window.getComputedStyle(el).backgroundColor)
-      if (rgb !== null) return (0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b) < 128
-    }
-    if (typeof window.matchMedia === 'function') {
-      return window.matchMedia('(prefers-color-scheme: dark)').matches
-    }
-    return true
-  }
-
-  /* The standalone stylesheet switches its panel-owned map palette via `body[data-ds-dark-theme]`;
-   * mirror the host's computed canvas polarity onto `document.body` so dark Antigravity themes and
-   * the dark standalone fallback do not paint the light map ground. */
-  function syncThemePolarity() {
-    if (typeof document === 'undefined' || !document.body || typeof window.getComputedStyle !== 'function') return
-    if (isDarkBackground()) {
-      if (!document.body.hasAttribute('data-ds-dark-theme')) document.body.setAttribute('data-ds-dark-theme', '')
-    } else if (document.body.hasAttribute('data-ds-dark-theme')) {
-      document.body.removeAttribute('data-ds-dark-theme')
-    }
-  }
-
-  function observeThemePolarity() {
-    if (typeof document === 'undefined' || !document.body || typeof window.getComputedStyle !== 'function') return
-    if (typeof MutationObserver === 'function') {
-      var observer = new MutationObserver(syncThemePolarity)
-      var attrFilter = ['class', 'style', 'data-theme', 'data-color-theme', 'data-vscode-theme-kind', 'data-color-scheme']
-      if (document.documentElement) observer.observe(document.documentElement, { attributes: true, attributeFilter: attrFilter })
-      observer.observe(document.body, { attributes: true, attributeFilter: attrFilter })
-      if (document.head) observer.observe(document.head, { childList: true, subtree: true, characterData: true })
-    }
-    if (typeof window.matchMedia === 'function') {
-      var media = window.matchMedia('(prefers-color-scheme: dark)')
-      if (media && typeof media.addEventListener === 'function') media.addEventListener('change', syncThemePolarity)
-      else if (media && typeof media.addListener === 'function') media.addListener(syncThemePolarity)
-    }
-    if (typeof window.addEventListener === 'function') window.addEventListener('load', syncThemePolarity)
-  }
-
   function boot() {
     var container = document.getElementById('superworker-root')
     if (!container) return
-    syncThemePolarity()
-    observeThemePolarity()
+    /* The theme bridge's polarity half is its own module (`ui-theme-polarity.js`, loaded before
+     * this shell); the shell only wires it on, it does not judge colors itself. */
+    var themePolarity = window.SuperworkerThemePolarity
+    if (themePolarity && typeof themePolarity.syncThemePolarity === 'function') {
+      themePolarity.syncThemePolarity()
+      themePolarity.observeThemePolarity()
+    }
     var prefs = prefsSource()
     var workspaces = workspaceSource()
     var mount = function (items) {
@@ -583,8 +533,10 @@
         host: 'antigravity',
       })
     }
-    /* The known-session set is read once at mount (it is the panel's static prop), so the first
-     * workspace and session reads land before the panel draws; both keep refreshing afterwards.
+    /* The known-session set rides the one watch channel: the panel reads it lazily at re-render
+     * (the open-session gates read the live set, the overview memo reads the snapshot's current
+     * contents), so the pre-mount prefetch lands before the panel draws and every watch push —
+     * frame or no — refreshes it afterwards. No second timer polls the same endpoint beside it.
      * A two-second bound keeps a dead backend from holding the panel off the page. */
     var mounted = false
     var mountOnce = function () {
@@ -603,7 +555,6 @@
       tryMount()
     })
     refreshSessions().then(tryMount)
-    setInterval(refreshSessions, WORKSPACES_POLL_MS)
     setTimeout(mountOnce, 2000)
   }
 

@@ -1,13 +1,12 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import http from 'node:http'
-import https from 'node:https'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createModelCatalogReader, modelRoutesFromCatalog, parseLsAddressEnv } from './control-plane.mjs'
+import { createModelCatalogReader, modelRoutesFromCatalog } from './model-catalog.mjs'
 import { projectKeyOf, nowSeconds } from './registry.mjs'
+import { booleanField, createUiPrefsStore } from './ui-prefs-store.mjs'
 import { createRecordReader } from './ui-reading.mjs'
 import { createWordsFace } from './ui-words.mjs'
 import { createSessionDoors } from './ui-doors.mjs'
@@ -35,13 +34,7 @@ const MAX_BODY_BYTES = 1_000_000
  */
 export function readRequireExplicitModelPrefSync(dataDir) {
   if (typeof dataDir !== 'string' || dataDir.length === 0) return true
-  try {
-    const parsed = JSON.parse(readFileSync(join(dataDir, 'ui-prefs.json'), 'utf8'))
-    const value = parsed?.fields?.requireExplicitModel
-    return typeof value === 'boolean' ? value : true
-  } catch {
-    return true
-  }
+  return booleanField(createUiPrefsStore(join(dataDir, 'ui-prefs.json')).readSync().fields, 'requireExplicitModel', true)
 }
 
 /** The entry pages, aux pane first. The sidecar declares both in `sidecar.json`. */
@@ -61,6 +54,9 @@ function json(body, status = 200) {
 const ok = (body) => json({ ok: true, ...body })
 const fail = (status, error) => json({ ok: false, error }, status)
 
+/** The one outcome exit the write routes share: the words layer's answer as the road's own JSON. */
+const outcomeOf = (outcome) => ({ status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` })
+
 function htmlOf() {
   return { status: 200, contentType: CONTENT_TYPES['.html'], body: `<!doctype html>
 <html>
@@ -71,11 +67,11 @@ function htmlOf() {
 <script src="/preload.js"></script>
 <link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/app.css">
-<style>html,body{margin:0;height:100%;background:var(--background,#151517);color:var(--foreground,#f9fafb)}</style>
 </head>
-<body style="background:var(--background,#151517);color:var(--foreground,#f9fafb)">
+<body>
 <div id="superworker-root"></div>
 <script src="/app.js"></script>
+<script src="/theme-polarity.js"></script>
 <script src="/shell.js"></script>
 </body>
 </html>
@@ -182,99 +178,6 @@ function firstPromptLine(prompt) {
   return line.length > 120 ? `${line.slice(0, 117)}...` : line
 }
 
-function lsListConversationsCall({ hostname, port, useTls, csrfToken, timeoutMs = 2000 }) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const payload = Buffer.from('{}', 'utf8')
-    const transport = useTls ? https : http
-    let settled = false
-    let timer
-    const finish = (err, val) => {
-      if (settled) return
-      settled = true
-      if (timer !== undefined) clearTimeout(timer)
-      if (err) rejectPromise(err)
-      else resolvePromise(val)
-    }
-    const req = transport.request(
-      {
-        hostname,
-        port,
-        path: '/product.v1.ConversationService/ListConversations',
-        method: 'POST',
-        agent: false,
-        timeout: timeoutMs,
-        ...(useTls ? { rejectUnauthorized: false } : {}),
-        headers: {
-          'Content-Type': 'application/json',
-          'Connect-Protocol-Version': '1',
-          'x-antigravity-csrf-token': csrfToken,
-          'x-codeium-csrf-token': csrfToken,
-          'Content-Length': String(payload.length),
-        },
-      },
-      (res) => {
-        const chunks = []
-        let total = 0
-        res.on('error', (err) => finish(err))
-        res.on('data', (chunk) => {
-          const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
-          total += buf.length
-          if (total > 5 * 1024 * 1024) {
-            req.destroy()
-            finish(new Error('ListConversations response too large'))
-            return
-          }
-          chunks.push(buf)
-        })
-        res.on('end', () => {
-          if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
-            finish(new Error(`ListConversations HTTP ${res.statusCode ?? 0}`))
-            return
-          }
-          try {
-            finish(null, JSON.parse(Buffer.concat(chunks).toString('utf8')))
-          } catch {
-            finish(new Error('ListConversations invalid JSON'))
-          }
-        })
-      },
-    )
-    timer = setTimeout(() => {
-      req.destroy()
-      finish(new Error('ListConversations timeout'))
-    }, timeoutMs)
-    timer.unref?.()
-    req.on('error', (err) => finish(err))
-    req.on('timeout', () => {
-      req.destroy()
-      finish(new Error('ListConversations timeout'))
-    })
-    req.write(payload)
-    req.end()
-  })
-}
-
-async function listLsConversations(env = process.env) {
-  const parsed = parseLsAddressEnv(env.ANTIGRAVITY_LS_ADDRESS)
-  const csrfToken = typeof env.ANTIGRAVITY_CSRF_TOKEN === 'string' ? env.ANTIGRAVITY_CSRF_TOKEN.trim() : ''
-  if (parsed === null || csrfToken.length === 0 || /\s/.test(csrfToken)) return []
-  const schemes = parsed.useTls !== undefined ? [parsed.useTls] : [false, true]
-  for (const useTls of schemes) {
-    try {
-      const resp = await lsListConversationsCall({
-        hostname: parsed.hostname,
-        port: parsed.port,
-        useTls,
-        csrfToken,
-      })
-      return Array.isArray(resp?.conversations) ? resp.conversations : []
-    } catch {
-      /* Try next scheme or degrade to registry-only snapshot. */
-    }
-  }
-  return []
-}
-
 function runningFromRunState(runState) {
   if (typeof runState !== 'string' || runState.length === 0) return undefined
   const phase = runState.toUpperCase().replace(/^RUN_STATE_/, '')
@@ -290,35 +193,8 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
       ? join(homeDir, '.gemini', 'config', 'projects')
       : (process.env.SW_AG_PROJECTS_DIR ?? join(homedir(), '.gemini', 'config', 'projects'))
   const prefsFile = join(dataDir, 'ui-prefs.json')
-  let prefsCache = null
-  let prefsQueue = Promise.resolve()
-  const enqueuePrefWrite = (task) => {
-    const run = prefsQueue.then(task, task)
-    prefsQueue = run.then(() => undefined, () => undefined)
-    return run
-  }
-  const prefsDoc = async () => {
-    if (prefsCache !== null) return prefsCache
-    const { readFile } = await import('node:fs/promises')
-    try {
-      const parsed = JSON.parse(await readFile(prefsFile, 'utf8'))
-      prefsCache = {
-        revision: typeof parsed.revision === 'number' ? parsed.revision : 0,
-        fields: parsed.fields !== null && typeof parsed.fields === 'object' && !Array.isArray(parsed.fields) ? parsed.fields : {},
-      }
-    } catch {
-      prefsCache = { revision: 0, fields: {} }
-    }
-    return prefsCache
-  }
-  const savePrefs = async () => {
-    const { mkdir, rename, writeFile } = await import('node:fs/promises')
-    const { randomBytes } = await import('node:crypto')
-    await mkdir(dirname(prefsFile), { recursive: true })
-    const tmp = `${prefsFile}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
-    await writeFile(tmp, `${JSON.stringify(prefsCache, null, 2)}\n`, 'utf8')
-    await rename(tmp, prefsFile)
-  }
+  const prefsStore = createUiPrefsStore(prefsFile)
+  const prefsDoc = () => prefsStore.read()
   /** The panel's own switches, as the engine-facing faces read them (the disabled-plugin list). */
   const prefsOf = async () => (await prefsDoc()).fields
 
@@ -331,6 +207,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
   const uiVendorRoot = join(dirname(vendorRoot), 'superworker-ui')
   const appJs = createStaticFile(join(uiVendorRoot, 'superworker-ui.js'))
   const appCss = createStaticFile(join(uiVendorRoot, 'superworker-ui.css'))
+  const themePolarityJs = createStaticFile(join(sidecarDir, 'ui-theme-polarity.js'))
   const shellJs = createStaticFile(join(sidecarDir, 'shell.js'))
   const themeAnswer = async () => ({ status: 200, contentType: CONTENT_TYPES['.css'], body: THEME_STYLESHEET })
   const preloadAnswer = async () => ({ status: 200, contentType: CONTENT_TYPES['.js'], body: PRELOAD_STUB })
@@ -340,22 +217,13 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
     return typeof raw === 'string' ? raw : null
   }
 
-  /** The frame of no root at all: the ordinary empty reading, never a refusal and never a read off
-   * the process's own working directory — an absent workspace is "nothing happened here". */
+  /** The frame of no root at all: the reader's own empty frame, never a refusal and never a read
+   * off the process's own working directory — an absent workspace is "nothing happened here". */
   const emptyVersion = 'empty'
-  const emptyFrameOf = (root) => ({
-    workspaceRoot: root,
-    at: Date.now(),
-    reading: {
-      workspaceRoot: root,
-      recordPath: '.superworker',
-      state: 'records',
-      sources: { nodes: 'missing', cycles: 'missing', instructions: 'missing', issues: 'missing', sparks: 'missing' },
-      poolWeights: null,
-      nodes: {}, cycles: [], instructions: [], issues: {}, sparks: {},
-    },
-    sessions: { workspaceRoot: root, recordPath: '.superworker', state: 'missing', notes: {}, claims: {}, tickets: {}, relayFaults: {}, alive: null },
-  })
+  const emptyFrameOf = async (root) => {
+    const empty = await reader.emptyFrame(root)
+    return { workspaceRoot: root, at: Date.now(), ...empty }
+  }
 
   const writeRootOf = (body) => (typeof body.root === 'string' && body.root.length > 0 ? body.root : null)
 
@@ -369,9 +237,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
       }
       return byId[id]
     }
-    const lsEntries = typeof listConversations === 'function'
-      ? await listConversations()
-      : await listLsConversations(process.env)
+    const lsEntries = typeof listConversations === 'function' ? await listConversations() : []
     for (const entry of Array.isArray(lsEntries) ? lsEntries : []) {
       if (!entry || typeof entry !== 'object') continue
       const conv = entry.conversation && typeof entry.conversation === 'object' ? entry.conversation : undefined
@@ -466,7 +332,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         if (method !== 'GET') return fail(405, 'method_not_allowed')
         const root = rootOf(search, body)
         if (root === null) return fail(400, 'invalid_root')
-        if (root.length === 0) return ok({ version: emptyVersion, frame: emptyFrameOf(root) })
+        if (root.length === 0) return ok({ version: emptyVersion, frame: await emptyFrameOf(root) })
         const [reading, sessions, version] = await Promise.all([reader.reading(root), reader.sessions(root), reader.version(root)])
         return ok({ version, frame: { workspaceRoot: root, at: Date.now(), reading, sessions } })
       }
@@ -497,14 +363,10 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         if (method !== 'POST') return fail(405, 'method_not_allowed')
         const field = typeof body.field === 'string' ? body.field : ''
         if (field.length === 0 || field.length > 64) return fail(400, 'invalid_body')
-        return enqueuePrefWrite(async () => {
-          const doc = await prefsDoc()
-          doc.fields[field] = body.value === undefined ? null : body.value
-          doc.revision += 1
-          await savePrefs()
+        return prefsStore.write(field, body.value === undefined ? null : body.value, async (doc) => {
           if (typeof onPrefWrite === 'function') await onPrefWrite(field, doc.fields[field])
-          return ok({ doc: doc.fields, revision: doc.revision })
         })
+          .then((doc) => ok({ doc: doc.fields, revision: doc.revision }))
       }
 
       case '/api/ui/config': {
@@ -538,7 +400,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           : body.action === 'set'
             ? await words.setConfig(root, layer, typeof body.cycle === 'string' ? body.cycle : undefined, body.key, body.value)
             : { ok: false, code: 'arg-not-allowed', detail: 'action' }
-        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+        return outcomeOf(outcome)
       }
 
       case '/api/ui/preset': {
@@ -554,7 +416,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
             : body.action === 'backfill'
               ? await words.backfillProjectPreset(root, body.preset)
               : { ok: false, code: 'arg-not-allowed', detail: 'action' }
-        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+        return outcomeOf(outcome)
       }
 
       case '/api/ui/instruction': {
@@ -566,7 +428,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           : ['archive', 'revive', 'remove'].includes(body.action)
             ? await words.instructionWrite(root, body.action, body.id)
             : { ok: false, code: 'arg-not-allowed', detail: 'action' }
-        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+        return outcomeOf(outcome)
       }
 
       case '/api/ui/spark': {
@@ -580,7 +442,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
             : body.action === 'done'
               ? await words.sparkDone(root, body.id)
               : { ok: false, code: 'arg-not-allowed', detail: 'action' }
-        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+        return outcomeOf(outcome)
       }
 
       case '/api/ui/open': {
@@ -592,7 +454,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           : ['route', 'conduct', 'migration', 'unassigned'].includes(body.kind)
             ? await doors.consult(root, body.kind)
             : { ok: false, code: 'arg-not-allowed', detail: 'kind' }
-        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+        return outcomeOf(outcome)
       }
 
       /* The autonomous line's own door: the sidecar's conductor (`conductor.mjs`) driven from the
@@ -619,8 +481,8 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
               ? await conduct.pause(named)
               : body.action === 'resume'
                 ? await conduct.resume(named)
-                : { ok: false, code: 'arg-not-allowed', detail: 'action' }
-        return { status: 200, contentType: CONTENT_TYPES['.json'], body: `${JSON.stringify(outcome)}\n` }
+              : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        return outcomeOf(outcome)
       }
 
       case '/api/ui/health': {
@@ -652,6 +514,9 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         case '/theme.css':
           if (method !== 'GET') return fail(405, 'method_not_allowed')
           return themeAnswer()
+        case '/theme-polarity.js':
+          if (method !== 'GET') return fail(405, 'method_not_allowed')
+          return themePolarityJs.answer(headers)
         case '/shell.js':
           if (method !== 'GET') return fail(405, 'method_not_allowed')
           return shellJs.answer(headers)
@@ -674,7 +539,6 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
 
 /** The standalone loopback server around one gateway: plain `node:http`, no dependencies. */
 export async function serveUi(gateway, { host, port }) {
-  const http = await import('node:http')
   const server = http.createServer((req, res) => {
     const chunks = []
     let bytes = 0

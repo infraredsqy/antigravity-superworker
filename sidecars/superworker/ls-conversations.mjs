@@ -1,0 +1,115 @@
+import http from 'node:http'
+import https from 'node:https'
+import { parseLsAddressEnv } from './model-catalog.mjs'
+
+/**
+ * The Antigravity Language Server's session listing: the one native client for
+ * `ListConversations` (the Connect-RPC door's CSRF double header, the TLS scheme probe, the
+ * timeout and the response ceiling), with the address read off `ANTIGRAVITY_LS_ADDRESS` and the
+ * token off `ANTIGRAVITY_CSRF_TOKEN`. A host integration, kept apart from both protocol faces:
+ * the UI gateway and the control plane consume it injected, never re-spelled.
+ *
+ * Every failure degrades to an empty listing — the registry-only snapshot the gateway merges
+ * beside it — so an absent or refusing LS never fails a session read.
+ */
+
+/** The listing's response ceiling: the same local-answer bound the shared loopback seam states. */
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+
+function lsListConversationsCall({ hostname, port, useTls, csrfToken, timeoutMs = 2000 }) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const payload = Buffer.from('{}', 'utf8')
+    const transport = useTls ? https : http
+    let settled = false
+    let timer
+    const finish = (err, val) => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      if (err) rejectPromise(err)
+      else resolvePromise(val)
+    }
+    const req = transport.request(
+      {
+        hostname,
+        port,
+        path: '/product.v1.ConversationService/ListConversations',
+        method: 'POST',
+        agent: false,
+        timeout: timeoutMs,
+        ...(useTls ? { rejectUnauthorized: false } : {}),
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrfToken,
+          'x-codeium-csrf-token': csrfToken,
+          'Content-Length': String(payload.length),
+        },
+      },
+      (res) => {
+        const chunks = []
+        let total = 0
+        res.on('error', (err) => finish(err))
+        res.on('data', (chunk) => {
+          const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+          total += buf.length
+          if (total > MAX_RESPONSE_BYTES) {
+            req.destroy()
+            finish(new Error('ListConversations response too large'))
+            return
+          }
+          chunks.push(buf)
+        })
+        res.on('end', () => {
+          if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+            finish(new Error(`ListConversations HTTP ${res.statusCode ?? 0}`))
+            return
+          }
+          try {
+            finish(null, JSON.parse(Buffer.concat(chunks).toString('utf8')))
+          } catch {
+            finish(new Error('ListConversations invalid JSON'))
+          }
+        })
+      },
+    )
+    timer = setTimeout(() => {
+      req.destroy()
+      finish(new Error('ListConversations timeout'))
+    }, timeoutMs)
+    timer.unref?.()
+    req.on('error', (err) => finish(err))
+    req.on('timeout', () => {
+      req.destroy()
+      finish(new Error('ListConversations timeout'))
+    })
+    req.write(payload)
+    req.end()
+  })
+}
+
+/**
+ * The LS conversations of this machine, read off the sidecar's own environment: the address and
+ * token env vars when they name a usable loopback LS, probed scheme by scheme, `[]` when nothing
+ * answers.
+ */
+export async function listLsConversations(env = process.env) {
+  const parsed = parseLsAddressEnv(env.ANTIGRAVITY_LS_ADDRESS)
+  const csrfToken = typeof env.ANTIGRAVITY_CSRF_TOKEN === 'string' ? env.ANTIGRAVITY_CSRF_TOKEN.trim() : ''
+  if (parsed === null || csrfToken.length === 0 || /\s/.test(csrfToken)) return []
+  const schemes = parsed.useTls !== undefined ? [parsed.useTls] : [false, true]
+  for (const useTls of schemes) {
+    try {
+      const resp = await lsListConversationsCall({
+        hostname: parsed.hostname,
+        port: parsed.port,
+        useTls,
+        csrfToken,
+      })
+      return Array.isArray(resp?.conversations) ? resp.conversations : []
+    } catch {
+      /* Try next scheme or degrade to registry-only snapshot. */
+    }
+  }
+  return []
+}

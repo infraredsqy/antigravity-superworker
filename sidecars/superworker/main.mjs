@@ -10,7 +10,8 @@ import { createModelCatalogReader } from './model-catalog.mjs'
 import { createRequestHandler } from './control-plane.mjs'
 import { createAgentApiExecutor } from './executor-agentapi.mjs'
 import { createUiGateway, readRequireExplicitModelPrefSync, serveUi } from './ui-gateway.mjs'
-import { DEFAULT_DISABLED_PLUGINS, disabledPluginsFromPrefs } from './ui-words.mjs'
+import { booleanField, createUiPrefsStore, disabledPluginsFromPrefs } from './ui-prefs-store.mjs'
+import { listLsConversations } from './ls-conversations.mjs'
 import { createDoorPublisher } from './door-publisher.mjs'
 import { LEGACY_DISCOVERY_KIND, UNIFIED_DOOR_KIND, SIDECAR_DOOR_HOST_WORD, resolveUnifiedDoorFile } from './door-convention.mjs'
 import { pidIsAlive } from './sidecar-util.mjs'
@@ -144,16 +145,14 @@ function uiGatewayOf(config, registry, executor, conduct, modelsCatalogOf, onPre
     packageRoot: PACKAGE_ROOT,
     modelsCatalogOf,
     onPrefWrite,
+    /* The LS session listing arrives by injection: the assembly owns where a listing comes from,
+     * and the gateway answers a registry-only snapshot when the LS env names nothing usable. */
+    listConversations: () => listLsConversations(process.env),
   })
 }
 
 async function readInboundDoorPref(dataDir) {
-  try {
-    const parsed = JSON.parse(await readFile(join(dataDir, 'ui-prefs.json'), 'utf8'))
-    return typeof parsed?.fields?.inboundDoor === 'boolean' ? parsed.fields.inboundDoor : true
-  } catch {
-    return true
-  }
+  return booleanField((await createUiPrefsStore(join(dataDir, 'ui-prefs.json')).read()).fields, 'inboundDoor', true)
 }
 
 /**
@@ -182,14 +181,9 @@ function createDefaultModelReader(dataDir, env = process.env) {
  * and doors faces make — so an autonomous dispatch runs exactly the plugin set the panel shows.
  */
 function disabledPluginsReader(dataDir) {
-  const file = join(dataDir, 'ui-prefs.json')
+  const store = createUiPrefsStore(join(dataDir, 'ui-prefs.json'))
   return async () => {
-    try {
-      const parsed = JSON.parse(await readFile(file, 'utf8'))
-      return disabledPluginsFromPrefs(parsed?.fields)
-    } catch {
-      return [...DEFAULT_DISABLED_PLUGINS]
-    }
+    return disabledPluginsFromPrefs((await store.read()).fields)
   }
 }
 
@@ -211,7 +205,7 @@ async function startSdkUi(gateway) {
     return new Response(answer.body, { contentType: answer.contentType, status: answer.status, headers: answer.headers })
   }
   for (const path of gateway.pages) app.page(path, pageOf(path))
-  for (const path of ['/theme.css', '/shell.js', '/app.js', '/app.css']) app.page(path, pageOf(path))
+  for (const path of ['/theme.css', '/theme-polarity.js', '/shell.js', '/app.js', '/app.css']) app.page(path, pageOf(path))
   /* The SDK hands an api handler one `data` argument; its exact shape is not part of a published
    * contract, so both spellings seen in the wild merge defensively — a flat bag of strings for the
    * query, a nested `body` object for the JSON payload. */

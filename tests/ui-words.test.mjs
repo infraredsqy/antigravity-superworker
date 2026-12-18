@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createWordsFace } from '../sidecars/superworker/ui-words.mjs'
+import { engineAt } from '../sidecars/superworker/ui-engine.mjs'
 import { createRecordReader } from '../sidecars/superworker/ui-reading.mjs'
 import { workspaceOf } from './helpers/workspace.mjs'
 
@@ -223,6 +224,71 @@ test('the knob declaration table carries options, layers and the declaring plugi
     for (const [key, cell] of declared) {
       assert.ok(Array.isArray(cell.layers), `${key} names its layers`)
     }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('knob owner attribution agrees with the engine merge: the first folder claims, a built-in shadows', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-knob-owners-'))
+  try {
+    // A vendor root of our own: the engine dist byte-for-byte, plus two fake plugins declaring the
+    // same knob and one declaring a name a built-in already owns.
+    await mkdir(join(root, 'dist'), { recursive: true })
+    for (const name of ['index.mjs', 'merge-ledger.mjs']) {
+      await copyFile(join(VENDOR_ROOT, 'dist', name), join(root, 'dist', name))
+    }
+    const pluginsDir = join(root, 'plugins')
+    await mkdir(join(pluginsDir, 'alpha'), { recursive: true })
+    await mkdir(join(pluginsDir, 'beta'), { recursive: true })
+    await writeFile(join(pluginsDir, 'alpha', 'plugin.json'), JSON.stringify({
+      name: 'alpha',
+      knobs: {
+        shared_probe: { kind: 'word', default: null, values: ['a', 'b'], summary: 'alpha claims it first' },
+        worktree_mode: { kind: 'switch', default: 'off', summary: 'a declared name a built-in already owns' },
+      },
+    }), 'utf8')
+    await writeFile(join(pluginsDir, 'beta', 'plugin.json'), JSON.stringify({
+      name: 'beta',
+      knobs: {
+        shared_probe: { kind: 'word', default: null, values: ['x', 'y'], summary: 'beta arrives second' },
+      },
+    }), 'utf8')
+
+    // The engine's own merge of the same folder set — the behavior the owner map must mirror.
+    const engine = await engineAt(root)
+    const scan = await engine.loadPlugins(pluginsDir, [])
+    const specs = engine.knobSpecs(engine.declaredKnobSpecs(scan.folders))
+    assert.deepEqual(specs.shared_probe.values, ['a', 'b'], 'the engine keeps the first folder on a name collision')
+    assert.deepEqual(specs.worktree_mode.values, ['off', 'fork', 'reuse'], 'a built-in name keeps the built-in cell')
+
+    const words = createWordsFace({ vendorRoot: root, homeDir: join(root, 'home') })
+    const knobs = await words.declaredKnobs([])
+    assert.equal(knobs.shared_probe.plugin, 'alpha', 'the owner is the folder the engine kept')
+    assert.deepEqual(knobs.shared_probe.options, ['a', 'b'], 'the winning cell travels with its owner')
+    assert.equal(knobs.worktree_mode.plugin, undefined, 'a shadowed declaration claims no owner')
+    assert.deepEqual(knobs.worktree_mode.options, ['off', 'fork', 'reuse'], 'the built-in cell stays in force')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the scope vocabulary is one loader: the words face and the record reader read the same declaration', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-scopes-one-'))
+  const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  const reader = createRecordReader({ vendorRoot: VENDOR_ROOT })
+  try {
+    const { project } = await workspaceOf(root, 'scoped')
+    const fromWords = await words.instructionScopes()
+    const fromReader = await reader.declarations.instructionScopes()
+    assert.equal(fromWords, fromReader, 'both faces consume the one cached reading of the plugin storage')
+    assert.ok(fromWords !== null, 'the plugin declares a usable vocabulary')
+    assert.ok(fromWords.valid.length > 0)
+    const said = await words.instructionAdd(project, { text: 'one vocabulary both ends', scope: fromWords.valid[0] })
+    assert.equal(said.ok, true, `the add door admits a scope of the shared set: ${said.detail ?? ''}`)
+    const retired = fromWords.retired[0]
+    const refused = await words.instructionAdd(project, { text: 'word', scope: retired })
+    assert.equal(refused.code, 'scope-unknown', 'the retired word the reader filters out is no scope the add door admits')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -1,7 +1,6 @@
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { disabledOf, engineAt, engineOpenOptions } from './ui-engine.mjs'
 import { nowSeconds } from './registry.mjs'
-import { disabledPluginsFromPrefs } from './ui-words.mjs'
 
 /**
  * The session-opening doors: the one-click node session and the standing consult entrances
@@ -16,10 +15,6 @@ import { disabledPluginsFromPrefs } from './ui-words.mjs'
  * sentences imported rather than respelled. Sessions this process mints join the registry, where
  * the workspaces list and the wake road already read.
  */
-async function engineAt(vendorRoot) {
-  return import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
-}
-
 /** The consult doors' first words: the two standing skill invocations, verbatim. */
 const CONSULT_PROMPTS = {
   route: '/sw-route',
@@ -28,8 +23,7 @@ const CONSULT_PROMPTS = {
 
 export function createSessionDoors({ vendorRoot, executor, registry, homeDir, pluginsDir, prefsOf }) {
   const enginePromise = engineAt(vendorRoot)
-
-  const disabledOf = async () => disabledPluginsFromPrefs(typeof prefsOf === 'function' ? await prefsOf() : null)
+  const disabled = disabledOf(prefsOf)
 
   const track = async (root, result, prompt) => {
     if (registry !== undefined) {
@@ -58,8 +52,9 @@ export function createSessionDoors({ vendorRoot, executor, registry, homeDir, pl
      */
     async openNode(root, { cycle, node, model }) {
       const engine = await enginePromise
-      const disabled = await disabledOf()
+      const list = await disabled()
       const handle = engine.open(root, {
+        ...engineOpenOptions({ pluginsDir, homeDir, disabled: list }),
         executor: {
           dispatch: async (request) => {
             if (request.dryRun === true) return {}
@@ -70,9 +65,6 @@ export function createSessionDoors({ vendorRoot, executor, registry, homeDir, pl
             return { sessionId: created.sessionId, host: 'antigravity' }
           },
         },
-        pluginsDir,
-        ...(homeDir !== undefined ? { homeDir } : {}),
-        ...(disabled.length > 0 ? { disabledPlugins: disabled } : {}),
       })
       let receipt
       try {

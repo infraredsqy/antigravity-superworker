@@ -1,14 +1,18 @@
 /**
  * Shared sidecar plumbing for the plugin's glue surfaces (hooks + MCP): the discovery-file
- * candidate cascade, the pid liveness knock, and one loopback POST wrapper. One implementation
- * instead of the pair that used to live separately in `hooks/stop-bridge.mjs` and
- * `mcp/superworker-mcp.mjs` and had already drifted (token floor, timeout mechanism, error
- * semantics).
+ * candidate cascade, the pid liveness knock, and one loopback POST wrapper. The pid knock and the
+ * request transport are the sidecar's own shared seam (`sidecar-util.mjs`, `loopback-request.mjs`)
+ * re-exported here rather than a second spelling — the glue layer and the sidecar side answer to
+ * the one liveness rule and the one timeout-and-ceiling semantics, and the relative import rides
+ * the plugin tree's mirrored layout (both directories travel together in an install).
  */
-import http from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { loopbackRequest } from '../sidecars/superworker/loopback-request.mjs'
+
+/** The sidecar base utilities' own pid check, re-exported for the glue surfaces. */
+export { pidIsAlive } from '../sidecars/superworker/sidecar-util.mjs'
 
 /** Loopback POST timeout, applied unless the caller passes its own `timeoutMs`. */
 export const LOOPBACK_POST_TIMEOUT_MS = 5_000
@@ -59,16 +63,6 @@ export function discoveryCandidates({ fileName, directEnv = DISCOVERY_FILE_ENV, 
   return hosted === local ? [hosted] : [hosted, local]
 }
 
-/** The real pid check: a signal-less knock; `EPERM` counts as alive (a process we may not signal). */
-export function pidIsAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === 'EPERM'
-  }
-}
-
 /**
  * Send one loopback POST to a live sidecar route with `agent: false` so `HTTP_PROXY` /
  * `HTTPS_PROXY` / `NODE_USE_ENV_PROXY` are never consulted, and a bearer token attached.
@@ -76,45 +70,36 @@ export function pidIsAlive(pid) {
  * `null` when the body is not JSON). On a transport error or timeout it resolves
  * `{ ok: false, status: 0, body: null }` — unless `rejectOnError` is set, in which case the
  * error propagates (the MCP surface turns it into a tool error; the hooks fail open).
+ *
+ * The transport is the sidecar's shared loopback seam, so the call also carries the seam's own
+ * response ceiling (a body past the shared bound destroys the request instead of buffering it)
+ * and its timeout semantics — the glue layer's knocks are local answers, not downloads.
  */
 export function loopbackPost({ port, path, token, body, timeoutMs = LOOPBACK_POST_TIMEOUT_MS, rejectOnError = false }) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const payload = JSON.stringify(body)
-    const req = http.request(
-      {
-        host: '127.0.0.1',
-        port,
-        path,
-        method: 'POST',
-        agent: false,
-        headers: {
-          'content-type': 'application/json',
-          'content-length': Buffer.byteLength(payload),
-          authorization: `Bearer ${token}`,
-        },
-        timeout: timeoutMs,
+  return loopbackRequest(
+    { hostname: '127.0.0.1', port, path },
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
       },
-      (res) => {
-        const chunks = []
-        res.setEncoding('utf8')
-        res.on('data', (chunk) => chunks.push(chunk))
-        res.on('end', () => {
-          let json = null
-          try {
-            json = JSON.parse(chunks.join(''))
-          } catch {
-            json = null
-          }
-          resolvePromise({ ok: true, status: res.statusCode ?? 0, body: json })
-        })
-      },
-    )
-    req.on('timeout', () => req.destroy(new Error('sidecar request timed out')))
-    req.on('error', (error) => {
-      if (rejectOnError) rejectPromise(error)
-      else resolvePromise({ ok: false, status: 0, body: null })
-    })
-    req.write(payload)
-    req.end()
-  })
+      body: JSON.stringify(body),
+      timeoutMs,
+    },
+  ).then(
+    ({ status, text }) => {
+      let json = null
+      try {
+        json = JSON.parse(text)
+      } catch {
+        json = null
+      }
+      return { ok: true, status, body: json }
+    },
+    (error) => {
+      if (rejectOnError) throw error
+      return { ok: false, status: 0, body: null }
+    },
+  )
 }
