@@ -106,11 +106,11 @@ test('reverse DSH face: the sidecar drives a fake DSH door end to end; offline s
       assert.deepEqual(validate(await schemaOf('control-plane-response'), created.body), [])
     }
 
-    // ── a bare model word refuses by name and never reaches the door ──
+    // ── a bare model word rides verbatim: the DSH door resolves the word it receives ──
     const bare = await request(port, token, 'POST', '/dsh/sessions/create', { path: project, prompt: 'x', model: 'just-a-model' })
-    assert.equal(bare.body.ok, false)
-    assert.equal(bare.body.error, 'dsh_refused')
-    assert.equal(fake.state.opens.length, 1, 'the refused create opened no DSH session')
+    assert.equal(bare.body.ok, true, JSON.stringify(bare.body))
+    assert.equal(fake.state.opens.length, 2, 'the bare word opened a DSH session like any other model word')
+    assert.equal(fake.state.opens[1].model, 'just-a-model', 'the bare word rode the open verbatim')
 
     // ── removed cross-host verbs return 404 ──
     for (const removed of ['/dsh/sessions/wake', '/dsh/sessions/stop']) {

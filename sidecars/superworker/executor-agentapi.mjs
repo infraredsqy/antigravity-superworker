@@ -4,6 +4,7 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { AGENTAPI_FAULT_PREFIX } from './sidecar-faults.mjs'
+import { nonEmptyString } from './sidecar-util.mjs'
 
 /**
  * The default executor: the `agentapi` CLI the Antigravity host puts on a sidecar's PATH or
@@ -181,10 +182,6 @@ function runProcess(command, args, { cwd, env, timeoutMs } = {}) {
 
 function firstWords(result) {
   return result.error ? `: ${result.error.message}` : ''
-}
-
-function nonEmptyString(value) {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
 /**

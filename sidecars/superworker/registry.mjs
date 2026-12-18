@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { atomicWriteJson } from './atomic-write.mjs'
 
 /**
  * The sidecar's machine-local registries: the registered projects and the tracked sessions. Both
@@ -30,22 +30,9 @@ async function readJsonFile(file, fallback) {
   }
 }
 
-const writeQueues = new Map()
-
+/** Every registry write lands through the shared atomic JSON writer: one recipe, one per-file queue. */
 async function writeJsonFile(file, value) {
-  const previous = writeQueues.get(file) ?? Promise.resolve()
-  const current = previous.catch(() => {}).then(async () => {
-    await mkdir(dirname(file), { recursive: true })
-    const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
-    await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
-    await rename(tmp, file)
-  })
-  writeQueues.set(file, current)
-  try {
-    await current
-  } finally {
-    if (writeQueues.get(file) === current) writeQueues.delete(file)
-  }
+  await atomicWriteJson(file, value)
 }
 
 /**

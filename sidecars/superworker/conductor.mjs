@@ -1,10 +1,10 @@
-import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { readFile, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createDshAdapter } from './dsh-adapter.mjs'
 import { classifyFaultCode, isModelRequiredFailure } from './sidecar-faults.mjs'
 import { nowSeconds, projectKeyOf } from './registry.mjs'
+import { atomicWriteJson } from './atomic-write.mjs'
 
 /**
  * The sidecar's own Conductor: the autonomous road a machine without DSH runs one work line on.
@@ -479,10 +479,7 @@ export async function createConductor(options = {}) {
         sessions,
         startedAt: nowSeconds(),
       }
-      await mkdir(dirname(file), { recursive: true })
-      const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
-      await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
-      await rename(tmp, file)
+      await atomicWriteJson(file, record)
     })
     discoveryQueue = task
     try {

@@ -188,13 +188,14 @@ test('health and the five verbs ride the door with the bearer token and the pinn
     assert.equal(unnamed.ok, false)
     assert.equal(unnamed.code, 'model_required')
 
-    const calls = []
-    const counting = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]), calls })
+    const counting = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
     const bare = await counting.open({ cwd: 'C:/demo/project', prompt: 'go', model: 'just-a-model' })
-    assert.equal(bare.ok, false)
-    assert.equal(bare.code, 'verb-refused')
-    assert.match(bare.detail, /provider\/model/)
-    assert.deepEqual(calls, [], 'a bare model word never reaches the wire')
+    assert.equal(bare.ok, true, JSON.stringify(bare))
+    assert.deepEqual(
+      fake.state.opens[2],
+      { cwd: 'C:/demo/project', prompt: 'go', model: 'just-a-model' },
+      'a bare model word rides verbatim — the engine hands the host-keyed route unjudged, and the DSH door resolves the word it receives (a bare word opens on the host\'s own default provider)',
+    )
     assert.equal((await adapter.open({ prompt: 'go' })).code, 'verb-refused', 'open names no cwd')
     assert.equal((await adapter.open({ cwd: 'C:/demo/project', prompt: '   ' })).code, 'verb-refused', 'open carries no prompt')
     assert.equal(fake.state.refusals, 0, 'every carried call rode the door file token')

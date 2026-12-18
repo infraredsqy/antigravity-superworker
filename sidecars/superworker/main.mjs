@@ -1,16 +1,21 @@
 import { randomBytes } from 'node:crypto'
 import http from 'node:http'
-import { unlinkSync, readFileSync } from 'node:fs'
-import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { mkdir, readFile, stat } from 'node:fs/promises'
+import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SidecarRegistry, nowSeconds } from './registry.mjs'
 import { createConductor } from './conductor.mjs'
-import { createModelCatalogReader, createRequestHandler } from './control-plane.mjs'
+import { createModelCatalogReader } from './model-catalog.mjs'
+import { createRequestHandler } from './control-plane.mjs'
 import { createAgentApiExecutor } from './executor-agentapi.mjs'
 import { createUiGateway, readRequireExplicitModelPrefSync, serveUi } from './ui-gateway.mjs'
 import { DEFAULT_DISABLED_PLUGINS, disabledPluginsFromPrefs } from './ui-words.mjs'
+import { createDoorPublisher } from './door-publisher.mjs'
+import { LEGACY_DISCOVERY_KIND, UNIFIED_DOOR_KIND, SIDECAR_DOOR_HOST_WORD, resolveUnifiedDoorFile } from './door-convention.mjs'
+import { pidIsAlive } from './sidecar-util.mjs'
+
+export { resolveUnifiedDoorsDir, resolveUnifiedDoorFile } from './door-convention.mjs'
 
 /**
  * The superworker sidecar's entry: a loopback-only, per-process-token HTTP control plane. At start
@@ -44,39 +49,14 @@ import { DEFAULT_DISABLED_PLUGINS, disabledPluginsFromPrefs } from './ui-words.m
 const PLUGIN_NAME = 'antigravity-superworker'
 const PROTOCOL_VERSION = '1'
 const MAX_BODY_BYTES = 1_000_000
-const LEGACY_DISCOVERY_KIND = 'superworker-sidecar'
-const UNIFIED_DOOR_KIND = 'superworker-door'
-const DOOR_HOST_NAME = 'antigravity'
 const sidecarDir = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_VENDOR_ROOT = join(sidecarDir, 'vendor', 'superworker-core')
 const PACKAGE_ROOT = resolve(sidecarDir, '..', '..')
 
-function nonEmptyString(value) {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
-}
-
-function expandHomePath(raw, home) {
-  if (raw === '~') return home
-  if (raw.startsWith('~/') || raw.startsWith('~\\')) return join(home, raw.slice(2))
-  return raw
-}
-
 /**
- * Resolve the unified local host-door directory (`~/.superworker/doors/`):
- * `SW_DOORS_DIR` > `<SUPERWORKER_HOME_DIR>/.superworker/doors` > `<home>/.superworker/doors`.
+ * Resolve the unified local host-door directory (`~/.superworker/doors/`): the one convention in
+ * `door-convention.mjs`, re-exported here for the write side's callers.
  */
-export function resolveUnifiedDoorsDir(env = process.env) {
-  const home = nonEmptyString(env.HOME) ?? nonEmptyString(env.USERPROFILE) ?? homedir()
-  const doorsDir = nonEmptyString(env.SW_DOORS_DIR)
-  if (doorsDir !== null) return expandHomePath(doorsDir, home)
-  const swHome = nonEmptyString(env.SUPERWORKER_HOME_DIR)
-  const resolvedHome = swHome !== null ? expandHomePath(swHome, home) : home
-  return join(resolvedHome, '.superworker', 'doors')
-}
-
-export function resolveUnifiedDoorFile(env = process.env, pid = process.pid) {
-  return join(resolveUnifiedDoorsDir(env), `${DOOR_HOST_NAME}-${pid}.json`)
-}
 
 export function resolveConfig(env = process.env) {
   const dataDir = env.SW_SIDECAR_DATA_DIR ?? env.PLUGIN_DATA
@@ -95,55 +75,6 @@ export function resolveConfig(env = process.env) {
     executorScript: env.SW_SIDECAR_EXECUTOR_SCRIPT ?? null,
     vendorRoot: env.SW_SIDECAR_VENDOR_ROOT ?? DEFAULT_VENDOR_ROOT,
     stdinShutdown: env.SW_SIDECAR_STDIN_SHUTDOWN === '1',
-  }
-}
-
-function pidAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === 'EPERM'
-  }
-}
-
-async function writeDiscoveryFile(file, discovery) {
-  await mkdir(dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
-  await writeFile(tmp, `${JSON.stringify(discovery, null, 2)}\n`, 'utf8')
-  await rename(tmp, file)
-}
-
-async function removeOwnFile(file, token, expectedKind) {
-  let own = true
-  try {
-    const parsed = JSON.parse(await readFile(file, 'utf8'))
-    own = parsed?.pid === process.pid && parsed?.kind === expectedKind && parsed?.token === token
-  } catch {
-    own = true
-  }
-  if (!own) return false
-  try {
-    await unlink(file)
-  } catch {
-    /* already removed */
-  }
-  return true
-}
-
-function removeOwnFileSync(file, token, expectedKind) {
-  let own = true
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8'))
-    own = parsed?.pid === process.pid && parsed?.kind === expectedKind && parsed?.token === token
-  } catch {
-    own = true
-  }
-  if (!own) return
-  try {
-    unlinkSync(file)
-  } catch {
-    /* already removed */
   }
 }
 
@@ -320,7 +251,7 @@ async function main() {
   } catch {
     existing = null
   }
-  if (existing && typeof existing.pid === 'number' && existing.pid !== process.pid && pidAlive(existing.pid)) {
+  if (existing && typeof existing.pid === 'number' && existing.pid !== process.pid && pidIsAlive(existing.pid)) {
     process.stderr.write(`superworker sidecar: discovery file records a live process (pid ${existing.pid}); refusing to start\n`)
     process.exit(3)
   }
@@ -357,26 +288,24 @@ async function main() {
   let inboundEnabled = await readInboundDoorPref(config.dataDir)
   let discovery = null
   let unifiedDoor = null
-  let doorOps = Promise.resolve()
 
-  const writeBothDoors = async () => {
-    await writeDiscoveryFile(config.discoveryFile, discovery)
-    try {
-      await writeDiscoveryFile(config.unifiedDoorFile, unifiedDoor)
-    } catch (error) {
-      await removeOwnFile(config.discoveryFile, token, LEGACY_DISCOVERY_KIND)
-      throw error
-    }
-  }
+  /* The two doors' own publisher: the whole write/delete/toggle/cleanup lifecycle lives there,
+   * assembled here with this process's file paths and token. */
+  const doors = createDoorPublisher({
+    discoveryFile: config.discoveryFile,
+    unifiedDoorFile: config.unifiedDoorFile,
+    token,
+  })
 
-  const removeBothDoors = async () => {
-    await removeOwnFile(config.discoveryFile, token, LEGACY_DISCOVERY_KIND)
-    await removeOwnFile(config.unifiedDoorFile, token, UNIFIED_DOOR_KIND)
+  const setInboundDoor = (next) => {
+    inboundEnabled = next !== false
+    return doors.setInbound(inboundEnabled)
   }
 
   const shutdown = async (code = 0) => {
     if (shuttingDown) return
     shuttingDown = true
+    doors.markShuttingDown()
     server.close()
     try {
       await conduct.dispose()
@@ -389,23 +318,9 @@ async function main() {
       /* the UI road is already gone */
     }
     if (discovery !== null) {
-      await removeBothDoors()
+      await doors.removeBothDoors()
     }
     process.exit(code)
-  }
-  const setInboundDoor = (next) => {
-    const target = next !== false
-    inboundEnabled = target
-    const op = doorOps.then(async () => {
-      if (shuttingDown || discovery === null) return
-      if (inboundEnabled) {
-        await writeBothDoors()
-      } else {
-        await removeBothDoors()
-      }
-    })
-    doorOps = op.then(() => undefined, () => undefined)
-    return op
   }
 
   const modelsCatalogOf = createModelCatalogReader({ env: process.env, defaultModelOf })
@@ -445,15 +360,16 @@ async function main() {
   unifiedDoor = {
     kind: UNIFIED_DOOR_KIND,
     protocolVersion: config.protocolVersion,
-    host: DOOR_HOST_NAME,
+    host: SIDECAR_DOOR_HOST_WORD,
     pid: process.pid,
     address: config.host,
     port,
     token,
     startedAt,
   }
+  doors.setRecords({ discovery, unifiedDoor })
   if (inboundEnabled) {
-    await writeBothDoors()
+    await doors.writeBothDoors()
   }
   process.stderr.write(`${JSON.stringify({ event: 'ready', pid: process.pid, port, discovery: config.discoveryFile, unifiedDoor: config.unifiedDoorFile })}\n`)
   await conduct.publish({ port, host: config.host, token })
@@ -486,8 +402,7 @@ async function main() {
   process.on('SIGTERM', () => shutdown(0))
   process.on('exit', () => {
     if (discovery === null) return
-    removeOwnFileSync(config.discoveryFile, token, LEGACY_DISCOVERY_KIND)
-    removeOwnFileSync(config.unifiedDoorFile, token, UNIFIED_DOOR_KIND)
+    doors.removeBothDoorsSync()
   })
 }
 

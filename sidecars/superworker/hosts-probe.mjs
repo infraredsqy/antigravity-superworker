@@ -4,28 +4,20 @@
  */
 import { readdir, readFile } from 'node:fs/promises'
 import http from 'node:http'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   globalDoorsDir as defaultGlobalDoorsDir,
   legacyDshDoorsDir as defaultLegacyDshDoorsDir,
   sidecarDiscoveryPaths as defaultSidecarDiscoveryPaths,
 } from './vendor/superworker-core/dist/index.mjs'
+import { DOOR_TOKEN_MIN_LENGTH, SUPPORTED_DOOR_PROTOCOL_VERSIONS, UNIFIED_DOOR_KIND } from './door-convention.mjs'
+import { homeDirOf, nonEmptyString, pidIsAlive } from './sidecar-util.mjs'
 
 const PROBE_TIMEOUT_MS = 2000
 const MODELS_TIMEOUT_MS = 8000
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function pidIsAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === 'EPERM'
-  }
 }
 
 function loopbackGet(address, port, path, token, timeoutMs = PROBE_TIMEOUT_MS) {
@@ -57,10 +49,6 @@ function loopbackGet(address, port, path, token, timeoutMs = PROBE_TIMEOUT_MS) {
   })
 }
 
-function nonEmptyString(value) {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
-}
-
 function loopbackAddressOf(value) {
   const address = nonEmptyString(value)
   if (address === null) return null
@@ -76,9 +64,21 @@ async function readJsonSafe(filePath) {
   }
 }
 
+/**
+ * One door record's candidate shape, judged once. The kind, protocol version and token floor are
+ * the same words `dsh-adapter.mjs`'s `validateDoorRecord` judges — the shared convention module
+ * owns them — so a file that is not a door record is dropped here, before any pid knock or
+ * `/health` probe spends a round trip. `requireKind` names the kind one private directory holds
+ * (a DSH door dir, the sidecar discovery file); the shared unified directory holds only unified
+ * doors (`UNIFIED_DOOR_KIND`), so `null` still judges that one kind rather than accepting anything.
+ * `startedAt` stays orderable-tolerant (an unreadable moment orders last; only the door contract's
+ * own readers judge it a refusal) — routing never rides it.
+ */
 function candidateOf(record, requireKind, fallbackHost) {
   if (record === null) return null
-  if (requireKind !== null && record.kind !== requireKind) return null
+  const expectedKind = requireKind ?? UNIFIED_DOOR_KIND
+  if (record.kind !== expectedKind) return null
+  if (typeof record.protocolVersion !== 'string' || !SUPPORTED_DOOR_PROTOCOL_VERSIONS.has(record.protocolVersion)) return null
   const pid = record.pid
   const port = record.port
   const token = record.token
@@ -91,7 +91,7 @@ function candidateOf(record, requireKind, fallbackHost) {
     port < 1 ||
     port > 65_535 ||
     typeof token !== 'string' ||
-    token.length === 0
+    token.length < DOOR_TOKEN_MIN_LENGTH
   ) {
     return null
   }
@@ -277,7 +277,7 @@ export function createHostsProbe(paths = {}) {
 
   return {
     async discover(homeDir, env = process.env) {
-      const home = homeDir ?? nonEmptyString(env.HOME) ?? nonEmptyString(env.USERPROFILE) ?? homedir()
+      const home = homeDir ?? homeDirOf(env)
       const candidates = await collectCandidates(home, homeDir, env)
       const probed = (await Promise.all(candidates.map((candidate) => probeCandidate(candidate)))).filter(
         (item) => item !== null,

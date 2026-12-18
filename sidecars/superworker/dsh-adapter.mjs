@@ -1,7 +1,18 @@
-import http from 'node:http'
-import https from 'node:https'
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import {
+  DEFAULT_LOOPBACK_TIMEOUT_MS,
+  loopbackRequest,
+} from './loopback-request.mjs'
+import {
+  DSH_DOOR_HOST_WORD,
+  DSH_DOOR_KIND,
+  DOOR_TOKEN_MIN_LENGTH,
+  SUPPORTED_DOOR_PROTOCOL_VERSIONS,
+  UNIFIED_DOOR_KIND,
+  resolveUnifiedDoorsDir,
+} from './door-convention.mjs'
+import { homeDirOrNull, nonEmptyString, pidIsAlive } from './sidecar-util.mjs'
 
 /**
  * The DSH implementation of the harness adapter contract, as the inbound door spells it for the
@@ -28,9 +39,11 @@ import { join } from 'node:path'
  * The wire: every call is one loopback HTTP request bearing `Authorization: Bearer <token>` —
  * the door's own token, read from the door file, shared with nothing. `GET /health` answers the
  * door's own envelope, `GET /models` lists available models, and `POST /open` (`{ cwd, prompt,
- * model? }`) opens a session and returns its `sessionId`.
+ * model? }`) opens a session and returns its `sessionId`. The model word rides verbatim: the
+ * engine's route knob is host-keyed and unjudged (`provider/model` is one harness's spelling and
+ * a bare alias another's), and the DSH host is the one that resolves the word it receives.
  *
- * Every call rides `dshLoopbackRequest`: plain `node:http`, `agent: false`, one request one
+ * Every call rides the shared loopback seam: plain `node:http`, `agent: false`, one request one
  * socket. This is the line the proxy environment cannot cross — Node's HTTP client reads no proxy
  * variable, so a shell with `http_proxy` / `https_proxy` / `NODE_USE_ENV_PROXY=1` pointing
  * somewhere else still reaches the loopback listener directly; `fetch` would silently inherit
@@ -38,21 +51,11 @@ import { join } from 'node:path'
  * refused as `dsh-offline` with the road named — never hung on and never guessed.
  */
 
-/** Loopback calls are local answers, not downloads: two seconds is already generous. */
-export const DEFAULT_REQUEST_TIMEOUT_MS = 2000
+/** Loopback calls are local answers, not downloads: the seam's own default is already generous. */
+export const DEFAULT_REQUEST_TIMEOUT_MS = DEFAULT_LOOPBACK_TIMEOUT_MS
 
 /** Where the doors live under the DSH home: `<dshHome>/superworker/doors`. */
-const DOORS_DIR_SEGMENTS = ['.dsh', 'superworker', 'doors']
 const DSH_HOME_DOORS_SEGMENTS = ['superworker', 'doors']
-
-/** The contract's own door kind words and supported protocol versions. */
-const EXPECTED_DOOR_KIND = 'superworker-dsh-door'
-const UNIFIED_DOOR_KIND = 'superworker-door'
-const EXPECTED_UNIFIED_HOST = 'dsh'
-const SUPPORTED_PROTOCOL_VERSIONS = new Set(['1'])
-
-/** The bearer token's floor, as the door contract demands (a fresh door writes far more). */
-const DOOR_TOKEN_MIN_LENGTH = 16
 
 /**
  * The default machine seams: the real loopback request, the real file reads, and the real pid
@@ -63,17 +66,7 @@ export function defaultDshDeps() {
     request: dshLoopbackRequest,
     readText: (path) => readFile(path, 'utf8'),
     readdir: (dir) => readdir(dir),
-    pidIsAlive: defaultPidIsAlive,
-  }
-}
-
-/** The real pid check: a signal-less knock; `EPERM` counts as alive (a process we may not signal). */
-function defaultPidIsAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === 'EPERM'
+    pidIsAlive,
   }
 }
 
@@ -86,25 +79,15 @@ function defaultPidIsAlive(pid) {
  * with the setting's name, never a guessed road.
  */
 export function resolveDoorDiscoveryConfig(env = process.env) {
-  const doorFile = overrideOf(env.SW_DSH_DOOR_FILE)
+  const doorFile = nonEmptyString(env.SW_DSH_DOOR_FILE)
   if (doorFile !== null) return { doorFile }
-  const doorsDir = overrideOf(env.SW_DSH_DOORS_DIR)
+  const doorsDir = nonEmptyString(env.SW_DSH_DOORS_DIR)
   if (doorsDir !== null) return { doorsDir }
-  const dshHome = overrideOf(env.DSH_HOME)
+  const dshHome = nonEmptyString(env.DSH_HOME)
   if (dshHome !== null) return { doorsDir: join(dshHome, ...DSH_HOME_DOORS_SEGMENTS) }
-  const home = homeOf(env)
+  const home = homeDirOrNull(env)
   if (home === null) return null
-  return { doorsDir: join(home, ...DOORS_DIR_SEGMENTS) }
-}
-
-function overrideOf(value) {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
-}
-
-function homeOf(env) {
-  if (typeof env.HOME === 'string' && env.HOME.trim().length > 0) return env.HOME.trim()
-  if (typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim().length > 0) return env.USERPROFILE.trim()
-  return null
+  return { doorsDir: join(home, '.dsh', 'superworker', 'doors') }
 }
 
 /**
@@ -118,10 +101,10 @@ function homeOf(env) {
 export function validateDoorRecord(value, path) {
   const fail = (what) => ({ ok: false, detail: `the DSH door file at ${path} is not the contract's shape (${what})` })
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return fail('not an object')
-  const isLegacy = value.kind === EXPECTED_DOOR_KIND
+  const isLegacy = value.kind === DSH_DOOR_KIND
   const isUnified = value.kind === UNIFIED_DOOR_KIND
-  if (!isLegacy && !isUnified) return fail(`kind is not ${EXPECTED_DOOR_KIND} or ${UNIFIED_DOOR_KIND}`)
-  if (typeof value.protocolVersion !== 'string' || !SUPPORTED_PROTOCOL_VERSIONS.has(value.protocolVersion)) {
+  if (!isLegacy && !isUnified) return fail(`kind is not ${DSH_DOOR_KIND} or ${UNIFIED_DOOR_KIND}`)
+  if (typeof value.protocolVersion !== 'string' || !SUPPORTED_DOOR_PROTOCOL_VERSIONS.has(value.protocolVersion)) {
     return fail('protocolVersion is not a supported version')
   }
   if (!Number.isInteger(value.pid) || value.pid < 1) return fail('pid is not a positive integer')
@@ -141,7 +124,7 @@ export function validateDoorRecord(value, path) {
     if (value.host !== '127.0.0.1') return fail('host is not the loopback 127.0.0.1')
     loopbackAddress = value.host
   } else {
-    if (value.host !== EXPECTED_UNIFIED_HOST) return fail(`host is not ${EXPECTED_UNIFIED_HOST}`)
+    if (value.host !== DSH_DOOR_HOST_WORD) return fail(`host is not ${DSH_DOOR_HOST_WORD}`)
     if (value.address !== '127.0.0.1') return fail('address is not the loopback 127.0.0.1')
     loopbackAddress = value.address
   }
@@ -163,13 +146,12 @@ export function validateDoorRecord(value, path) {
   }
 }
 
-function unifiedDoorsDirOf(env) {
-  const swDoors = overrideOf(env.SW_DOORS_DIR)
-  if (swDoors !== null) return swDoors
-  const swHome = overrideOf(env.SUPERWORKER_HOME_DIR)
-  if (swHome !== null) return join(swHome, '.superworker', 'doors')
-  const home = homeOf(env)
-  return home === null ? null : join(home, '.superworker', 'doors')
+/**
+ * The default loopback HTTP(S) seam: the shared one-request-one-socket door in
+ * `loopback-request.mjs`, whose timeout and response-ceiling semantics are defined once there.
+ */
+export function dshLoopbackRequest(url, init = {}) {
+  return loopbackRequest(typeof url === 'string' ? { url } : url, init)
 }
 
 export async function discoverDshDoors(deps, env = process.env) {
@@ -188,8 +170,8 @@ export async function discoverDshDoors(deps, env = process.env) {
     for (const name of await listDoorFiles(deps, config.doorsDir)) {
       paths.push(join(config.doorsDir, name))
     }
-    const hasExplicitDshDir = overrideOf(env.SW_DSH_DOORS_DIR) !== null || overrideOf(env.DSH_HOME) !== null
-    const unifiedDir = hasExplicitDshDir ? null : unifiedDoorsDirOf(env)
+    const hasExplicitDshDir = nonEmptyString(env.SW_DSH_DOORS_DIR) !== null || nonEmptyString(env.DSH_HOME) !== null
+    const unifiedDir = hasExplicitDshDir ? null : resolveUnifiedDoorsDir(env)
     if (unifiedDir !== null && unifiedDir !== config.doorsDir) {
       for (const name of await listDoorFiles(deps, unifiedDir)) {
         paths.push(join(unifiedDir, name))
@@ -226,49 +208,8 @@ async function listDoorFiles(deps, doorsDir) {
 }
 
 /**
- * The default loopback HTTP(S) seam: plain `node:http` / `node:https`, `agent: false`, one request
- * one socket. This is the line the proxy environment cannot cross — Node's HTTP(S) client reads no
- * proxy variable, so a shell with `NODE_USE_ENV_PROXY=1` and an `https_proxy` pointing somewhere
- * else still reaches the loopback listener directly. `fetch` would not: its global dispatcher
- * honors those variables.
+ * One verb refusal, worded once: what was aimed where, and why it stopped.
  */
-export function dshLoopbackRequest(url, init = {}) {
-  const timeoutMs = init.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
-  const payload = init.body === undefined ? undefined : Buffer.from(init.body, 'utf8')
-  const parsed = typeof url === 'string' ? new URL(url) : url
-  const client = parsed.protocol === 'https:' ? https : http
-  return new Promise((resolve, reject) => {
-    const request = client.request(
-      parsed,
-      {
-        method: init.method ?? 'GET',
-        agent: false,
-        timeout: timeoutMs,
-        headers: {
-          ...(payload === undefined ? {} : { 'content-length': String(payload.length) }),
-          ...init.headers,
-        },
-      },
-      (response) => {
-        let text = ''
-        response.setEncoding('utf8')
-        response.on('data', (chunk) => {
-          text += chunk
-        })
-        response.on('end', () => resolve({ status: response.statusCode ?? 0, text }))
-        response.on('error', reject)
-      },
-    )
-    request.on('timeout', () => {
-      request.destroy(new Error(`loopback request timed out after ${timeoutMs}ms: ${url}`))
-    })
-    request.on('error', reject)
-    if (payload !== undefined) request.write(payload)
-    request.end()
-  })
-}
-
-/** One verb refusal, worded once: what was aimed where, and why it stopped. */
 function refusal(code, detail) {
   return { ok: false, code, detail }
 }
@@ -290,16 +231,16 @@ function unauthorizedDetail(door, route, status) {
 }
 
 /**
- * Judge one model hint: `provider/model` is the route spelling the engine carries; a bare word
- * names no provider anywhere on this road, and the caller of `open` is refused with the fix
- * instead of silently running the deployment default.
+ * Judge one model hint: the word rides to the door verbatim. The engine's `model` knob is
+ * host-keyed and deliberately unjudged — `provider/model` is one harness's spelling and a bare
+ * alias another's, and only the serving host knows its own — and the DSH door resolves the word
+ * it receives: a `provider/model` route splits at the DSH host, a bare word opens on the host's
+ * own default provider. Only a missing or blank word names no model at all.
  */
 function modelRouteOf(word) {
   const text = typeof word === 'string' ? word.trim() : ''
   if (text.length === 0) return { kind: 'none' }
-  const at = text.indexOf('/')
-  if (at > 0 && at < text.length - 1) return { kind: 'route', word: text }
-  return { kind: 'bare', word: text }
+  return { kind: 'route', word: text }
 }
 
 /**
@@ -442,20 +383,14 @@ export function createDshAdapter(deps = defaultDshDeps(), options = {}) {
 
     /**
      * Open the session that works one cell: one `/open` call carrying the workspace root, the
-     * first instruction and — when a full `provider/model` route is named — the route verbatim.
-     * The answer is the receipt the moment the door names the session id; the session is live in
-     * the DSH GUI from that answer on, which is the door road's whole point.
+     * first instruction and — when a model word is named — that word verbatim. The answer is the
+     * receipt the moment the door names the session id; the session is live in the DSH GUI from
+     * that answer on, which is the door road's whole point.
      */
     async open({ cwd, prompt, model } = {}) {
       if (typeof cwd !== 'string' || cwd.trim().length === 0) return refusal('verb-refused', 'open names no workspace root (cwd)')
       if (typeof prompt !== 'string' || prompt.trim().length === 0) return refusal('verb-refused', 'open carries no first instruction (prompt)')
       const route = modelRouteOf(model)
-      if (route.kind === 'bare') {
-        return refusal(
-          'verb-refused',
-          `the model hint "${route.word}" names no provider — pass the full provider/model route or none at all`,
-        )
-      }
       const body = { cwd, prompt }
       if (route.kind === 'route') body.model = route.word
       return doorCall('/open', { body: JSON.stringify(body) }, (parsed) => {
