@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { createMcpHandler } from '../mcp/superworker-mcp.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const MCP_ENTRY = join(REPO_ROOT, 'mcp', 'superworker-mcp.mjs')
@@ -78,13 +80,16 @@ test('superworker stdio MCP server handles handshake, help, cwd validation, work
 
   try {
     // 1. Handshake & tools/list
-    const initResp = await client.request('initialize', {
+  const initResp = await client.request('initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
       clientInfo: { name: 'test-client', version: '1.0.0' },
-    })
-    assert.equal(initResp.result.protocolVersion, '2025-03-26')
-    assert.equal(initResp.result.serverInfo.name, 'antigravity-superworker')
+  })
+  assert.equal(initResp.result.protocolVersion, '2025-03-26')
+  assert.equal(initResp.result.serverInfo.name, 'antigravity-superworker')
+  /* The MCP self-report is same-sourced with the plugin manifest's own version string. */
+  const manifest = JSON.parse(await readFile(join(REPO_ROOT, 'plugin.json'), 'utf8'))
+  assert.equal(initResp.result.serverInfo.version, manifest.version)
 
     client.notify('notifications/initialized')
 
@@ -157,5 +162,153 @@ test('superworker stdio MCP server handles handshake, help, cwd validation, work
     await client.close()
     await rm(home, { recursive: true, force: true })
     await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('MCP hosts runs without cwd, and advance/dispatch delegate to live local sidecar', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-sw-mcp-delegate-'))
+  const dataDir = join(dir, 'plugin_data', 'antigravity-superworker')
+  const project = join(dir, 'proj')
+  await mkdir(dataDir, { recursive: true })
+  await mkdir(project, { recursive: true })
+
+  const calls = []
+  const token = 'mcp-delegate-token-123456'
+  const server = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null
+      calls.push({ url: req.url, auth: req.headers.authorization, body })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, protocolVersion: '1', action: 'opened', plan: 'dispatch', host: 'antigravity', cycle: 'c1' }))
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+
+  const prevDiscovery = process.env.SW_SIDECAR_DISCOVERY_FILE
+  const discoveryFile = join(dataDir, 'sidecar-discovery.json')
+  try {
+    await writeFile(
+      discoveryFile,
+      JSON.stringify({
+        kind: 'superworker-sidecar',
+        plugin: 'antigravity-superworker',
+        protocolVersion: '1',
+        pid: process.pid,
+        port,
+        host: '127.0.0.1',
+        token,
+        startedAt: '2026-12-15T00:00:00Z',
+      }),
+      'utf8',
+    )
+    process.env.SW_SIDECAR_DISCOVERY_FILE = discoveryFile
+
+    const handle = createMcpHandler({ homeDir: dir })
+
+    const hostsRes = await handle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'superworker', arguments: { word: 'hosts', args: ['--json'] } },
+    })
+    assert.notEqual(hostsRes.result.isError, true)
+    assert.ok(hostsRes.result.content[0].text.includes('"hosts"'))
+
+    const advRes = await handle({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'superworker', arguments: { word: 'advance', args: ['--cycle', 'c1'], cwd: project } },
+    })
+    assert.notEqual(advRes.result.isError, true)
+    const conductCalls = calls.filter((c) => c.url.startsWith('/conduct/'))
+    assert.equal(conductCalls[0].url, '/conduct/advance')
+    assert.equal(conductCalls[0].auth, `Bearer ${token}`)
+    assert.deepEqual(conductCalls[0].body, { root: project, cycle: 'c1' })
+
+    const dispRes = await handle({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'superworker', arguments: { word: 'dispatch', args: ['c1', 'n1', '--model', 'flash', '--host', 'antigravity'], cwd: project } },
+    })
+    assert.notEqual(dispRes.result.isError, true)
+    const conductCalls2 = calls.filter((c) => c.url.startsWith('/conduct/'))
+    assert.equal(conductCalls2[1].url, '/conduct/dispatch')
+    assert.deepEqual(conductCalls2[1].body, { root: project, cycle: 'c1', node: 'n1', model: 'flash', host: 'antigravity' })
+  } finally {
+    if (prevDiscovery === undefined) delete process.env.SW_SIDECAR_DISCOVERY_FILE
+    else process.env.SW_SIDECAR_DISCOVERY_FILE = prevDiscovery
+    server.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('MCP conduct with explicit --cycle: the node positional survives, and the explicit cycle wins', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-sw-mcp-cycle-'))
+  const dataDir = join(dir, 'plugin_data', 'antigravity-superworker')
+  const project = join(dir, 'proj')
+  await mkdir(dataDir, { recursive: true })
+  await mkdir(project, { recursive: true })
+
+  const calls = []
+  const token = 'mcp-explicit-cycle-token-01'
+  const server = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null
+      calls.push({ url: req.url, body })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, action: 'settled', plan: 'dispatch', cycle: 'c1' }))
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+
+  const prevDiscovery = process.env.SW_SIDECAR_DISCOVERY_FILE
+  const discoveryFile = join(dataDir, 'sidecar-discovery.json')
+  try {
+    await writeFile(
+      discoveryFile,
+      JSON.stringify({ kind: 'superworker-sidecar', pid: process.pid, port, host: '127.0.0.1', token }),
+      'utf8',
+    )
+    process.env.SW_SIDECAR_DISCOVERY_FILE = discoveryFile
+
+    const handle = createMcpHandler({ homeDir: dir })
+
+    /* Two positionals plus an explicit --cycle: before the fix the node positional was mis-read
+       as positionals[0] — the cycle name — once the flag filled the cycle slot. */
+    const dispRes = await handle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'superworker', arguments: { word: 'dispatch', args: ['c1', 'n1', '--cycle', 'c1', '--model', 'flash'], cwd: project } },
+    })
+    assert.notEqual(dispRes.result.isError, true)
+    const conductCalls = calls.filter((c) => c.url.startsWith('/conduct/'))
+    assert.equal(conductCalls[0].url, '/conduct/dispatch')
+    assert.deepEqual(conductCalls[0].body, { root: project, cycle: 'c1', node: 'n1', model: 'flash' })
+
+    /* An advance positional cannot displace an explicit --cycle. */
+    const advRes = await handle({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'superworker', arguments: { word: 'advance', args: ['c2', '--cycle', 'c1'], cwd: project } },
+    })
+    assert.notEqual(advRes.result.isError, true)
+    const conductCalls2 = calls.filter((c) => c.url.startsWith('/conduct/'))
+    assert.equal(conductCalls2[1].url, '/conduct/advance')
+    assert.deepEqual(conductCalls2[1].body, { root: project, cycle: 'c1' })
+  } finally {
+    if (prevDiscovery === undefined) delete process.env.SW_SIDECAR_DISCOVERY_FILE
+    else process.env.SW_SIDECAR_DISCOVERY_FILE = prevDiscovery
+    server.close()
+    await rm(dir, { recursive: true, force: true })
   }
 })

@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises'
-import http from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isMainModule } from '../shared/cli.mjs'
+import { readValidatedJsonRecord } from '../shared/json-record.mjs'
+import { SIDECAR_TOKEN_MIN_LENGTH, discoveryCandidates, loopbackPost, pidIsAlive } from '../shared/sidecar.mjs'
 import { createHostsProbe } from '../sidecars/superworker/hosts-probe.mjs'
 
 const DEFAULT_VENDOR_ROOT = resolve(
@@ -16,7 +18,34 @@ const DEFAULT_VENDOR_ROOT = resolve(
 )
 
 const PROTOCOL_VERSION = '2025-03-26'
-const SERVER_INFO = { name: 'antigravity-superworker', version: '0.2.0' }
+
+/**
+ * The self-reported server version reads the plugin manifest's own `version` string, so the MCP
+ * handshake and plugin.json stay same-sourced across releases; the previous hard-coded copy
+ * drifted as soon as the manifest alone was bumped. Only the string is read — the manifest value
+ * itself is never written. Fallback: the last hard-coded version, when the manifest is missing.
+ */
+const PLUGIN_MANIFEST_FILE = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'plugin.json')
+const FALLBACK_SERVER_VERSION = '0.2.0'
+let serverVersion = FALLBACK_SERVER_VERSION
+try {
+  const manifest = JSON.parse(await readFile(PLUGIN_MANIFEST_FILE, 'utf8'))
+  if (typeof manifest?.version === 'string' && manifest.version.length > 0) serverVersion = manifest.version
+} catch {
+  /* manifest missing or unreadable: keep the fallback */
+}
+const SERVER_INFO = { name: 'antigravity-superworker', version: serverVersion }
+
+/** Sidecar-discovery record kind, and the conduct route timeout the MCP surface rides. */
+const SIDECAR_KIND = 'superworker-sidecar'
+const MCP_ROUTE_TIMEOUT_MS = 15_000
+
+/**
+ * Engine words answerable without a workspace cwd — the single source the tools/call gate
+ * consults. When the engine gains another host-independent word, add it here (one place)
+ * instead of a word comparison buried in the handler.
+ */
+const CWD_FREE_WORDS = new Set(['hosts'])
 
 export function argvOf(args = {}) {
   const word = typeof args.word === 'string' && args.word !== '' ? args.word : undefined
@@ -37,90 +66,30 @@ export function isHelpOnly(args = {}, argv = []) {
   return last === '--help' || last === '-h'
 }
 
-function pidIsAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === 'EPERM'
-  }
+function sidecarDiscoveryCandidates(env = process.env) {
+  return discoveryCandidates({ fileName: 'sidecar-discovery.json', env, moduleUrl: import.meta.url })
 }
 
-function sidecarDiscoveryCandidates(env = process.env, home = homedir()) {
-  if (typeof env.SW_SIDECAR_DISCOVERY_FILE === 'string' && env.SW_SIDECAR_DISCOVERY_FILE.length > 0) {
-    return [env.SW_SIDECAR_DISCOVERY_FILE]
-  }
-  if (typeof env.SW_SIDECAR_DATA_DIR === 'string' && env.SW_SIDECAR_DATA_DIR.length > 0) {
-    return [join(env.SW_SIDECAR_DATA_DIR, 'sidecar-discovery.json')]
-  }
-  if (typeof env.PLUGIN_DATA === 'string' && env.PLUGIN_DATA.length > 0) {
-    return [join(env.PLUGIN_DATA, 'sidecar-discovery.json')]
-  }
-  const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-  return [
-    join(home, '.gemini', 'antigravity', 'plugin_data', 'antigravity-superworker', 'sidecar-discovery.json'),
-    join(pluginRoot, 'data', 'sidecar-discovery.json'),
-  ]
-}
-
-async function discoverLiveSidecar(env = process.env, home = homedir()) {
-  for (const file of sidecarDiscoveryCandidates(env, home)) {
-    let parsed
-    try {
-      parsed = JSON.parse(await readFile(file, 'utf8'))
-    } catch {
-      continue
-    }
-    if (
-      parsed?.kind === 'superworker-sidecar'
-      && Number.isInteger(parsed?.pid) && parsed.pid >= 1 && pidIsAlive(parsed.pid)
-      && Number.isInteger(parsed?.port) && parsed.port >= 1 && parsed.port <= 65_535
-      && typeof parsed?.token === 'string' && parsed.token.length >= 16
-    ) {
+async function discoverLiveSidecar(env = process.env) {
+  for (const file of sidecarDiscoveryCandidates(env)) {
+    const record = await readValidatedJsonRecord(file, SIDECAR_KIND, (parsed) => {
+      if (!(Number.isInteger(parsed?.pid) && parsed.pid >= 1 && pidIsAlive(parsed.pid))) return null
+      if (!(Number.isInteger(parsed?.port) && parsed.port >= 1 && parsed.port <= 65_535)) return null
+      if (!(typeof parsed?.token === 'string' && parsed.token.length >= SIDECAR_TOKEN_MIN_LENGTH)) return null
       return { port: parsed.port, token: parsed.token }
-    }
+    })
+    if (record !== null) return record
   }
   return null
 }
 
-function loopbackPost(port, path, token, body) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const payload = JSON.stringify(body)
-    const req = http.request(
-      {
-        host: '127.0.0.1',
-        port,
-        path,
-        method: 'POST',
-        agent: false,
-        headers: {
-          'content-type': 'application/json',
-          'content-length': Buffer.byteLength(payload),
-          authorization: `Bearer ${token}`,
-        },
-        timeout: 15_000,
-      },
-      (res) => {
-        const chunks = []
-        res.setEncoding('utf8')
-        res.on('data', (chunk) => chunks.push(chunk))
-        res.on('end', () => {
-          try {
-            resolvePromise({ status: res.statusCode ?? 0, body: JSON.parse(chunks.join('')) })
-          } catch {
-            resolvePromise({ status: res.statusCode ?? 0, body: null })
-          }
-        })
-      },
-    )
-    req.on('timeout', () => req.destroy(new Error('sidecar request timed out')))
-    req.on('error', rejectPromise)
-    req.write(payload)
-    req.end()
-  })
-}
-
-function parseConductArgs(argv, word) {
+/**
+ * Parse the conduct words' command line. Explicit flags always win; positionals only backfill
+ * slots still unset — `dispatch` reads `<cycle> <node>` (cycle takes the first unconsumed
+ * positional, node the last unconsumed one), `advance` reads `<cycle>`. Positionals no slot can
+ * place come back as `unmatched` so the caller can warn instead of silently dropping them.
+ */
+export function parseConductArgs(argv, word) {
   const rest = argv.slice(1)
   const out = {}
   const positionals = []
@@ -156,21 +125,35 @@ function parseConductArgs(argv, word) {
       positionals.push(arg)
     }
   }
-  if (word === 'dispatch') {
-    if (out.node === undefined && positionals.length >= 1) {
-      if (positionals.length >= 2 && out.cycle === undefined) {
-        out.cycle = positionals[0]
-        out.node = positionals[1]
-      } else {
-        out.node = positionals[0]
-      }
+
+  const used = new Set()
+  const firstFree = () => {
+    for (let i = 0; i < positionals.length; i += 1) {
+      if (!used.has(i)) return i
     }
-  } else if (word === 'advance') {
-    if (out.cycle === undefined && positionals.length >= 1) {
-      out.cycle = positionals[0]
+    return -1
+  }
+  const lastFree = () => {
+    for (let i = positionals.length - 1; i >= 0; i -= 1) {
+      if (!used.has(i)) return i
+    }
+    return -1
+  }
+  const fill = (slot, index) => {
+    if (index >= 0) {
+      out[slot] = positionals[index]
+      used.add(index)
     }
   }
-  return { ...out, wantsJson, dryRun }
+  if (word === 'dispatch') {
+    if (out.cycle === undefined) fill('cycle', firstFree())
+    if (out.node === undefined) fill('node', lastFree())
+  } else if (word === 'advance') {
+    if (out.cycle === undefined) fill('cycle', firstFree())
+  }
+  const unmatched = positionals.filter((_value, index) => !used.has(index))
+
+  return { ...out, wantsJson, dryRun, unmatched }
 }
 
 export function toolDescriptionOf(engine) {
@@ -283,7 +266,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
       const toolArgs = params.arguments && typeof params.arguments === 'object' ? params.arguments : {}
       const argv = argvOf(toolArgs)
       const helpOnly = isHelpOnly(toolArgs, argv)
-      const noCwdNeeded = helpOnly || argv[0] === 'hosts'
+      const noCwdNeeded = helpOnly || CWD_FREE_WORDS.has(argv[0])
       const rawCwd = typeof toolArgs.cwd === 'string' ? toolArgs.cwd.trim() : ''
       const validCwd = rawCwd.length > 0 && isAbsolute(rawCwd)
 
@@ -296,8 +279,13 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
       try {
         if (!helpOnly && (argv[0] === 'advance' || argv[0] === 'dispatch')) {
           const parsed = parseConductArgs(argv, argv[0])
+          if (parsed.unmatched.length > 0) {
+            process.stderr.write(
+              `[superworker-mcp] ${argv[0]}: ignoring unplaced positional argument(s): ${parsed.unmatched.join(', ')}\n`,
+            )
+          }
           if (!parsed.dryRun) {
-            const sidecar = await discoverLiveSidecar(process.env, homeDir ?? homedir())
+            const sidecar = await discoverLiveSidecar(process.env)
             if (sidecar !== null) {
               const route = argv[0] === 'dispatch' ? '/conduct/dispatch' : '/conduct/advance'
               const payload = {
@@ -307,8 +295,15 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
                 ...(parsed.model ? { model: parsed.model } : {}),
                 ...(parsed.host ? { host: parsed.host } : {}),
               }
-              const res = await loopbackPost(sidecar.port, route, sidecar.token, payload)
-              if (res.status === 200 && res.body !== null) {
+              const res = await loopbackPost({
+                port: sidecar.port,
+                path: route,
+                token: sidecar.token,
+                body: payload,
+                timeoutMs: MCP_ROUTE_TIMEOUT_MS,
+                rejectOnError: true,
+              })
+              if (res.ok && res.status === 200 && res.body !== null) {
                 if (res.body.ok === true) {
                   const text = parsed.wantsJson
                     ? JSON.stringify(res.body, null, 2)
@@ -355,12 +350,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
   }
 }
 
-function isMainModule() {
-  if (!process.argv[1]) return false
-  return resolve(fileURLToPath(import.meta.url)).toLowerCase() === resolve(process.argv[1]).toLowerCase()
-}
-
-if (isMainModule()) {
+if (isMainModule(import.meta.url)) {
   const vendorRoot = process.env.SW_MCP_VENDOR_ROOT || DEFAULT_VENDOR_ROOT
   const handle = createMcpHandler({ vendorRoot })
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })

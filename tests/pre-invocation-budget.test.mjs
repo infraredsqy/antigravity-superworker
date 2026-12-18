@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { runHookCli } from './helpers/hook-cli.mjs'
 import { handlePreInvocationPayload, readBudgetConfig } from '../hooks/pre-invocation-budget.mjs'
 
 const HOOK_SCRIPT = fileURLToPath(new URL('../hooks/pre-invocation-budget.mjs', import.meta.url))
@@ -23,23 +23,6 @@ async function writeStopCallback(root) {
     JSON.stringify({ kind: 'superworker-stop-callback', port: 12345, path: '/stop', cookie: 'sw', token: 'tok' }),
     'utf8',
   )
-}
-
-function runHookCli(stdinText) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [HOOK_SCRIPT], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
-    let stdout = ''
-    child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (d) => {
-      stdout += d
-    })
-    child.on('error', reject)
-    child.on('close', (code) => resolve({ code, stdout }))
-    child.stdin.end(stdinText)
-  })
 }
 
 test('readBudgetConfig fails open on missing or malformed files', async () => {
@@ -102,11 +85,11 @@ test('handlePreInvocationPayload terminates with injectSteps when invocationNum 
     assert.match(decision.injectSteps[0].errorMessage.userMessage, /3\/3/)
 
     /* CLI smoke check: exits 0 with valid JSON on stdout even on malformed stdin, and terminates when exceeded. */
-    const badRes = await runHookCli('not json')
+    const badRes = await runHookCli(HOOK_SCRIPT, 'not json')
     assert.equal(badRes.code, 0)
     assert.deepEqual(JSON.parse(badRes.stdout), {})
 
-    const cliRes = await runHookCli(JSON.stringify({ cwd: root, conversationId: 'sw-sess-2', invocationNum: 4 }))
+    const cliRes = await runHookCli(HOOK_SCRIPT, JSON.stringify({ cwd: root, conversationId: 'sw-sess-2', invocationNum: 4 }))
     assert.equal(cliRes.code, 0)
     assert.equal(JSON.parse(cliRes.stdout).terminationBehavior, 'terminate')
   } finally {

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readValidatedJsonRecord } from '../shared/json-record.mjs'
+import { runIfMain, readStdinText } from '../shared/cli.mjs'
 
 const BUDGET_SEGMENTS = ['.superworker', 'meta', 'budget.json']
 const STOP_CALLBACK_SEGMENTS = ['.superworker', 'meta', 'stop-callback.json']
@@ -12,32 +13,19 @@ const EXPECTED_KIND = 'superworker-invocation-budget'
  */
 export async function readBudgetConfig(root) {
   if (typeof root !== 'string' || root.trim().length === 0) return null
-  const file = join(root, ...BUDGET_SEGMENTS)
-  let raw
-  try {
-    raw = await readFile(file, 'utf8')
-  } catch {
-    return null
-  }
-  let parsed
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object') return null
-  const { kind, maxInvocations, sessions, enforceAll } = parsed
-  if (kind !== EXPECTED_KIND) return null
-  if (typeof maxInvocations !== 'number' || !Number.isInteger(maxInvocations) || maxInvocations <= 0) return null
-  const sessionList = Array.isArray(sessions)
-    ? sessions.filter((id) => typeof id === 'string' && id.trim().length > 0)
-    : null
-  return {
-    kind,
-    maxInvocations,
-    sessions: sessionList,
-    enforceAll: enforceAll === true,
-  }
+  return readValidatedJsonRecord(join(root, ...BUDGET_SEGMENTS), EXPECTED_KIND, (parsed) => {
+    const { kind, maxInvocations, sessions, enforceAll } = parsed
+    if (typeof maxInvocations !== 'number' || !Number.isInteger(maxInvocations) || maxInvocations <= 0) return null
+    const sessionList = Array.isArray(sessions)
+      ? sessions.filter((id) => typeof id === 'string' && id.trim().length > 0)
+      : null
+    return {
+      kind,
+      maxInvocations,
+      sessions: sessionList,
+      enforceAll: enforceAll === true,
+    }
+  })
 }
 
 async function hasStopCallback(root) {
@@ -109,14 +97,6 @@ export async function handlePreInvocationPayload(payload) {
   return {}
 }
 
-async function readStdinText() {
-  const chunks = []
-  for await (const chunk of process.stdin) {
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks).toString('utf8')
-}
-
 async function main() {
   let output = {}
   try {
@@ -130,10 +110,4 @@ async function main() {
   }
 }
 
-const isCli =
-  typeof process.argv[1] === 'string' &&
-  resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase()
-
-if (isCli) {
-  main().then(() => process.exit(0), () => process.exit(0))
-}
+runIfMain(import.meta.url, main, { failOpen: true })

@@ -14,6 +14,7 @@ import { existsSync } from 'node:fs'
 import { cp, mkdir, readdir, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runIfMain } from '../shared/cli.mjs'
 
 export const SUPPORTED_LANGS = ['en', 'zh']
 
@@ -155,12 +156,4 @@ async function main() {
   console.log(`[sync-skills] synced ${result.synced.length} core skills (lang: ${result.lang}) -> ${skillsDir}`)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().then(
-    () => process.exit(0),
-    (error) => {
-      console.error(`[sync-skills] ${error.message}`)
-      process.exit(1)
-    },
-  )
-}
+runIfMain(import.meta.url, main, { label: 'sync-skills' })

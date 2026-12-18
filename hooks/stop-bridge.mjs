@@ -1,8 +1,6 @@
-import { readFile } from 'node:fs/promises'
-import http from 'node:http'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { runIfMain, readStdinText } from '../shared/cli.mjs'
+import { readValidatedJsonRecord } from '../shared/json-record.mjs'
+import { SIDECAR_TOKEN_MIN_LENGTH, discoveryCandidates, loopbackPost, pidIsAlive } from '../shared/sidecar.mjs'
 
 const DEFAULT_TIMEOUT_MS = 5_000
 
@@ -16,33 +14,16 @@ const CONDUCT_KIND = 'superworker-conduct-callback'
  * `<plugin>/data` — the same directory the sidecar's `resolveConfig` falls back to.
  */
 export function conductDiscoveryCandidates(env = process.env) {
-  if (typeof env.SW_CONDUCT_DISCOVERY_FILE === 'string' && env.SW_CONDUCT_DISCOVERY_FILE.length > 0) {
-    return [env.SW_CONDUCT_DISCOVERY_FILE]
-  }
-  if (typeof env.SW_SIDECAR_DATA_DIR === 'string' && env.SW_SIDECAR_DATA_DIR.length > 0) {
-    return [join(env.SW_SIDECAR_DATA_DIR, CONDUCT_DISCOVERY_FILE)]
-  }
-  if (typeof env.PLUGIN_DATA === 'string' && env.PLUGIN_DATA.length > 0) {
-    return [join(env.PLUGIN_DATA, CONDUCT_DISCOVERY_FILE)]
-  }
-  const home = env.HOME ?? env.USERPROFILE ?? homedir()
-  const hosted = join(home, '.gemini', 'antigravity', 'plugin_data', 'antigravity-superworker', CONDUCT_DISCOVERY_FILE)
-  const local = join(dirname(dirname(fileURLToPath(import.meta.url))), 'data', CONDUCT_DISCOVERY_FILE)
-  return hosted === local ? [hosted] : [hosted, local]
+  return discoveryCandidates({
+    fileName: CONDUCT_DISCOVERY_FILE,
+    directEnv: 'SW_CONDUCT_DISCOVERY_FILE',
+    env,
+    moduleUrl: import.meta.url,
+  })
 }
 
 export function conductDiscoveryFile(env = process.env) {
   return conductDiscoveryCandidates(env)[0]
-}
-
-/** The real pid check: a signal-less knock; `EPERM` counts as alive (a process we may not signal). */
-function pidIsAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === 'EPERM'
-  }
 }
 
 /**
@@ -52,77 +33,25 @@ function pidIsAlive(pid) {
  */
 export async function readConductDiscovery(file = conductDiscoveryFile(), deps = {}) {
   const alive = deps.pidIsAlive ?? pidIsAlive
-  let raw
-  try {
-    raw = await readFile(file, 'utf8')
-  } catch {
-    return null
-  }
-  let parsed
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object') return null
-  const { kind, host, port, path, auth, token, pid, sessions } = parsed
-  if (kind !== CONDUCT_KIND) return null
-  if (host !== '127.0.0.1') return null
-  if (typeof port !== 'number' || !Number.isInteger(port) || port <= 0 || port > 65_535) return null
-  if (typeof path !== 'string' || !path.startsWith('/')) return null
-  if (auth !== 'bearer') return null
-  if (typeof token !== 'string' || token.length === 0) return null
-  if (!Number.isInteger(pid) || pid < 1 || !alive(pid)) return null
-  if (!Array.isArray(sessions)) return null
-  return { kind, host, port, path, auth, token, pid, sessions: sessions.filter((id) => typeof id === 'string' && id.length > 0) }
+  return readValidatedJsonRecord(file, CONDUCT_KIND, (parsed) => {
+    const { kind, host, port, path, auth, token, pid, sessions } = parsed
+    if (host !== '127.0.0.1') return null
+    if (typeof port !== 'number' || !Number.isInteger(port) || port <= 0 || port > 65_535) return null
+    if (typeof path !== 'string' || !path.startsWith('/')) return null
+    if (auth !== 'bearer') return null
+    if (typeof token !== 'string' || token.length < SIDECAR_TOKEN_MIN_LENGTH) return null
+    if (!Number.isInteger(pid) || pid < 1 || !alive(pid)) return null
+    if (!Array.isArray(sessions)) return null
+    return { kind, host, port, path, auth, token, pid, sessions: sessions.filter((id) => typeof id === 'string' && id.length > 0) }
+  })
 }
 
 /**
- * Send one loopback POST with `agent: false` so `HTTP_PROXY` / `HTTPS_PROXY` / `NODE_USE_ENV_PROXY`
- * are never consulted.
+ * Send one knock to the conduct stop bridge — the shared loopback POST wrapper with the hook's
+ * own 5s default and fail-open error semantics (`{ ok: false, status: 0, body: null }`).
  */
 export function knockStopBridge(discovery, body, timeoutMs = DEFAULT_TIMEOUT_MS) {
-  return new Promise((resolvePromise) => {
-    const payload = JSON.stringify(body)
-    const req = http.request(
-      {
-        host: '127.0.0.1',
-        port: discovery.port,
-        path: discovery.path,
-        method: 'POST',
-        agent: false,
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(payload),
-          Authorization: `Bearer ${discovery.token}`,
-        },
-      },
-      (res) => {
-        let text = ''
-        res.setEncoding('utf8')
-        res.on('data', (chunk) => {
-          text += chunk
-        })
-        res.on('end', () => {
-          let json = null
-          try {
-            json = JSON.parse(text)
-          } catch {
-            json = null
-          }
-          resolvePromise({ ok: true, status: res.statusCode ?? 0, body: json })
-        })
-      },
-    )
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error('timeout'))
-    })
-    req.on('error', () => {
-      resolvePromise({ ok: false, status: 0, body: null })
-    })
-    req.write(payload)
-    req.end()
-  })
+  return loopbackPost({ port: discovery.port, path: discovery.path, token: discovery.token, body, timeoutMs })
 }
 
 /**
@@ -154,14 +83,6 @@ export async function handleStopPayload(payload, options = {}) {
   return []
 }
 
-async function readStdinText() {
-  const chunks = []
-  for await (const chunk of process.stdin) {
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks).toString('utf8')
-}
-
 async function main() {
   try {
     const raw = await readStdinText()
@@ -174,10 +95,4 @@ async function main() {
   }
 }
 
-const isCli =
-  typeof process.argv[1] === 'string' &&
-  resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase()
-
-if (isCli) {
-  main().then(() => process.exit(0), () => process.exit(0))
-}
+runIfMain(import.meta.url, main, { failOpen: true })

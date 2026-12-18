@@ -16,57 +16,24 @@
  * - `SW_UI_REPO_DIR`     the dsh-superworker checkout the build runs in
  *                        (default: the sibling checkout)
  */
-import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runBuild } from '../shared/build.mjs'
+import { runIfMain } from '../shared/cli.mjs'
+import { listFilesRecursive, sha256 } from '../shared/fsutil.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const uiRepoDir = resolve(process.env.SW_UI_REPO_DIR ?? join(repoRoot, '..', 'dsh-superworker'))
 const distDir = resolve(process.env.SW_UI_DIST_DIR ?? join(uiRepoDir, 'lib', 'standalone-ui'))
 const vendorRoot = resolve(process.env.SW_UI_VENDOR_DIR ?? join(repoRoot, 'sidecars', 'superworker', 'vendor', 'superworker-ui'))
 
-function sha256(bytes) {
-  return createHash('sha256').update(bytes).digest('hex')
-}
-
 async function buildUi() {
   const cmd = process.env.SW_UI_BUILD_CMD ?? 'npm run bundle:standalone-ui --silent'
-  console.log(`[sync-ui] building ${uiRepoDir}: ${cmd}`)
-  const run = await new Promise((resolvePromise) => {
-    const child = spawn(cmd, {
-      cwd: uiRepoDir,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      shell: true,
-    })
-    let out = ''
-    let err = ''
-    child.stdout.on('data', (chunk) => {
-      out += chunk
-    })
-    child.stderr.on('data', (chunk) => {
-      err += chunk
-    })
-    child.on('error', (error) => resolvePromise({ ok: false, out, err: String(error) }))
-    child.on('close', (code) => resolvePromise({ ok: code === 0, out, err }))
-  })
-  if (!run.ok) {
-    console.error(run.err.length > 2000 ? run.err.slice(-2000) : run.err)
-    throw new Error(`standalone UI build failed in ${uiRepoDir}`)
-  }
-}
-
-async function listFiles(dir, prefix = '') {
-  const entries = await readdir(dir, { withFileTypes: true })
-  const files = []
-  for (const entry of entries) {
-    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
-    if (entry.isDirectory()) files.push(...(await listFiles(join(dir, entry.name), rel)))
-    else files.push(rel)
-  }
-  return files.sort()
+  // The default command is one whole shell line (no separate args), so it rides the shell on
+  // every platform — the shared wrapper spawns it verbatim when `args` is empty.
+  const run = await runBuild({ label: 'sync-ui', cwd: uiRepoDir, command: cmd, shell: true })
+  if (!run.ok) throw new Error(`standalone UI build failed in ${uiRepoDir}`)
 }
 
 async function main() {
@@ -74,7 +41,7 @@ async function main() {
 
   await rm(vendorRoot, { recursive: true, force: true })
   await mkdir(vendorRoot, { recursive: true })
-  const names = await listFiles(distDir)
+  const names = await listFilesRecursive(distDir)
   if (names.length === 0) throw new Error(`standalone UI product is empty: ${distDir}`)
 
   const manifest = { name: 'superworker-ui', source: 'dsh-superworker/lib/standalone-ui', files: [] }
@@ -88,10 +55,4 @@ async function main() {
   console.log(`[sync-ui] inlined standalone UI: ${manifest.files.length} files -> ${vendorRoot}`)
 }
 
-main().then(
-  () => process.exit(0),
-  (error) => {
-    console.error(`[sync-ui] ${error.message}`)
-    process.exit(1)
-  },
-)
+runIfMain(import.meta.url, main, { label: 'sync-ui' })
