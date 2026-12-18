@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
-import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRecordReader } from '../sidecars/superworker/ui-reading.mjs'
+import { workspaceOf } from './helpers/workspace.mjs'
 
 /**
  * The record reading face: the five records, the session side and the directory-change version,
@@ -16,12 +16,14 @@ import { createRecordReader } from '../sidecars/superworker/ui-reading.mjs'
 
 const VENDOR_ROOT = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-core', import.meta.url))
 
-async function workspaceOf(root, name) {
-  const project = join(root, name)
-  await mkdir(project, { recursive: true })
-  const engine = open(project, { homeDir: join(root, `${name}-home`) })
-  await engine.ledger.init()
-  return { project, engine }
+/**
+ * A legacy tree: the `.pf` directory carrying the two marker files the engine's `init` lays down —
+ * the recognition mark the legacy judgement reads, stated once here instead of per case.
+ */
+async function makeLegacyWorkspace(dir) {
+  await mkdir(join(dir, '.pf'), { recursive: true })
+  await writeFile(join(dir, '.pf', '.gitignore'), '', 'utf8')
+  await writeFile(join(dir, '.pf', '.gitattributes'), '', 'utf8')
 }
 
 test('the five records read with their source states, and a legacy tree reads as legacy', async () => {
@@ -33,7 +35,14 @@ test('the five records read with their source states, and a legacy tree reads as
     await mkdir(bare, { recursive: true })
     const empty = await reader.reading(bare)
     assert.equal(empty.state, 'records')
-    assert.deepEqual(Object.values(empty.sources), ['missing', 'missing', 'missing', 'missing', 'missing'])
+    // The five sources judged by name, never by the record reader's key insertion order.
+    assert.deepEqual(empty.sources, {
+      nodes: 'missing',
+      cycles: 'missing',
+      instructions: 'missing',
+      issues: 'missing',
+      sparks: 'missing',
+    })
     assert.deepEqual(Object.keys(empty.nodes), [])
 
     // A record tree: nodes and cycles read from the engine's own writes.
@@ -55,7 +64,6 @@ test('the five records read with their source states, and a legacy tree reads as
 
     // An ill-shaped record sinks its own source alone; a bad node cell drops alone.
     const recordDir = join(project, '.superworker')
-    const { readFile } = await import('node:fs/promises')
     const ideas = JSON.parse(await readFile(join(recordDir, 'ideas.json'), 'utf8'))
     ideas.nodes.broken = 'not a node record'
     await writeFile(join(recordDir, 'ideas.json'), JSON.stringify(ideas), 'utf8')
@@ -67,15 +75,18 @@ test('the five records read with their source states, and a legacy tree reads as
     assert.equal(partial.sources.cycles, 'read')
 
     // The workspace whose records sit only in the older layer reads as legacy — and no file of that
-    // layer is opened to produce the empty collections. The recognition mark is the engine's own:
-    // a `.pf` directory carrying the two files `init` lays down.
+    // layer is opened to produce the empty collections.
     const legacy = join(root, 'old')
-    await mkdir(join(legacy, '.pf'), { recursive: true })
-    await writeFile(join(legacy, '.pf', '.gitignore'), '', 'utf8')
-    await writeFile(join(legacy, '.pf', '.gitattributes'), '', 'utf8')
+    await makeLegacyWorkspace(legacy)
     const legacyReading = await reader.reading(legacy)
     assert.equal(legacyReading.state, 'legacy')
-    assert.deepEqual(Object.values(legacyReading.sources), ['legacy', 'legacy', 'legacy', 'legacy', 'legacy'])
+    assert.deepEqual(legacyReading.sources, {
+      nodes: 'legacy',
+      cycles: 'legacy',
+      instructions: 'legacy',
+      issues: 'legacy',
+      sparks: 'legacy',
+    })
     assert.deepEqual(legacyReading.cycles, [])
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -87,7 +98,6 @@ test('retired instruction scopes drop at the one door records enter the reading'
   const reader = createRecordReader({ vendorRoot: VENDOR_ROOT })
   try {
     const { project } = await workspaceOf(root, 'scoped')
-    const { pathToFileURL } = await import('node:url')
     const storage = await import(pathToFileURL(join(VENDOR_ROOT, 'plugins', 'instruction', 'tools', 'storage.mjs')).href)
     const scopes = { valid: storage.VALID_SCOPES ?? [], retired: storage.RETIRED_SCOPES ?? [] }
     assert.ok(scopes.valid.length > 0, 'the plugin declares a scope vocabulary')
@@ -180,9 +190,7 @@ test('the version fingerprint moves with the records and stands still without th
 
     // The legacy judgement rides the fingerprint: a tree that migrates flips the number.
     const legacy = join(root, 'legacy')
-    await mkdir(join(legacy, '.pf'), { recursive: true })
-    await writeFile(join(legacy, '.pf', '.gitignore'), '', 'utf8')
-    await writeFile(join(legacy, '.pf', '.gitattributes'), '', 'utf8')
+    await makeLegacyWorkspace(legacy)
     const bare = await reader.version(join(root, 'nothing-here'))
     const legacyVersion = await reader.version(legacy)
     assert.notEqual(bare, legacyVersion)

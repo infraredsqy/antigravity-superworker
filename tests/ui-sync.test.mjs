@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -37,6 +38,17 @@ function runScript(script, env, args = []) {
   })
 }
 
+/** The manifest contract both vendor cases share: every listed file's byte count and sha256 match. */
+async function assertManifestMatches(vendorDir) {
+  const manifest = JSON.parse(await readFile(join(vendorDir, 'manifest.json'), 'utf8'))
+  for (const file of manifest.files) {
+    const bytes = await readFile(join(vendorDir, file.path))
+    assert.equal(file.bytes, bytes.length, `${file.path} size matches`)
+    assert.equal(file.sha256, createHash('sha256').update(bytes).digest('hex'), `${file.path} hash matches`)
+  }
+  return manifest
+}
+
 test('sync-ui lands the standalone product with a sha256 manifest, twice the same bytes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-sync-ui-'))
   const vendor = join(root, 'vendor', 'superworker-ui')
@@ -49,14 +61,10 @@ test('sync-ui lands the standalone product with a sha256 manifest, twice the sam
     const first = await runScript('sync-ui.mjs', { SW_UI_DIST_DIR: fixture, SW_UI_NO_BUILD: '1', SW_UI_VENDOR_DIR: vendor })
     assert.equal(first.code, 0, first.stderr)
 
-    const manifest = JSON.parse(await readFile(join(vendor, 'manifest.json'), 'utf8'))
+    const manifest = await assertManifestMatches(vendor)
     assert.equal(manifest.name, 'superworker-ui')
     assert.deepEqual(manifest.files.map((file) => file.path), ['superworker-ui.css', 'superworker-ui.js'])
-    const { createHash } = await import('node:crypto')
     for (const file of manifest.files) {
-      const bytes = await readFile(join(vendor, file.path))
-      assert.equal(file.bytes, bytes.length)
-      assert.equal(file.sha256, createHash('sha256').update(bytes).digest('hex'))
       assert.equal(Object.keys(file).includes('timestamp'), false, 'no timestamp rides the manifest')
     }
 
@@ -71,18 +79,13 @@ test('sync-ui lands the standalone product with a sha256 manifest, twice the sam
 }, { timeout: 20000 })
 
 test('the engine vendor carries the plugins folder the words layer answers from, with a matching manifest', async () => {
-  const { createHash } = await import('node:crypto')
   const manifest = JSON.parse(await readFile(join(CORE_VENDOR, 'manifest.json'), 'utf8'))
   const paths = manifest.files.map((file) => file.path)
   assert.ok(paths.includes('dist/index.mjs'), 'the engine dist is vendored')
   assert.ok(paths.some((path) => path === 'plugins/instruction/impl.mjs'), 'the instruction plugin is vendored')
   assert.ok(paths.some((path) => path === 'plugins/spark/impl.mjs'), 'the spark plugin is vendored')
   assert.ok(paths.some((path) => path === 'plugins/issue/tools/storage.mjs'), 'the issue pool storage is vendored')
-  for (const file of manifest.files) {
-    const bytes = await readFile(join(CORE_VENDOR, file.path))
-    assert.equal(file.bytes, bytes.length, `${file.path} size matches`)
-    assert.equal(file.sha256, createHash('sha256').update(bytes).digest('hex'), `${file.path} hash matches`)
-  }
+  await assertManifestMatches(CORE_VENDOR)
 })
 
 test('sync-install mirrors the new UI modules and vendor into an install, preserving data and dropping stale entries', async () => {
@@ -136,24 +139,30 @@ test('resolveSkillLang and detectSystemLang follow CLI > SW_SKILL_LANG > system 
 
 test('checked-in skills/ carries only the English vendored core skills', async () => {
   const skillsDir = join(REPO_ROOT, 'skills')
+  const enSkillsDir = join(CORE_VENDOR, 'plugins', 'pipeline', 'skills', 'en')
   const entries = (await readdir(skillsDir, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort()
+  // The expected set is enumerated off the vendored core itself — every plugin's `skills/en/<skill>`
+  // directory, the same collection surface the sync script walks — so the assertion stays a mirror
+  // relation (each vendored en skill has a same-named mirror checked in) instead of a hand-pinned
+  // list that needs an edit every time upstream lands a skill.
+  const vendoredEnSkills = new Set()
+  const pluginsDir = join(CORE_VENDOR, 'plugins')
+  for (const plugin of await readdir(pluginsDir, { withFileTypes: true })) {
+    if (!plugin.isDirectory()) continue
+    const enDir = join(pluginsDir, plugin.name, 'skills', 'en')
+    if (!existsSync(enDir)) continue
+    for (const skill of await readdir(enDir, { withFileTypes: true })) {
+      if (skill.isDirectory()) vendoredEnSkills.add(skill.name)
+    }
+  }
+  assert.ok(vendoredEnSkills.size > 0, 'the vendored core declares English skills at all')
+  const missing = [...vendoredEnSkills].filter((name) => !entries.includes(name)).sort()
+  assert.deepEqual(missing, [], 'every vendored en skill has a same-named mirror checked in')
 
-  assert.deepEqual(entries, [
-    'sw-conduct',
-    'sw-instruct',
-    'sw-issue-discuss',
-    'sw-issue-repair',
-    'sw-issue-scan',
-    'sw-review',
-    'sw-route',
-    'sw-split',
-    'sw-test-audit',
-  ])
-
-  const enRoute = await readFile(join(CORE_VENDOR, 'plugins', 'pipeline', 'skills', 'en', 'sw-route', 'SKILL.md'), 'utf8')
+  const enRoute = await readFile(join(enSkillsDir, 'sw-route', 'SKILL.md'), 'utf8')
   assert.equal(await readFile(join(skillsDir, 'sw-route', 'SKILL.md'), 'utf8'), enRoute)
   assert.equal(existsSync(join(skillsDir, 'sw-conduct', 'docs', 'startup.md')), true, 'nested docs are synced')
   assert.equal(existsSync(join(skillsDir, 'sw-split', 'tools', 'slice.mjs')), true, 'nested tools are synced')

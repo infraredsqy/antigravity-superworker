@@ -27,8 +27,17 @@ function startMcpClient(env = {}) {
 
   const rl = createInterface({ input: child.stdout, crlfDelay: Infinity })
   rl.on('line', (line) => {
-    if (!line.trim()) return
-    const msg = JSON.parse(line)
+    const text = line.trim()
+    if (!text) return
+    let msg
+    try {
+      msg = JSON.parse(text)
+    } catch {
+      /* A non-JSON stdout line is the regression signal itself: keep it in the stderr capture so a
+         timeout or failure names it, instead of a bare parse error crashing the whole test run. */
+      stderr += `[stdout non-JSON line] ${text}\n`
+      return
+    }
     const entry = pending.get(msg.id)
     if (entry) {
       pending.delete(msg.id)
@@ -73,91 +82,105 @@ function startMcpClient(env = {}) {
   return { request, notify, close, getStderr: () => stderr }
 }
 
-test('superworker stdio MCP server handles handshake, help, cwd validation, workspace init/dag list, and error exit codes', async () => {
+test('superworker stdio MCP server answers every scenario over one spawned client', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'ag-sw-mcp-home-'))
   const workspace = await mkdtemp(join(tmpdir(), 'ag-sw-mcp-ws-'))
   const client = startMcpClient({ HOME: home, USERPROFILE: home })
 
   try {
     // 1. Handshake & tools/list
-  const initResp = await client.request('initialize', {
-      protocolVersion: '2025-03-26',
-      capabilities: {},
-      clientInfo: { name: 'test-client', version: '1.0.0' },
-  })
-  assert.equal(initResp.result.protocolVersion, '2025-03-26')
-  assert.equal(initResp.result.serverInfo.name, 'antigravity-superworker')
-  /* The MCP self-report is same-sourced with the plugin manifest's own version string. */
-  const manifest = JSON.parse(await readFile(join(REPO_ROOT, 'plugin.json'), 'utf8'))
-  assert.equal(initResp.result.serverInfo.version, manifest.version)
+    await t.test('handshake: initialize, ping, and the one declared tool', async () => {
+      const initResp = await client.request('initialize', {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'test-client', version: '1.0.0' },
+      })
+      assert.equal(initResp.result.protocolVersion, '2025-03-26')
+      assert.equal(initResp.result.serverInfo.name, 'antigravity-superworker')
+      /* The MCP self-report is same-sourced with the plugin manifest's own version string. */
+      const manifest = JSON.parse(await readFile(join(REPO_ROOT, 'plugin.json'), 'utf8'))
+      assert.equal(initResp.result.serverInfo.version, manifest.version)
 
-    client.notify('notifications/initialized')
+      client.notify('notifications/initialized')
 
-    const pingResp = await client.request('ping')
-    assert.deepEqual(pingResp.result, {})
+      const pingResp = await client.request('ping')
+      assert.deepEqual(pingResp.result, {})
 
-    const listResp = await client.request('tools/list')
-    assert.equal(listResp.result.tools.length, 1)
-    const tool = listResp.result.tools[0]
-    assert.equal(tool.name, 'superworker')
-    assert.ok(tool.description.length > 0 && tool.description.length <= 450)
-    assert.deepEqual(Object.keys(tool.inputSchema.properties), ['word', 'args', 'help', 'cwd'])
-    assert.equal(tool.inputSchema.additionalProperties, false)
+      const listResp = await client.request('tools/list')
+      assert.equal(listResp.result.tools.length, 1)
+      const tool = listResp.result.tools[0]
+      assert.equal(tool.name, 'superworker')
+      assert.ok(tool.description.length > 0 && tool.description.length <= 450)
+      assert.deepEqual(Object.keys(tool.inputSchema.properties), ['word', 'args', 'help', 'cwd'])
+      assert.equal(tool.inputSchema.additionalProperties, false)
+    })
 
     // 2. Help index without cwd
-    const helpResp = await client.request('tools/call', {
-      name: 'superworker',
-      arguments: { help: true },
+    await t.test('help index answers without cwd', async () => {
+      const helpResp = await client.request('tools/call', {
+        name: 'superworker',
+        arguments: { help: true },
+      })
+      assert.notEqual(helpResp.result.isError, true)
+      assert.match(helpResp.result.content[0].text, /dag/i)
     })
-    assert.notEqual(helpResp.result.isError, true)
-    assert.match(helpResp.result.content[0].text, /dag/i)
 
     // 3. Exact command help page (`dag list --help`) without cwd
-    const dagHelpResp = await client.request('tools/call', {
-      name: 'superworker',
-      arguments: { word: 'dag', args: ['list'], help: true },
+    await t.test('exact command help page (dag list --help) answers without cwd', async () => {
+      const dagHelpResp = await client.request('tools/call', {
+        name: 'superworker',
+        arguments: { word: 'dag', args: ['list'], help: true },
+      })
+      assert.notEqual(dagHelpResp.result.isError, true)
+      assert.match(dagHelpResp.result.content[0].text, /dag list/i)
     })
-    assert.notEqual(dagHelpResp.result.isError, true)
-    assert.match(dagHelpResp.result.content[0].text, /dag list/i)
 
     // 4. Workspace-scoped command rejects missing or relative cwd
-    const missingCwdResp = await client.request('tools/call', {
-      name: 'superworker',
-      arguments: { word: 'dag', args: ['list'] },
-    })
-    assert.equal(missingCwdResp.result.isError, true)
-    assert.match(missingCwdResp.result.content[0].text, /cwd.*absolute/i)
+    await t.test('workspace-scoped command rejects missing or relative cwd', async () => {
+      const missingCwdResp = await client.request('tools/call', {
+        name: 'superworker',
+        arguments: { word: 'dag', args: ['list'] },
+      })
+      assert.equal(missingCwdResp.result.isError, true)
+      assert.match(missingCwdResp.result.content[0].text, /cwd.*absolute/i)
 
-    const relativeCwdResp = await client.request('tools/call', {
-      name: 'superworker',
-      arguments: { word: 'dag', args: ['list'], cwd: 'relative/path' },
+      const relativeCwdResp = await client.request('tools/call', {
+        name: 'superworker',
+        arguments: { word: 'dag', args: ['list'], cwd: 'relative/path' },
+      })
+      assert.equal(relativeCwdResp.result.isError, true)
+      assert.match(relativeCwdResp.result.content[0].text, /cwd.*absolute/i)
     })
-    assert.equal(relativeCwdResp.result.isError, true)
-    assert.match(relativeCwdResp.result.content[0].text, /cwd.*absolute/i)
 
     // 5. Workspace init & dag list with absolute cwd
-    const initWsResp = await client.request('tools/call', {
-      name: 'superworker',
-      arguments: { word: 'init', args: [], cwd: workspace },
-    })
-    assert.notEqual(initWsResp.result.isError, true, initWsResp.result.content[0].text)
-    assert.ok(existsSync(join(workspace, '.superworker')), '.superworker directory should be created')
+    await t.test('workspace init lands .superworker and dag list answers with an absolute cwd', async () => {
+      const initWsResp = await client.request('tools/call', {
+        name: 'superworker',
+        arguments: { word: 'init', args: [], cwd: workspace },
+      })
+      assert.notEqual(initWsResp.result.isError, true, initWsResp.result.content[0].text)
+      assert.ok(existsSync(join(workspace, '.superworker')), '.superworker directory should be created')
 
-    const dagListResp = await client.request('tools/call', {
-      name: 'superworker',
-      arguments: { word: 'dag', args: ['list'], cwd: workspace },
+      const dagListResp = await client.request('tools/call', {
+        name: 'superworker',
+        arguments: { word: 'dag', args: ['list'], cwd: workspace },
+      })
+      assert.notEqual(dagListResp.result.isError, true, dagListResp.result.content[0].text)
     })
-    assert.notEqual(dagListResp.result.isError, true, dagListResp.result.content[0].text)
 
     // 6. Invalid subcommand returns isError: true with exit code
-    const badCmdResp = await client.request('tools/call', {
-      name: 'superworker',
-      arguments: { word: 'dag', args: ['nonexistent-verb'], cwd: workspace },
+    await t.test('invalid subcommand returns isError with the exit code', async () => {
+      const badCmdResp = await client.request('tools/call', {
+        name: 'superworker',
+        arguments: { word: 'dag', args: ['nonexistent-verb'], cwd: workspace },
+      })
+      assert.equal(badCmdResp.result.isError, true)
+      assert.match(badCmdResp.result.content[0].text, /\(exit code \d+\)/)
     })
-    assert.equal(badCmdResp.result.isError, true)
-    assert.match(badCmdResp.result.content[0].text, /\(exit code \d+\)/)
 
-    assert.equal(client.getStderr(), '')
+    await t.test('the server stderr stays silent through every scenario', async () => {
+      assert.equal(client.getStderr(), '')
+    })
   } finally {
     await client.close()
     await rm(home, { recursive: true, force: true })

@@ -5,10 +5,60 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 const SHELL_PATH = fileURLToPath(new URL('../sidecars/superworker/shell.js', import.meta.url))
+const PANEL_ARTIFACT = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-ui/superworker-ui.js', import.meta.url))
 
-async function flushMicrotasks(rounds = 8) {
-  for (let i = 0; i < rounds; i += 1) {
-    await Promise.resolve()
+/**
+ * The fake host globals the sandbox mounts, hand-carried in one place: `DEFAULT_PREFS` and the
+ * `PANEL_PREF_FIELDS` map are the two tables the panel reads off `window.SuperworkerUI`. The real
+ * declaration lives in the vendored panel artifact (shell.js only reads it from there), and the
+ * smoke test at the bottom of this file keeps the field table honest against that declaration.
+ */
+const HOST_GLOBALS_FIXTURE = {
+  DEFAULT_PREFS: {
+    pinned: ['overview', 'nodes', 'issue'],
+    injectInstructions: true,
+    disabledPlugins: [],
+    guideSeen: false,
+    guideVersions: {},
+    inboundDoor: true,
+  },
+  /* The exported map still names the legacy view fields; DEFAULT_PREFS no longer holds them. */
+  PANEL_PREF_FIELDS: {
+    lastTab: 'lastTab',
+    pinnedTabs: 'pinnedTabs',
+    nodeMode: 'nodeMode',
+    mapLens: 'mapLens',
+    mapStyle: 'mapStyle',
+    overviewMode: 'overviewMode',
+    showArchived: 'showArchived',
+    showOtherStates: 'showOtherStates',
+    showClosedSparks: 'showClosedSparks',
+    injectInstructions: 'injectInstructions',
+    disabledPlugins: 'disabledPlugins',
+    guideSeen: 'guideSeen',
+    guideVersions: 'guideVersions',
+    configWidth: 'configWidth',
+    dispatchHost: 'dispatchHost',
+    inboundDoor: 'inboundDoor',
+    requireExplicitModel: 'requireExplicitModel',
+    antigravityLaunchCommand: 'antigravityLaunchCommand',
+    antigravityApprovalHandling: 'antigravityApprovalHandling',
+    checkUpdates: 'checkUpdates',
+    updateChannel: 'updateChannel',
+    updateDismissedVersion: 'updateDismissedVersion',
+  },
+}
+
+/**
+ * Let the pending promise chains settle through a few macrotask turns: each `setImmediate` hands
+ * the loop one full turn, so promises scheduled during earlier turns resolve before the next one
+ * runs. Still not a settlement guarantee — a deeper async hop added later can race past these
+ * turns — but it no longer bets on a fixed promise-chain depth the way a bare round of
+ * `Promise.resolve` awaits did.
+ */
+async function flushMicrotasks(turns = 8) {
+  for (let i = 0; i < turns; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve))
   }
 }
 
@@ -19,33 +69,8 @@ async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetch
 
   const windowObj = {
     SuperworkerUI: {
-      DEFAULT_PREFS: {
-        pinned: ['overview', 'nodes', 'issue'],
-        injectInstructions: true,
-        disabledPlugins: [],
-        guideSeen: false,
-        guideVersions: {},
-        inboundDoor: true,
-        ...defaultPrefs,
-      },
-      /* The exported map still names the legacy view fields; DEFAULT_PREFS no longer holds them. */
-      PANEL_PREF_FIELDS: {
-        lastTab: 'lastTab',
-        pinnedTabs: 'pinnedTabs',
-        nodeMode: 'nodeMode',
-        mapLens: 'mapLens',
-        overviewMode: 'overviewMode',
-        showArchived: 'showArchived',
-        showOtherStates: 'showOtherStates',
-        showClosedSparks: 'showClosedSparks',
-        injectInstructions: 'injectInstructions',
-        disabledPlugins: 'disabledPlugins',
-        guideSeen: 'guideSeen',
-        guideVersions: 'guideVersions',
-        configWidth: 'configWidth',
-        inboundDoor: 'inboundDoor',
-        ...prefFields,
-      },
+      DEFAULT_PREFS: { ...HOST_GLOBALS_FIXTURE.DEFAULT_PREFS, ...defaultPrefs },
+      PANEL_PREF_FIELDS: { ...HOST_GLOBALS_FIXTURE.PANEL_PREF_FIELDS, ...prefFields },
       NO_WINDOWS: { kind: 'none' },
       mountSuperworkerPanel(props) {
         mountedProps = props
@@ -123,6 +148,32 @@ function jsonResponse(status, body) {
   })
 }
 
+/**
+ * The default fetch stub the shell cases share: the fixed prefs document on GET, the workspaces
+ * listing (empty unless handed items), and 404 for everything else. `onPrefsPost` takes over the
+ * prefs POST road when a case needs its own answer, and `routes` names only the extra doors one
+ * case differs on — matched by exact path or path-with-query prefix. Each case declares its
+ * difference instead of re-handwriting the ladder.
+ */
+function defaultShellFetch({ prefsDoc = {}, prefsRevision = 1, workspacesItems = [], onPrefsPost, routes = {} } = {}) {
+  return (path, init) => {
+    if (path === '/api/ui/prefs') {
+      if (init && init.method === 'POST') {
+        return onPrefsPost ? onPrefsPost(init) : jsonResponse(200, { ok: true, doc: {}, revision: prefsRevision })
+      }
+      return jsonResponse(200, { ok: true, doc: prefsDoc, revision: prefsRevision })
+    }
+    if (path === '/api/ui/workspaces') {
+      return jsonResponse(200, { ok: true, items: workspacesItems })
+    }
+    const key = Object.keys(routes).find((route) => path === route || path.startsWith(`${route}?`))
+    if (key !== undefined) {
+      const answer = routes[key]
+      return typeof answer === 'function' ? answer(path, init) : Promise.resolve(answer)
+    }
+    return jsonResponse(404, { ok: false, error: 'not_found' })
+  }
+}
 test('workspaceSource handles async getWorkspaceUris, Windows file:///c%3A/... normalization, deduplication, and onWorkspaceChange', async (t) => {
   let changeListener = null
   const sandbox = await mountShellSandbox(t, {
@@ -130,20 +181,11 @@ test('workspaceSource handles async getWorkspaceUris, Windows file:///c%3A/... n
     onWorkspaceChange: (fn) => {
       changeListener = fn
     },
-    fetchImpl: (path) => {
-      if (path === '/api/ui/prefs') {
-        return jsonResponse(200, { ok: true, doc: {}, revision: 1 })
-      }
-      if (path === '/api/ui/workspaces') {
-        return jsonResponse(200, {
-          ok: true,
-          items: [
-            { path: 'C:\\Users\\demo\\dsh-superworker', title: 'dsh-superworker', sessionIds: ['s1'] },
-          ],
-        })
-      }
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+    fetchImpl: defaultShellFetch({
+      workspacesItems: [
+        { path: 'C:\\Users\\demo\\dsh-superworker', title: 'dsh-superworker', sessionIds: ['s1'] },
+      ],
+    }),
   })
 
   assert.ok(sandbox.mounted, 'panel mounted once workspaces arrived')
@@ -173,28 +215,19 @@ test('workspaceSource handles async getWorkspaceUris, Windows file:///c%3A/... n
 test('port write and open endpoints preserve Outcome code and detail on HTTP 200 refusals and map HTTP errors to tool-refused', async (t) => {
   const sandbox = await mountShellSandbox(t, {
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
-    fetchImpl: (path, init) => {
-      if (path === '/api/ui/prefs') {
-        return jsonResponse(200, { ok: true, doc: {}, revision: 1 })
-      }
-      if (path === '/api/ui/workspaces') {
-        return jsonResponse(200, { ok: true, items: [] })
-      }
-      if (path === '/api/ui/instruction') {
-        return jsonResponse(200, { ok: false, code: 'scope-unknown', detail: 'bad scope' })
-      }
-      if (path === '/api/ui/config') {
-        return jsonResponse(500, { ok: false, error: 'boom' })
-      }
-      if (path === '/api/ui/open') {
-        const body = JSON.parse(init.body)
-        if (body.kind === 'node') {
-          return jsonResponse(200, { ok: false, code: 'dispatch-refused', detail: 'no door' })
-        }
-        return jsonResponse(200, { ok: true, session: { id: 'sess-1' } })
-      }
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+    fetchImpl: defaultShellFetch({
+      routes: {
+        '/api/ui/instruction': jsonResponse(200, { ok: false, code: 'scope-unknown', detail: 'bad scope' }),
+        '/api/ui/config': jsonResponse(500, { ok: false, error: 'boom' }),
+        '/api/ui/open': (_path, init) => {
+          const body = JSON.parse(init.body)
+          if (body.kind === 'node') {
+            return jsonResponse(200, { ok: false, code: 'dispatch-refused', detail: 'no door' })
+          }
+          return jsonResponse(200, { ok: true, session: { id: 'sess-1' } })
+        },
+      },
+    }),
   })
 
   assert.ok(sandbox.mounted)
@@ -217,20 +250,12 @@ test('prefsSource keeps the last confirmed prefs while a write is unconfirmed an
   let confirmWrite = null
   const sandbox = await mountShellSandbox(t, {
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
-    fetchImpl: (path, init) => {
-      if (path === '/api/ui/prefs') {
-        if (init && init.method === 'POST') {
-          return new Promise((resolve) => {
-            confirmWrite = resolve
-          })
-        }
-        return jsonResponse(200, { ok: true, doc: { inboundDoor: true }, revision: 1 })
-      }
-      if (path === '/api/ui/workspaces') {
-        return jsonResponse(200, { ok: true, items: [] })
-      }
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+    fetchImpl: defaultShellFetch({
+      prefsDoc: { inboundDoor: true },
+      onPrefsPost: () => new Promise((resolve) => {
+        confirmWrite = resolve
+      }),
+    }),
   })
 
   assert.ok(sandbox.mounted)
@@ -265,18 +290,10 @@ test('prefsSource keeps the last confirmed prefs while a write is unconfirmed an
 test('a refused prefs write only sets refused and keeps the last confirmed prefs', async (t) => {
   const sandbox = await mountShellSandbox(t, {
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
-    fetchImpl: (path, init) => {
-      if (path === '/api/ui/prefs') {
-        if (init && init.method === 'POST') {
-          return jsonResponse(500, { ok: false, error: 'boom' })
-        }
-        return jsonResponse(200, { ok: true, doc: { inboundDoor: true }, revision: 1 })
-      }
-      if (path === '/api/ui/workspaces') {
-        return jsonResponse(200, { ok: true, items: [] })
-      }
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+    fetchImpl: defaultShellFetch({
+      prefsDoc: { inboundDoor: true },
+      onPrefsPost: () => jsonResponse(500, { ok: false, error: 'boom' }),
+    }),
   })
 
   assert.ok(sandbox.mounted)
@@ -293,30 +310,21 @@ test('a refused prefs write only sets refused and keeps the last confirmed prefs
 test('prefsSource ignores legacy view fields in the document and keeps the new UI defaults', async (t) => {
   const sandbox = await mountShellSandbox(t, {
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
-    fetchImpl: (path) => {
-      if (path === '/api/ui/prefs') {
-        return jsonResponse(200, {
-          ok: true,
-          doc: {
-            lastTab: 'nodes',
-            nodeMode: 'map',
-            overviewMode: 'detail',
-            mapLens: 'focus',
-            showArchived: true,
-            showOtherStates: true,
-            showClosedSparks: true,
-            configWidth: 1000,
-            inboundDoor: false,
-            disabledPlugins: ['issue'],
-          },
-          revision: 3,
-        })
-      }
-      if (path === '/api/ui/workspaces') {
-        return jsonResponse(200, { ok: true, items: [] })
-      }
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+    fetchImpl: defaultShellFetch({
+      prefsDoc: {
+        lastTab: 'nodes',
+        nodeMode: 'map',
+        overviewMode: 'detail',
+        mapLens: 'focus',
+        showArchived: true,
+        showOtherStates: true,
+        showClosedSparks: true,
+        configWidth: 1000,
+        inboundDoor: false,
+        disabledPlugins: ['issue'],
+      },
+      prefsRevision: 3,
+    }),
   })
 
   assert.ok(sandbox.mounted)
@@ -331,28 +339,14 @@ test('prefsSource maps document pinnedTabs to prefs.pinned on read and write, an
   const posted = []
   const sandbox = await mountShellSandbox(t, {
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
-    fetchImpl: (path, init) => {
-      if (path === '/api/ui/prefs') {
-        if (init && init.method === 'POST') {
-          const payload = JSON.parse(init.body)
-          posted.push(payload)
-          return jsonResponse(200, {
-            ok: true,
-            doc: { [payload.field]: payload.value },
-            revision: posted.length + 1,
-          })
-        }
-        return jsonResponse(200, {
-          ok: true,
-          doc: { pinnedTabs: ['overview', 'nodes', 'spark', 42, 'issue'] },
-          revision: 1,
-        })
-      }
-      if (path === '/api/ui/workspaces') {
-        return jsonResponse(200, { ok: true, items: [] })
-      }
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+    fetchImpl: defaultShellFetch({
+      prefsDoc: { pinnedTabs: ['overview', 'nodes', 'spark', 42, 'issue'] },
+      onPrefsPost: (init) => {
+        const payload = JSON.parse(init.body)
+        posted.push(payload)
+        return jsonResponse(200, { ok: true, doc: { [payload.field]: payload.value }, revision: posted.length + 1 })
+      },
+    }),
   })
 
   assert.ok(sandbox.mounted)
@@ -369,15 +363,7 @@ test('prefsSource maps document pinnedTabs to prefs.pinned on read and write, an
 
   const badSandbox = await mountShellSandbox(t, {
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
-    fetchImpl: (path) => {
-      if (path === '/api/ui/prefs') {
-        return jsonResponse(200, { ok: true, doc: { pinnedTabs: 'bad' }, revision: 1 })
-      }
-      if (path === '/api/ui/workspaces') {
-        return jsonResponse(200, { ok: true, items: [] })
-      }
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+    fetchImpl: defaultShellFetch({ prefsDoc: { pinnedTabs: 'bad' } }),
   })
   assert.ok(badSandbox.mounted)
   assert.deepEqual([...badSandbox.mounted.prefs.getSnapshot().prefs.pinned], ['overview', 'nodes', 'issue'])
@@ -388,20 +374,18 @@ test('shell wires openSession to window.sidecar.ui.toggleConversation and loads 
   const sandbox = await mountShellSandbox(t, {
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     toggleConversation: (id) => toggled.push(id),
-    fetchImpl: (path) => {
-      if (path === '/api/ui/prefs') return jsonResponse(200, { ok: true, doc: {}, revision: 0 })
-      if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })
-      if (path === '/api/ui/sessions') {
-        return jsonResponse(200, {
+    fetchImpl: defaultShellFetch({
+      prefsRevision: 0,
+      routes: {
+        '/api/ui/sessions': jsonResponse(200, {
           ok: true,
           sessions: {
             ids: ['conv-123'],
             byId: { 'conv-123': { id: 'conv-123', running: true, displayTitle: 'Test Session' } },
           },
-        })
-      }
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+        }),
+      },
+    }),
   })
 
   assert.ok(sandbox.mounted)
@@ -414,11 +398,7 @@ test('shell wires openSession to window.sidecar.ui.toggleConversation and loads 
 
   const noUiSandbox = await mountShellSandbox(t, {
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
-    fetchImpl: (path) => {
-      if (path === '/api/ui/prefs') return jsonResponse(200, { ok: true, doc: {}, revision: 0 })
-      if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+    fetchImpl: defaultShellFetch({ prefsRevision: 0 }),
   })
   assert.ok(noUiSandbox.mounted)
   assert.equal(noUiSandbox.mounted.openSession, undefined)
@@ -430,18 +410,13 @@ test('prefsSource preserves mapStyle default and round-trips glow/plain writes',
     defaultPrefs: { mapStyle: 'glow' },
     prefFields: { mapStyle: 'mapStyle' },
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
-    fetchImpl: (path, init) => {
-      if (path === '/api/ui/prefs') {
-        if (init && init.method === 'POST') {
-          const payload = JSON.parse(init.body)
-          posted.push(payload)
-          return jsonResponse(200, { ok: true, doc: { [payload.field]: payload.value }, revision: posted.length + 1 })
-        }
-        return jsonResponse(200, { ok: true, doc: {}, revision: 1 })
-      }
-      if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+    fetchImpl: defaultShellFetch({
+      onPrefsPost: (init) => {
+        const payload = JSON.parse(init.body)
+        posted.push(payload)
+        return jsonResponse(200, { ok: true, doc: { [payload.field]: payload.value }, revision: posted.length + 1 })
+      },
+    }),
   })
 
   assert.ok(sandbox.mounted)
@@ -468,11 +443,7 @@ test('shell syncs data-ds-dark-theme on body from computed host background polar
 
   await mountShellSandbox(t, {
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
-    fetchImpl: (path) => {
-      if (path === '/api/ui/prefs') return jsonResponse(200, { ok: true, doc: {}, revision: 0 })
-      if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+    fetchImpl: defaultShellFetch({ prefsRevision: 0 }),
     themeEnv: {
       documentProps: { body: bodyEl, documentElement: htmlEl, head: headEl },
       windowProps: {
@@ -506,36 +477,34 @@ test('port.watch awaits /api/ui/sessions before delivering frame so knownSession
   let releaseDelayedSessions = null
   const sandbox = await mountShellSandbox(t, {
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
-    fetchImpl: (path) => {
-      if (path === '/api/ui/prefs') return jsonResponse(200, { ok: true, doc: {}, revision: 0 })
-      if (path === '/api/ui/workspaces') return jsonResponse(200, { ok: true, items: [] })
-      if (path === '/api/ui/sessions') {
-        sessionsCalls += 1
-        if (sessionsCalls === 1) {
-          return jsonResponse(200, { ok: true, sessions: { ids: [], byId: {} } })
-        }
-        return new Promise((resolve) => {
-          releaseDelayedSessions = () => resolve({
-            status: 200,
-            text: () => Promise.resolve(JSON.stringify({
-              ok: true,
-              sessions: {
-                ids: ['conv-fresh'],
-                byId: { 'conv-fresh': { id: 'conv-fresh', running: true } },
-              },
-            })),
-          })
-        })
-      }
-      if (path.startsWith('/api/ui/frame')) {
-        return jsonResponse(200, {
+    fetchImpl: defaultShellFetch({
+      prefsRevision: 0,
+      routes: {
+        '/api/ui/frame': jsonResponse(200, {
           ok: true,
           version: 'v1',
           frame: { workspaceRoot: 'c:/Users/demo/dsh-superworker', at: 1, reading: { state: 'records' }, sessions: { notes: {} } },
-        })
-      }
-      return jsonResponse(404, { ok: false, error: 'not_found' })
-    },
+        }),
+        '/api/ui/sessions': () => {
+          sessionsCalls += 1
+          if (sessionsCalls === 1) {
+            return jsonResponse(200, { ok: true, sessions: { ids: [], byId: {} } })
+          }
+          return new Promise((resolve) => {
+            releaseDelayedSessions = () => resolve({
+              status: 200,
+              text: () => Promise.resolve(JSON.stringify({
+                ok: true,
+                sessions: {
+                  ids: ['conv-fresh'],
+                  byId: { 'conv-fresh': { id: 'conv-fresh', running: true } },
+                },
+              })),
+            })
+          })
+        },
+      },
+    }),
   })
 
   assert.ok(sandbox.mounted)
@@ -554,4 +523,17 @@ test('port.watch awaits /api/ui/sessions before delivering frame so knownSession
   assert.ok(deliveredFrame, 'frame delivered once refreshSessions settled')
   assert.equal(sandbox.mounted.knownSessions.has('conv-fresh'), true)
   assert.deepEqual([...sandbox.mounted.sessions.ids], ['conv-fresh'])
+})
+
+test('the sandbox host globals mirror the panel artifact: every PANEL_PREF_FIELDS key is carried', async () => {
+  const artifact = await readFile(PANEL_ARTIFACT, 'utf8')
+  const declared = artifact.match(/PANEL_PREF_FIELDS\s*=\s*\{([^}]*)\}/)
+  assert.ok(declared, 'the panel artifact declares its pref field table')
+  const keys = [...new Set([...declared[1].matchAll(/([A-Za-z0-9_]+)\s*:/g)].map((match) => match[1]))]
+  assert.ok(keys.length > 0, 'the declared table carries named fields')
+  assert.deepEqual(
+    Object.keys(HOST_GLOBALS_FIXTURE.PANEL_PREF_FIELDS).sort(),
+    keys.sort(),
+    'the hand-carried fixture names exactly the fields the real panel declares — the artifact moving means one edit here',
+  )
 })

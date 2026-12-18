@@ -1,32 +1,28 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
 import { createWordsFace } from '../sidecars/superworker/ui-words.mjs'
+import { createRecordReader } from '../sidecars/superworker/ui-reading.mjs'
+import { workspaceOf } from './helpers/workspace.mjs'
 
 /**
  * The record-write face, driven the way the panel drives it: every write composed here lands through
  * the engine's own words layer (the plugin's own locks and refusals), every settings read comes off
  * the engine's own chain — so the records a sidecar panel writes are byte-for-byte the records a
- * DSH panel writes, and nothing here touches `.superworker/` directly.
+ * DSH panel writes. Every on-record check reads back through the record reader (`createRecordReader`)
+ * — the same face the panel draws from — so nothing here opens `.superworker/` directly, for
+ * reading or for writing.
  */
 
 const VENDOR_ROOT = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-core', import.meta.url))
 
-async function workspaceOf(root, name) {
-  const project = join(root, name)
-  await mkdir(project, { recursive: true })
-  const engine = open(project, { homeDir: join(root, `${name}-home`) })
-  await engine.ledger.init()
-  return { project, engine }
-}
-
 test('instruction add/archive/revive/remove ride the words layer with the plugin judging the scope', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-instr-'))
   const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  const reader = createRecordReader({ vendorRoot: VENDOR_ROOT })
   try {
     const { project } = await workspaceOf(root, 'notes')
     const said = await words.instructionAdd(project, { text: 'keep the record whole', scope: 'global' })
@@ -40,25 +36,24 @@ test('instruction add/archive/revive/remove ride the words layer with the plugin
     assert.equal(empty.ok, false)
     assert.equal(empty.code, 'empty-text')
 
-    const recordDir = join(project, '.superworker')
-    const docOf = async () => JSON.parse(await readFile(join(recordDir, 'instructions.json'), 'utf8'))
-    const added = (await docOf()).instructions.find((entry) => entry.text === 'keep the record whole')
+    const instructionsOf = async () => (await reader.reading(project)).instructions
+    const added = (await instructionsOf()).find((entry) => entry.text === 'keep the record whole')
     assert.ok(added, 'the sentence is on the record')
     assert.equal(added.scope, 'global')
 
     const archived = await words.instructionWrite(project, 'archive', added.id)
     assert.equal(archived.ok, true)
-    const archivedEntry = (await docOf()).instructions.find((entry) => entry.id === added.id)
+    const archivedEntry = (await instructionsOf()).find((entry) => entry.id === added.id)
     assert.equal(archivedEntry.state, 'withdrawn', 'the panel archive is the record resolve')
 
     const revived = await words.instructionWrite(project, 'revive', added.id)
     assert.equal(revived.ok, true)
-    const revivedEntry = (await docOf()).instructions.find((entry) => entry.id === added.id)
+    const revivedEntry = (await instructionsOf()).find((entry) => entry.id === added.id)
     assert.notEqual(revivedEntry.state, 'withdrawn')
 
     const removed = await words.instructionWrite(project, 'remove', added.id)
     assert.equal(removed.ok, true)
-    assert.equal((await docOf()).instructions.some((entry) => entry.id === added.id), false, 'the removal takes the sentence with it')
+    assert.equal((await instructionsOf()).some((entry) => entry.id === added.id), false, 'the removal takes the sentence with it')
 
     const unknownVerb = await words.instructionWrite(project, 'explode', added.id)
     assert.equal(unknownVerb.ok, false)
@@ -71,6 +66,7 @@ test('instruction add/archive/revive/remove ride the words layer with the plugin
 test('spark add/drop round-trip through the pool with its note and its refusals', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-spark-'))
   const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  const reader = createRecordReader({ vendorRoot: VENDOR_ROOT })
   try {
     const { project } = await workspaceOf(root, 'pool')
     const noTitle = await words.sparkAdd(project, { title: '  ' })
@@ -80,16 +76,14 @@ test('spark add/drop round-trip through the pool with its note and its refusals'
     const said = await words.sparkAdd(project, { title: '--dash-opening idea', note: 'from the panel' })
     assert.equal(said.ok, true, `the park lands: ${said.detail ?? ''}`)
 
-    const { readFile } = await import('node:fs/promises')
-    const doc = JSON.parse(await readFile(join(project, '.superworker', 'sparks.json'), 'utf8'))
-    const spark = Object.values(doc.sparks)[0]
+    const sparksOf = async () => (await reader.reading(project)).sparks
+    const spark = Object.values(await sparksOf())[0]
     assert.equal(spark.title, '--dash-opening idea', 'a dash-opening title is still the positional argument')
     assert.equal(spark.note, 'from the panel')
 
     const dropped = await words.sparkDrop(project, spark.id)
     assert.equal(dropped.ok, true)
-    const reread = JSON.parse(await readFile(join(project, '.superworker', 'sparks.json'), 'utf8'))
-    assert.equal(reread.sparks[spark.id].status, 'dropped')
+    assert.equal((await sparksOf())[spark.id].status, 'dropped')
 
     const unknown = await words.sparkDrop(project, 'no-such-id')
     assert.equal(unknown.ok, false)
@@ -97,12 +91,10 @@ test('spark add/drop round-trip through the pool with its note and its refusals'
 
     const second = await words.sparkAdd(project, { title: 'finished outside the pipeline' })
     assert.equal(second.ok, true)
-    const afterSecond = JSON.parse(await readFile(join(project, '.superworker', 'sparks.json'), 'utf8'))
-    const secondSpark = Object.values(afterSecond.sparks).find((entry) => entry.title === 'finished outside the pipeline')
+    const secondSpark = Object.values(await sparksOf()).find((entry) => entry.title === 'finished outside the pipeline')
     const done = await words.sparkDone(project, secondSpark.id)
     assert.equal(done.ok, true)
-    const afterDone = JSON.parse(await readFile(join(project, '.superworker', 'sparks.json'), 'utf8'))
-    assert.equal(afterDone.sparks[secondSpark.id].status, 'done')
+    assert.equal((await sparksOf())[secondSpark.id].status, 'done')
     const unknownDone = await words.sparkDone(project, 'no-such-id')
     assert.equal(unknownDone.ok, false)
     assert.equal(unknownDone.code, 'tool-refused')
@@ -230,7 +222,6 @@ test('the knob declaration table carries options, layers and the declaring plugi
     assert.ok(declared.length > 0, 'plugin-declared knobs carry their folder')
     for (const [key, cell] of declared) {
       assert.ok(Array.isArray(cell.layers), `${key} names its layers`)
-      break
     }
   } finally {
     await rm(root, { recursive: true, force: true })

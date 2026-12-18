@@ -6,13 +6,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
 import { SidecarRegistry } from '../sidecars/superworker/registry.mjs'
 import { createUiGateway, readRequireExplicitModelPrefSync, serveUi } from '../sidecars/superworker/ui-gateway.mjs'
 import { THEME_STYLESHEET } from '../sidecars/superworker/ui-theme.mjs'
 import { announceFixtureSkip, loadFixtureValidator } from './helpers/cross-harness-fixtures.mjs'
 import { fakeExecutor as sharedFakeExecutor, fakeExecutorSource } from './helpers/fake-executor.mjs'
 import { MAIN_SCRIPT, startSidecar } from './helpers/sidecar-harness.mjs'
+import { workspaceOf } from './helpers/workspace.mjs'
 
 /**
  * The native Web UI's one protocol face: the two entry pages and the static half (the vendored
@@ -33,13 +33,9 @@ announceFixtureSkip()
 /** A scripted executor standing in for `agentapi`, handed straight to the doors: stop refused. */
 const fakeExecutor = () => sharedFakeExecutor({ stopSupported: false })
 
-async function workspaceOf(root, name) {
-  const project = join(root, name)
-  await mkdir(project, { recursive: true })
-  const engine = open(project, { homeDir: join(root, `${name}-home`) })
-  await engine.ledger.init()
-  return { project, engine }
-}
+/** One gateway.handle call with the answer parsed — the `{ status, body }` shape every API case reads. */
+const callGateway = (gateway, method, path, bodyText = '', search = new URLSearchParams()) =>
+  gateway.handle(method, path, search, bodyText, undefined).then((answer) => ({ status: answer.status, body: JSON.parse(answer.body) }))
 
 function httpGet(port, path, headers = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -115,7 +111,14 @@ test('the entry pages, the static half, and the theme bridge cover every token t
     assert.equal(JSON.parse(emptyRoot.body).ok, true)
     assert.equal(JSON.parse(emptyRoot.body).version, 'empty')
     assert.equal(JSON.parse(emptyRoot.body).frame.reading.state, 'records')
-    assert.deepEqual(Object.values(JSON.parse(emptyRoot.body).frame.reading.sources), ['missing', 'missing', 'missing', 'missing', 'missing'])
+    // The five sources judged by name, never by the record reader's key insertion order.
+    assert.deepEqual(JSON.parse(emptyRoot.body).frame.reading.sources, {
+      nodes: 'missing',
+      cycles: 'missing',
+      instructions: 'missing',
+      issues: 'missing',
+      sparks: 'missing',
+    })
     assert.deepEqual(JSON.parse(emptyRoot.body).frame.sessions.relayFaults, {})
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -129,8 +132,7 @@ test('the API face reads frames and workspaces, keeps preferences, and writes re
   const registry = new SidecarRegistry(dataDir)
   await registry.load()
   const gateway = createUiGateway({ vendorRoot: VENDOR_ROOT, dataDir, registry, executor })
-  const call = (method, path, bodyText = '', search = new URLSearchParams()) =>
-    gateway.handle(method, path, search, bodyText, undefined).then((answer) => ({ status: answer.status, body: JSON.parse(answer.body) }))
+  const call = callGateway.bind(null, gateway)
   try {
     const { project, engine } = await workspaceOf(root, 'live')
     const node = await engine.ledger.dag.add({ title: 'panel probe' })
@@ -303,7 +305,7 @@ test('a plain Node child boots the control plane and the UI on the loopback road
     if (!fallback.exited()) fallback.child.kill()
     await rm(fallbackRoot, { recursive: true, force: true })
   }
-}, { timeout: 20000 })
+})
 
 test('global config/preset endpoints accept empty root and workspaces discovers all AG projects', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-ag-projects-'))
@@ -370,8 +372,7 @@ test('global config/preset endpoints accept empty root and workspaces discovers 
     executor: fakeExecutor(),
     homeDir,
   })
-  const call = (method, path, bodyText = '', search = new URLSearchParams()) =>
-    gateway.handle(method, path, search, bodyText, undefined).then((answer) => ({ status: answer.status, body: JSON.parse(answer.body) }))
+  const call = callGateway.bind(null, gateway)
 
   try {
     const ws = await call('GET', '/api/ui/workspaces')
@@ -420,8 +421,7 @@ test('readRequireExplicitModelPrefSync defaults to true, reflects /api/ui/prefs 
     registry: null,
     executor: fakeExecutor(),
   })
-  const call = (method, path, bodyText = '') =>
-    gateway.handle(method, path, new URLSearchParams(), bodyText, undefined).then((answer) => ({ status: answer.status, body: JSON.parse(answer.body) }))
+  const call = callGateway.bind(null, gateway)
 
   try {
     assert.equal(readRequireExplicitModelPrefSync(dataDir), true)
@@ -586,7 +586,9 @@ test('concurrent POST /api/ui/prefs writes serialize cleanly without losing fiel
       postPref('requireExplicitModel', false),
     ])
     assert.equal(writes.every((body) => body.ok === true), true)
-    assert.deepEqual(writes.map((body) => body.revision), [1, 2, 3, 4])
+    // The serialization contract is four distinct consecutive revisions — the dispatch order
+    // Promise.all happens to take is not part of it.
+    assert.deepEqual(writes.map((body) => body.revision).sort((a, b) => a - b), [1, 2, 3, 4])
 
     const persisted = JSON.parse(await readFile(join(dataDir, 'ui-prefs.json'), 'utf8'))
     assert.equal(persisted.revision, 4)
