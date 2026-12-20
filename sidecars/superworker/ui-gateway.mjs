@@ -186,7 +186,28 @@ function runningFromRunState(runState) {
   return undefined
 }
 
-export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir, listConversations, modelsCatalogOf, onPrefWrite }) {
+/**
+ * The alive ids off one LS listing: the conversations whose run state names an agent at work right
+ * now, read with the same id and run-state chains the sessions answer reads, deduped. The caller
+ * hands the strict listing — `null` stays `null` (the host cannot say), a real answer folds to the
+ * ids it names. This is the judgement that turns the machine's runtime listing into the `alive`
+ * set the session sides carry.
+ */
+export function aliveIdsOfLsConversations(entries) {
+  if (!Array.isArray(entries)) return null
+  const ids = new Set()
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue
+    const conv = entry.conversation && typeof entry.conversation === 'object' ? entry.conversation : undefined
+    const id = nonEmptyText(entry.id) ?? nonEmptyText(entry.conversationId) ?? nonEmptyText(conv?.id)
+    if (id === undefined) continue
+    const runState = nonEmptyText(entry.state?.runState) ?? nonEmptyText(entry.runState) ?? nonEmptyText(conv?.state?.runState)
+    if (runningFromRunState(runState) === true) ids.add(id)
+  }
+  return [...ids]
+}
+
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir, listConversations, aliveOf, modelsCatalogOf, onPrefWrite }) {
   const projectsDir = agProjectsDir !== undefined
     ? agProjectsDir
     : homeDir !== undefined
@@ -198,7 +219,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
   /** The panel's own switches, as the engine-facing faces read them (the disabled-plugin list). */
   const prefsOf = async () => (await prefsDoc()).fields
 
-  const reader = createRecordReader({ vendorRoot })
+  const reader = createRecordReader({ vendorRoot, aliveOf })
   const words = createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf })
   const readModelsCatalog = typeof modelsCatalogOf === 'function'
     ? modelsCatalogOf

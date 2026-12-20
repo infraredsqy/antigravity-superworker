@@ -107,6 +107,82 @@ async function startControlPlane(handler) {
 /** The conductor verbs ride the shared loopback request, always as POSTs. */
 const httpPost = (port, token, path, body) => request(port, token, 'POST', path, body)
 
+/** One node's session note off the record tree, parsed — the file a dispatch lands its run entry in. */
+const sessionNoteOf = async (project, nodeId) =>
+  JSON.parse(await readFile(join(project, '.superworker', 'meta', 'sessions', `${nodeId}.json`), 'utf8'))
+
+test('a dispatch lands its run note with the real host word, and a reused session never lands twice', async (t) => {
+  const s = await sandbox(t)
+  const { id, first, second } = await twoLegLine(s.engine)
+
+  const started = await s.conduct.advance({ root: s.project, cycle: id })
+  assert.equal(started.ok, true)
+  const note = await sessionNoteOf(s.project, first.id)
+  assert.equal(note.v, 1)
+  assert.deepEqual(note.run.map((entry) => [entry.session, entry.host]), [['ag-1', 'antigravity']], 'the run note names this host, never a dsh fallback')
+  assert.ok(typeof note.run[0].at === 'string' && note.run[0].at.length > 0)
+
+  /* The carry from a judged round notes the next leg the same way. */
+  await s.engine.conductor.handoff({ cycle: id, node: first.id, status: 'completed', summary: 'first leg done' })
+  const judged = await s.conduct.stopNotice({ sessionId: 'ag-1', fullyIdle: true })
+  assert.equal(judged.action, 'settled')
+  const carried = await sessionNoteOf(s.project, second.id)
+  assert.deepEqual(carried.run.map((entry) => [entry.session, entry.host]), [['ag-2', 'antigravity']])
+
+  /* A rework that reuses the woken session adds nothing: the note keeps its one run entry. */
+  const waited = await s.conduct.stopNotice({ sessionId: 'ag-2', fullyIdle: true })
+  assert.equal(waited.action, 'wait')
+  const rework = await s.conduct.dispatchCell({ root: s.project, cycle: id, node: second.id, rework: true })
+  assert.equal(rework.ok, true)
+  assert.equal(rework.session, 'ag-2', 'the rework reuses the session that already ran a round')
+  const reused = await sessionNoteOf(s.project, second.id)
+  assert.deepEqual(reused.run.map((entry) => [entry.session, entry.host]), [['ag-2', 'antigravity']], 'no second entry for the same session')
+})
+
+test('a cross-host dispatch notes the target host word and lands no capability record of this host', async (t) => {
+  const door = await startFakeDshDoor({ pid: process.pid })
+  t.after(() => door.stop())
+  const doorFile = join(tmpdir(), `ag-sw-conduct-note-dsh-${process.pid}-${Date.now()}.json`)
+  await writeFile(doorFile, JSON.stringify(dshDoorRecord({ port: door.port() })), 'utf8')
+  t.after(() => rm(doorFile, { force: true }))
+
+  const s = await sandbox(t, { env: { SW_CONDUCT_HOST: 'dsh', SW_DSH_DOOR_FILE: doorFile } })
+  const { id, first } = await twoLegLine(s.engine)
+  const started = await s.conduct.advance({ root: s.project, cycle: id, model: 'deepseek/glm-5.3-flash' })
+  assert.equal(started.ok, true)
+  assert.equal(started.host, 'dsh')
+  const note = await sessionNoteOf(s.project, first.id)
+  assert.deepEqual(note.run.map((entry) => [entry.session, entry.host]), [['door-1', 'dsh']], 'the note names the host the session really opened on')
+  assert.equal(existsSync(join(s.project, '.superworker', 'meta', 'host.json')), false, 'a dsh road writes no antigravity capability record')
+})
+
+test('the capability record lands beside the first antigravity dispatch, and never claims a fork', async (t) => {
+  /* A fresh tree: the first dispatch states exactly what this host can do. */
+  const fresh = await sandbox(t)
+  const { id } = await twoLegLine(fresh.engine)
+  const capFile = join(fresh.project, '.superworker', 'meta', 'host.json')
+  assert.equal(existsSync(capFile), false)
+  await fresh.conduct.advance({ root: fresh.project, cycle: id })
+  assert.deepEqual(JSON.parse(await readFile(capFile, 'utf8')), { v: 1, host: 'antigravity', fork: false, compact: false })
+
+  /* A statement another host wrote stays on disk byte for byte: this side never overwrites a word it did not spell. */
+  const foreign = await sandbox(t)
+  const { id: foreignCycle } = await twoLegLine(foreign.engine)
+  const foreignFile = join(foreign.project, '.superworker', 'meta', 'host.json')
+  const foreignWords = `${JSON.stringify({ v: 1, host: 'dsh', fork: true, compact: true }, null, 2)}\n`
+  await writeFile(foreignFile, foreignWords, 'utf8')
+  await foreign.conduct.advance({ root: foreign.project, cycle: foreignCycle })
+  assert.equal(await readFile(foreignFile, 'utf8'), foreignWords, 'a dsh statement is never overwritten by this host')
+
+  /* A forged fork under this host's own word is corrected to what this host can really do. */
+  const forged = await sandbox(t)
+  const { id: forgedCycle } = await twoLegLine(forged.engine)
+  const forgedFile = join(forged.project, '.superworker', 'meta', 'host.json')
+  await writeFile(forgedFile, JSON.stringify({ v: 1, host: 'antigravity', fork: true }), 'utf8')
+  await forged.conduct.advance({ root: forged.project, cycle: forgedCycle })
+  assert.deepEqual(JSON.parse(await readFile(forgedFile, 'utf8')), { v: 1, host: 'antigravity', fork: false, compact: false }, 'a claimed fork this host cannot run is corrected, never preserved')
+})
+
 test('a two-leg line carries itself: the first round closes and the second leg opens', async (t) => {
   const s = await sandbox(t)
   const { id, first, second } = await twoLegLine(s.engine)

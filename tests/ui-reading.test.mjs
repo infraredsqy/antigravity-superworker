@@ -176,6 +176,34 @@ test('the session side reads notes verbatim, dispatch claims, and handed-in tick
   }
 })
 
+test('the session side carries the alive set the supplier states, and a host that cannot say reads as null', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-alive-'))
+  const reader = createRecordReader({ vendorRoot: VENDOR_ROOT, aliveOf: async () => ['live-1', '', 42, 'live-2'] })
+  try {
+    const { project } = await workspaceOf(root, 'alive')
+    const bare = join(root, 'bare')
+    await mkdir(bare, { recursive: true })
+
+    assert.deepEqual((await reader.sessions(project)).alive, ['live-1', 'live-2'], 'session ids only, deduped, in the order the supplier named them')
+    const empty = await reader.emptyFrame(bare)
+    assert.deepEqual(empty.sessions.alive, ['live-1', 'live-2'], 'a recordless workspace still carries the machine roster')
+
+    /* Anything that is not a real answer is "cannot say": never an empty set, which would call
+     * every known session gone. */
+    const cannotSay = [
+      ['a null answer', async () => null],
+      ['a non-array answer', async () => ({ ids: ['live-1'] })],
+      ['a throwing supplier', async () => { throw new Error('LS down') }],
+    ]
+    for (const [why, aliveOf] of cannotSay) {
+      const mute = createRecordReader({ vendorRoot: VENDOR_ROOT, aliveOf })
+      assert.equal((await mute.sessions(project)).alive, null, `${why} reads as null`)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('the version fingerprint moves with the records and stands still without them', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-ver-'))
   const reader = createRecordReader({ vendorRoot: VENDOR_ROOT })

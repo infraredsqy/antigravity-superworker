@@ -9,9 +9,9 @@ import { createConductor } from './conductor.mjs'
 import { createModelCatalogReader } from './model-catalog.mjs'
 import { createRequestHandler } from './control-plane.mjs'
 import { createAgentApiExecutor } from './executor-agentapi.mjs'
-import { createUiGateway, readRequireExplicitModelPrefSync, serveUi } from './ui-gateway.mjs'
+import { aliveIdsOfLsConversations, createUiGateway, readRequireExplicitModelPrefSync, serveUi } from './ui-gateway.mjs'
 import { booleanField, createUiPrefsStore, disabledPluginsFromPrefs } from './ui-prefs-store.mjs'
-import { listLsConversations } from './ls-conversations.mjs'
+import { listLsConversations, listLsConversationsStrict } from './ls-conversations.mjs'
 import { createDoorPublisher } from './door-publisher.mjs'
 import { LEGACY_DISCOVERY_KIND, UNIFIED_DOOR_KIND, SIDECAR_DOOR_HOST_WORD, resolveUnifiedDoorFile } from './door-convention.mjs'
 import { pidIsAlive } from './sidecar-util.mjs'
@@ -148,6 +148,10 @@ function uiGatewayOf(config, registry, executor, conduct, modelsCatalogOf, onPre
     /* The LS session listing arrives by injection: the assembly owns where a listing comes from,
      * and the gateway answers a registry-only snapshot when the LS env names nothing usable. */
     listConversations: () => listLsConversations(process.env),
+    /* The alive set rides the same LS road, told strictly: a listing that could not be read is an
+     * unknown, and the session sides carry an unknown as `null` — the panel's stranded judgement
+     * reads it as "cannot say", never as "every known session is gone". */
+    aliveOf: async () => aliveIdsOfLsConversations(await listLsConversationsStrict(process.env)),
   })
 }
 

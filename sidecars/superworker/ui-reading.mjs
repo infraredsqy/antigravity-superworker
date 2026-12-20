@@ -16,6 +16,11 @@ import { engineAt } from './ui-engine.mjs'
  * read off the shipped plugins' own storage modules (`declarationAt`), and the collections are
  * copied field-for-field with the one judge `readReading` applies.
  *
+ * The one cell this face does not read off the disk is `alive`: the sessions with an agent at work
+ * on this machine right now arrive through the injected `aliveOf` supplier, the way the DSH host
+ * reads its registry — and a host that cannot say answers `null`, which the panel reads as
+ * "cannot say", never as "every known session is gone".
+ *
  * The version snapshot is the directory-change face of the same read set: a fingerprint over exactly
  * the files the panel reads (the five records, the session notes, the dispatch claims, the handoff
  * tickets), valued by `mtime` and size. A client that polls this one cheap number knows when the
@@ -166,13 +171,30 @@ function collect(key, parsed, instructionScopes, into) {
  * The record reader of one vendor root: `reading` (the five records), `sessions` (the session side)
  * and `version` (the cheap change fingerprint) — the three reads a UI frame is made of.
  */
-export function createRecordReader({ vendorRoot }) {
+export function createRecordReader({ vendorRoot, aliveOf }) {
   const enginePromise = engineAt(vendorRoot)
   const poolWeightsPromise = declarationAt(vendorRoot, 'issue', (declared) => {
     const table = declared.SEVERITY_WEIGHTS
     return isWeights(table) ? { ...table } : null
   })
   const instructionScopesPromise = instructionScopesAt(vendorRoot)
+
+  /**
+   * The alive set the session sides carry, asked through the injected supplier at read time — the
+   * roster as of the moment the reading goes out, the same ask the DSH host makes of its registry.
+   * A supplier that names nothing usable — absent, throwing, a non-array answer — is a host that
+   * cannot say, and reads as `null`, never as "every session is gone".
+   */
+  const aliveIds = async () => {
+    if (typeof aliveOf !== 'function') return null
+    try {
+      const ids = await aliveOf()
+      if (!Array.isArray(ids)) return null
+      return ids.filter((id) => typeof id === 'string' && id.length > 0)
+    } catch {
+      return null
+    }
+  }
 
   const emptyReading = (root, state) => ({
     workspaceRoot: root,
@@ -200,7 +222,7 @@ export function createRecordReader({ vendorRoot }) {
       tickets: Object.create(null),
       relayFaults: Object.create(null),
       nodeConfigs: [],
-      alive: null,
+      alive: await aliveIds(),
     }
   }
 
@@ -361,7 +383,7 @@ export function createRecordReader({ vendorRoot }) {
         tickets,
         relayFaults,
         nodeConfigs,
-        alive: null,
+        alive: await aliveIds(),
       }
     },
 

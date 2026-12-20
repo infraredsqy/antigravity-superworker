@@ -8,7 +8,7 @@ import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SidecarRegistry } from '../sidecars/superworker/registry.mjs'
 import { createWordsFace } from '../sidecars/superworker/ui-words.mjs'
-import { createUiGateway, readRequireExplicitModelPrefSync, serveUi } from '../sidecars/superworker/ui-gateway.mjs'
+import { aliveIdsOfLsConversations, createUiGateway, readRequireExplicitModelPrefSync, serveUi } from '../sidecars/superworker/ui-gateway.mjs'
 import { THEME_STYLESHEET } from '../sidecars/superworker/ui-theme.mjs'
 import { announceFixtureSkip, loadFixtureValidator } from './helpers/cross-harness-fixtures.mjs'
 import { fakeExecutor as sharedFakeExecutor, fakeExecutorSource } from './helpers/fake-executor.mjs'
@@ -525,6 +525,42 @@ test('GET /api/ui/sessions merges LS conversations and registry sessions into Ov
       displayTitle: 'fix bug',
       updatedAt: '2026-12-15T09:30:00Z',
     })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('the alive set rides the session side: the listing judge, and the frame answer', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-alive-'))
+  try {
+    /* The judge: only conversations the run state names at work, ids deduped; null stays null. */
+    assert.equal(aliveIdsOfLsConversations(null), null, 'a strict listing that could not be read is cannot-say')
+    assert.deepEqual(aliveIdsOfLsConversations([
+      null,
+      { id: 'run-1', state: { runState: 'RUN_STATE_RUNNING' } },
+      { id: 'idle-1', state: { runState: 'RUN_STATE_IDLE' } },
+      { conversationId: 'run-2', runState: 'RUN_STATE_RUNNING' },
+      { conversation: { id: 'run-3', state: { runState: 'run_state_cancelling' } } },
+      { id: 'run-1', state: { runState: 'RUN_STATE_RUNNING' } },
+      { state: { runState: 'RUN_STATE_RUNNING' } },
+    ]), ['run-1', 'run-2', 'run-3'])
+
+    /* The frame: the injected supplier's answer is what the session side carries. */
+    const { project } = await workspaceOf(root, 'framed')
+    const gateway = createUiGateway({
+      vendorRoot: VENDOR_ROOT,
+      dataDir: join(root, 'data'),
+      registry: null,
+      executor: fakeExecutor(),
+      aliveOf: async () => ['run-1'],
+    })
+    const frame = await callGateway(gateway, 'GET', '/api/ui/frame', '', new URLSearchParams({ root: project }))
+    assert.deepEqual(frame.body.frame.sessions.alive, ['run-1'])
+
+    /* No supplier, no claim: the frame says the host cannot say. */
+    const mute = createUiGateway({ vendorRoot: VENDOR_ROOT, dataDir: join(root, 'data'), registry: null, executor: fakeExecutor() })
+    const plain = await callGateway(mute, 'GET', '/api/ui/frame', '', new URLSearchParams({ root: project }))
+    assert.equal(plain.body.frame.sessions.alive, null)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

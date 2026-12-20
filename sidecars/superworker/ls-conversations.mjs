@@ -9,8 +9,11 @@ import { parseLsAddressEnv } from './model-catalog.mjs'
  * token off `ANTIGRAVITY_CSRF_TOKEN`. A host integration, kept apart from both protocol faces:
  * the UI gateway and the control plane consume it injected, never re-spelled.
  *
- * Every failure degrades to an empty listing — the registry-only snapshot the gateway merges
- * beside it — so an absent or refusing LS never fails a session read.
+ * Two spellings, one road. The strict listing answers the conversations array only when the LS
+ * really answered: an unconfigured address, a refusing or silent LS, an unusable answer shape all
+ * read as `null`, the honest "cannot say" a caller must never read as "no conversations". The
+ * lenient listing folds every such answer into `[]` — the registry-only snapshot the gateway
+ * merges beside it — so an absent or refusing LS never fails a session read.
  */
 
 /** The listing's response ceiling: the same local-answer bound the shared loopback seam states. */
@@ -88,15 +91,11 @@ function lsListConversationsCall({ hostname, port, useTls, csrfToken, timeoutMs 
   })
 }
 
-/**
- * The LS conversations of this machine, read off the sidecar's own environment: the address and
- * token env vars when they name a usable loopback LS, probed scheme by scheme, `[]` when nothing
- * answers.
- */
-export async function listLsConversations(env = process.env) {
+/** The LS conversations of this machine when the LS answered. `null` when nothing usable was read. */
+export async function listLsConversationsStrict(env = process.env) {
   const parsed = parseLsAddressEnv(env.ANTIGRAVITY_LS_ADDRESS)
   const csrfToken = typeof env.ANTIGRAVITY_CSRF_TOKEN === 'string' ? env.ANTIGRAVITY_CSRF_TOKEN.trim() : ''
-  if (parsed === null || csrfToken.length === 0 || /\s/.test(csrfToken)) return []
+  if (parsed === null || csrfToken.length === 0 || /\s/.test(csrfToken)) return null
   const schemes = parsed.useTls !== undefined ? [parsed.useTls] : [false, true]
   for (const useTls of schemes) {
     try {
@@ -106,10 +105,19 @@ export async function listLsConversations(env = process.env) {
         useTls,
         csrfToken,
       })
-      return Array.isArray(resp?.conversations) ? resp.conversations : []
+      return Array.isArray(resp?.conversations) ? resp.conversations : null
     } catch {
-      /* Try next scheme or degrade to registry-only snapshot. */
+      /* Try the next scheme; an LS that never answers names no listing. */
     }
   }
-  return []
+  return null
+}
+
+/**
+ * The LS conversations of this machine, read off the sidecar's own environment: the address and
+ * token env vars when they name a usable loopback LS, probed scheme by scheme, `[]` when nothing
+ * answers.
+ */
+export async function listLsConversations(env = process.env) {
+  return (await listLsConversationsStrict(env)) ?? []
 }

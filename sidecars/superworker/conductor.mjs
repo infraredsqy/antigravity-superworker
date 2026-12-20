@@ -54,6 +54,15 @@ import { atomicWriteJson } from './atomic-write.mjs'
  * through the sidecar's executor (`executor-agentapi.mjs`); `dsh` opens it through the DSH inbound
  * door (`dsh-adapter.mjs`), the same road the reverse face already speaks. `SW_CONDUCT_HOST` wins over
  * `<dataDir>/conductor.json` (`{ "host": "dsh" }`), and one call's own `host` wins over both.
+ *
+ * Session notes ride the dispatch: the moment the engine lands a session on a node, that node's
+ * `meta/sessions/<node>.json` gains the run entry with the session's real host word (`antigravity`
+ * here, the target host's own word on a cross-host road) — the same note the host that minted a
+ * session writes — so the panel can walk from a node to the conversation that runs it. Beside the
+ * first line this process drives on a workspace it also lands `meta/host.json`, this host's honest
+ * capability statement (`fork: false`, `compact: false`), so the preflight and the review plugins
+ * read a statement instead of guessing from an absence; a statement another host wrote stays on
+ * disk, and nothing this side writes ever claims a fork it cannot run.
  */
 
 /** The two host words this knob takes; the engine's own vocabulary, not a second spelling. */
@@ -61,6 +70,16 @@ export const CONDUCT_HOSTS = ['antigravity', 'dsh']
 
 /** The factory: a machine without DSH runs its lines on Antigravity. */
 export const CONDUCT_DEFAULT_HOST = 'antigravity'
+
+/**
+ * The host capability record this sidecar lands beside a line it drives (`<record>/meta/host.json`):
+ * the Antigravity host half runs a dispatch but cannot fork a review session from the routing
+ * conversation and has no compaction seam, and it says so instead of staying silent.
+ */
+export const HOST_CAPABILITY_RECORD = { v: 1, host: CONDUCT_DEFAULT_HOST, fork: false, compact: false }
+
+/** The capability record's file name inside the record tree's `meta/` directory. */
+export const HOST_CAPABILITY_FILE = 'host.json'
 
 /** The one path the callback door answers. */
 export const CONDUCT_PATH = '/conduct/stop'
@@ -153,6 +172,19 @@ function remember(map, key, value) {
   }
 }
 
+/** Whether a read capability record is another host's explicit statement (a host word this side does not spell). */
+function isForeignCapability(record) {
+  return record !== null && typeof record === 'object' && !Array.isArray(record)
+    && typeof record.host === 'string' && record.host.length > 0 && record.host !== CONDUCT_DEFAULT_HOST
+}
+
+/** Whether a read capability record already states exactly what this side would land. */
+function isSameCapability(record) {
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) return false
+  const cells = Object.keys(HOST_CAPABILITY_RECORD)
+  return cells.length === Object.keys(record).length && cells.every((key) => record[key] === HOST_CAPABILITY_RECORD[key])
+}
+
 /** The refusal shape every verb answers with when it cannot act. */
 function refused(code, detail) {
   return { ok: false, code, ...(detail === undefined ? {} : { detail }) }
@@ -202,6 +234,8 @@ export async function createConductor(options = {}) {
    * whose engine-level `noteDispatchFault` overwrote the slot with `dispatch-failed` can restore
    * the classified code, host, and source. */
   const dispatchFaults = new Map()
+  /** The roots this process already stated a capability record beside; one write per root per process. */
+  const capabilityStated = new Set()
   /** What the control plane published once it was listening: `{ host, port, token }`. */
   let door = null
   /**
@@ -234,6 +268,62 @@ export async function createConductor(options = {}) {
   const engineOf = async () => {
     if (engineModule === null) engineModule = await import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
     return engineModule
+  }
+
+  /**
+   * State this host's capability beside the line it drives (`<record>/meta/host.json`), once per
+   * root per process: the preflight and the review plugins read a statement instead of guessing
+   * from an absence. A readable record another host wrote stays on disk — this side never
+   * overwrites a word it did not spell — and a forged `fork: true` under this host's own word is
+   * corrected to what this host can really do. A failed write is noted and retried on the next
+   * dispatch; the statement never gates one.
+   */
+  async function stateHostCapability(root) {
+    if (capabilityStated.has(root)) return
+    try {
+      const engine = await engineOf()
+      const file = join(root, engine.RECORD_DIR_NAME, 'meta', HOST_CAPABILITY_FILE)
+      let current = null
+      try {
+        current = JSON.parse(await readFile(file, 'utf8'))
+      } catch {
+        current = null
+      }
+      if (!isForeignCapability(current) && !isSameCapability(current)) {
+        await atomicWriteJson(file, HOST_CAPABILITY_RECORD)
+      }
+      capabilityStated.add(root)
+    } catch (error) {
+      note({ action: 'host-capability-unstated', root, error: messageOf(error) })
+    }
+  }
+
+  /**
+   * Note one landed dispatch under its node's run list (`meta/sessions/<node>.json`) with the
+   * session's real host word, the same note the host that minted the session writes. The note is
+   * corroboration, never a gate: a refused write is logged and leaves the dispatch's own answer
+   * standing, and a session already noted lands nothing (the engine dedupes by session id).
+   */
+  async function noteRunSession(handle, nodeId, session) {
+    const sessionId = session?.sessionId
+    if (typeof nodeId !== 'string' || nodeId.length === 0) return
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return
+    const host = typeof session?.host === 'string' && session.host.length > 0 ? session.host : CONDUCT_DEFAULT_HOST
+    try {
+      await handle.sessions.note(nodeId, 'run', sessionId, host)
+    } catch (error) {
+      note({ action: 'run-note-unwritten', node: nodeId, session: sessionId, error: messageOf(error) })
+    }
+  }
+
+  /** Note every dispatch one engine receipt landed: an advance answers a cell list, a dispatch one cell. */
+  async function noteReceiptSessions(handle, receipt) {
+    const cells = Array.isArray(receipt?.dispatches)
+      ? receipt.dispatches
+      : receipt?.node_id !== undefined
+        ? [{ node_id: receipt.node_id, receipt: { session: receipt.session } }]
+        : []
+    for (const cell of cells) await noteRunSession(handle, cell?.node_id, cell?.receipt?.session)
   }
 
   async function persistFault({ root, node, cycle, code, detail, source, host }) {
@@ -369,6 +459,7 @@ export async function createConductor(options = {}) {
             }
             targetHost = request.host
           }
+          if (targetHost === CONDUCT_DEFAULT_HOST) await stateHostCapability(root)
           const cell = cellKeyOf(rootKey, request.cycle, request.node)
           const woken = await reuseSession(root, cell, request, targetHost)
           if (woken !== null) return woken
@@ -550,6 +641,7 @@ export async function createConductor(options = {}) {
     }
     const receipt = await handle.conductor.advance({ cycle, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
     await restoreDispatchFaults(rootKey, cycle, receipt.failures)
+    await noteReceiptSessions(handle, receipt)
     const sessions = receipt.dispatches
       .map((cell) => cell.receipt.session?.sessionId)
       .filter((id) => typeof id === 'string' && id.length > 0)
@@ -596,6 +688,7 @@ export async function createConductor(options = {}) {
       try {
         await handle.ledger.cycles.retry(cycle, node, { drop: true })
         const receipt = await handle.conductor.dispatch({ cycle, node, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
+        await noteReceiptSessions(handle, receipt)
         note({
           action: 'recovered',
           cycle,
@@ -774,6 +867,7 @@ export async function createConductor(options = {}) {
           ...(isConductHost(host) ? { host } : {}),
         })
         await restoreDispatchFaults(projectKeyOf(root), line, receipt.failures)
+        await noteReceiptSessions(handle, receipt)
         const sessions = receipt.dispatches
           .map((cell) => cell.receipt.session?.sessionId)
           .filter((id) => typeof id === 'string' && id.length > 0)
@@ -813,6 +907,7 @@ export async function createConductor(options = {}) {
             ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
             ...(isConductHost(host) ? { host } : {}),
           })
+          await noteReceiptSessions(handle, receipt)
           return {
             ok: true,
             word: 'dispatch',

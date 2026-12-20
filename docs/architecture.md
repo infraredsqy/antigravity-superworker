@@ -50,7 +50,11 @@ HTTP server. Both roads share one UI protocol face:
   records the session it opens in the engine's session notes (`meta/sessions/`) under the
   `antigravity` host word, the same attribution a DSH dispatch writes.
 - **Shared shape judgements.** Workspace reads (`ui-reading.mjs`) use the vendored engine's storage
-  and words modules so record interpretation matches DSH.
+  and words modules so record interpretation matches DSH. The one cell not read off the disk is the
+  sessions' `alive` set: it is computed at read time from the local Antigravity language server's
+  conversation listing (run states naming a run in progress or cancelling), and when the local
+  runtime cannot answer it travels as `null` — the panel's stranded judgement reads that as "cannot
+  say", never as "every known session is gone", so sessions this machine cannot see stay unjudged.
 - **Host theme & honest shell.** `ui-theme.mjs` maps Antigravity CSS variables onto `--dsw-*`
   tokens with DSH fallbacks; `shell.js` polls version (no fabricated push channel) and leaves
   session transcript windows empty when no live transcript exists.
@@ -66,6 +70,13 @@ HTTP server. Both roads share one UI protocol face:
   `<dataDir>/conduct-stop.json`, so `hooks/stop-bridge.mjs` routes `fullyIdle === true` `Stop`
   callbacks to the sidecar's `/conduct/stop`. Cross-host `dsh` legs are one-way baton-pass
   dispatches through `dsh-adapter.mjs` (no cross-host `Stop` callback or polling).
+- **Session notes & capability statement.** Every landed dispatch writes the node's run entry into
+  `meta/sessions/<node>.json` with the session's real host word (`antigravity` on local legs, the
+  target host's own word on a cross-host leg) — the same note a hand-opened or DSH-dispatched node
+  carries — so a panel click walks from node to conversation. Beside the first antigravity-route
+  dispatch on a workspace it also lands `meta/host.json`, this host's capability statement
+  (`fork: false`, `compact: false`) that preflight and the review plugins read instead of guessing
+  from an absence; a statement another host wrote stays untouched, and neither note gates a dispatch.
 - **Judge, stop-loss, retry, and gates.** A knock settles a node only when a real verdict is on
   disk. Budget termination pauses the line without retrying; transient `ERROR` retries with bounded
   backoff after clearing the dead claim; `checkpoint` / `stop_pipeline` / `ask_user` gates are
