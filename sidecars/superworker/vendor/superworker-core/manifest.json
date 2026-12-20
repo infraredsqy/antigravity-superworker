@@ -154,18 +154,13 @@
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-discuss/SKILL.md",
-      "bytes": 4112,
-      "sha256": "57fd9ef6043569a5b2e693739b8c435eba09c9edc4f515bf70f14bc47ea28bcc"
+      "bytes": 4185,
+      "sha256": "429f73802a3d70566663355b8d784a9f7e5f336363a77fc9a2c1a0695e31c1a3"
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-discuss/anti-patterns.md",
       "bytes": 1460,
       "sha256": "4e86939decb2376f1cfc3038577cdb1a99906a1cde684fa8a54611c28280151d"
-    },
-    {
-      "path": "plugins/issue/skills/en/sw-issue-discuss/shared/superworker/talking.md",
-      "bytes": 4392,
-      "sha256": "ccb8bdab3b8cd477c157e884fc5e5e9220e46d6e151669f6a2a7b16ecad75098"
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-repair/SKILL.md",
@@ -199,18 +194,13 @@
     },
     {
       "path": "plugins/issue/skills/zh/sw-issue-discuss/SKILL.md",
-      "bytes": 3829,
-      "sha256": "388247d4a5a4f29bb67433f3fb8a0e87cbf90efeaf30ae74a1fde5a3dfa7139f"
+      "bytes": 3900,
+      "sha256": "14e085756489bf294f22e3607b2c3c2dc7044b0040ab4fdfc8da2ce2740f9a2c"
     },
     {
       "path": "plugins/issue/skills/zh/sw-issue-discuss/anti-patterns.md",
       "bytes": 1338,
       "sha256": "3ca7d9aecbc6a9df25e2f56b18b16d417bd0d280199bc5c3c121253ffd59ab2e"
-    },
-    {
-      "path": "plugins/issue/skills/zh/sw-issue-discuss/shared/superworker/talking.md",
-      "bytes": 4266,
-      "sha256": "c817f68a3cc72b5b3a4993245fa3060bbf30acabdcb4b987179030c3c1406a62"
     },
     {
       "path": "plugins/issue/skills/zh/sw-issue-repair/SKILL.md",
@@ -254,8 +244,8 @@
     },
     {
       "path": "plugins/pipeline/AGENTS.md",
-      "bytes": 939,
-      "sha256": "8d6f09a200ab3d28dbc7cc6df72aa3f350168bf210677f8617b73eb2af59d3e6"
+      "bytes": 1059,
+      "sha256": "990b3ad4cb59643003a63fb86e096e98c02e2adc665fa409bf5907682a344bde"
     },
     {
       "path": "plugins/pipeline/impl.mjs",
@@ -268,9 +258,29 @@
       "sha256": "c8d4235f927d2abf697f70011ca4d18ef7aab699d53a43ca993dce6ccbe3e082"
     },
     {
+      "path": "plugins/pipeline/shared/en/subagents.md",
+      "bytes": 1442,
+      "sha256": "a84b9342719c7ebb45ee6423d6fe509a01d35d91bb71c08e620dde8d4b0fe985"
+    },
+    {
+      "path": "plugins/pipeline/shared/en/talking.md",
+      "bytes": 4080,
+      "sha256": "afeddd2ad55860063d565afc9e2f3322142be80352a1c9e588dc664f141eda51"
+    },
+    {
+      "path": "plugins/pipeline/shared/zh/subagents.md",
+      "bytes": 1331,
+      "sha256": "ec61c45889dffac661ede3487320b5eda3b4643a7a5f095b8abc8bb67af17b7f"
+    },
+    {
+      "path": "plugins/pipeline/shared/zh/talking.md",
+      "bytes": 3641,
+      "sha256": "d04163abc4a83435480a38ee6fe0cd0be973ceb087e43418d274a61c1c7df5c3"
+    },
+    {
       "path": "plugins/pipeline/skills/en/sw-conduct/SKILL.md",
-      "bytes": 16509,
-      "sha256": "fe759bb6717ffedb2f8370e8ead786f3b934b6be6ad4ea6cfd1498b28e6ef88c"
+      "bytes": 16786,
+      "sha256": "038ba96b2bcdd3d6e6e250c6dd676ef25fb7483b02e03d7df55b7ee5482dc9ae"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/anti-patterns.md",
@@ -318,16 +328,6 @@
       "sha256": "7ee920c86521f31e0a6332ae3113294fa466ccdb1c065b0196e6af694c89687b"
     },
     {
-      "path": "plugins/pipeline/skills/en/sw-conduct/shared/superworker/subagents.md",
-      "bytes": 1442,
-      "sha256": "a84b9342719c7ebb45ee6423d6fe509a01d35d91bb71c08e620dde8d4b0fe985"
-    },
-    {
-      "path": "plugins/pipeline/skills/en/sw-conduct/shared/superworker/talking.md",
-      "bytes": 4392,
-      "sha256": "ccb8bdab3b8cd477c157e884fc5e5e9220e46d6e151669f6a2a7b16ecad75098"
-    },
-    {
       "path": "plugins/pipeline/skills/en/sw-conduct/subagent-anti-patterns/execute.md",
       "bytes": 4971,
       "sha256": "8fbf75a985a979641c248910795753e1f0a4b8f18a330094423d0c8f707648a0"
@@ -354,13 +354,23 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/SKILL.md",
-      "bytes": 20377,
-      "sha256": "232c8ef9d177b1d51dfaf50311d6e5355767d985900fafa741f3133e557376c2"
+      "bytes": 11518,
+      "sha256": "86cd549e2d3f033ee60bc9d96507a6732a2b66651a2dd143a8daa636285d56f8"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/anti-patterns.md",
       "bytes": 6967,
       "sha256": "9c40290e989fba8860fa58125e9dc0e008830df1ccb5c90afdf2a00543340132"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-route/docs/align.md",
+      "bytes": 2869,
+      "sha256": "d59739824e00ff959dee72ace8a25ae19163000c33023cc6dd49fc1b3c1b1cee"
+    },
+    {
+      "path": "plugins/pipeline/skills/en/sw-route/docs/cross-host.md",
+      "bytes": 1956,
+      "sha256": "01f42d5d7c10662d986f2832eb69be27a59fb0fd9f6ea08b0540574f9a9d1157"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/docs/cycle-launch.md",
@@ -369,8 +379,8 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/docs/node-spec.md",
-      "bytes": 7509,
-      "sha256": "c3057b67cf247bffc9fa088dc66912bfa6998f00ea33c1b9bda216ef4252ed3e"
+      "bytes": 9085,
+      "sha256": "cdfd1117b70a0b7f7b6cb4d8be4872597e565f2a8430d2e9c1eed853756f9b56"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/shared/superworker/philosophy.md",
@@ -378,19 +388,9 @@
       "sha256": "2b049b185e4863d722ec01b23c5d6c533b9191d8b405f2a2d7e87cdb47b079dc"
     },
     {
-      "path": "plugins/pipeline/skills/en/sw-route/shared/superworker/subagents.md",
-      "bytes": 1442,
-      "sha256": "a84b9342719c7ebb45ee6423d6fe509a01d35d91bb71c08e620dde8d4b0fe985"
-    },
-    {
-      "path": "plugins/pipeline/skills/en/sw-route/shared/superworker/talking.md",
-      "bytes": 4392,
-      "sha256": "ccb8bdab3b8cd477c157e884fc5e5e9220e46d6e151669f6a2a7b16ecad75098"
-    },
-    {
       "path": "plugins/pipeline/skills/zh/sw-conduct/SKILL.md",
-      "bytes": 15616,
-      "sha256": "b93aa2256bce31eba5d125c075223ff321d70165b0e596051bae17a901a93479"
+      "bytes": 15843,
+      "sha256": "ea18e06a35068e1e60d22421f5f96d6f404d52da9dc5d3611588141b0fa49c92"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/anti-patterns.md",
@@ -438,16 +438,6 @@
       "sha256": "fda4bb8d1d683dbdd4d534fd8a139616b6aec6233d77666c16569c6faf4ef0af"
     },
     {
-      "path": "plugins/pipeline/skills/zh/sw-conduct/shared/superworker/subagents.md",
-      "bytes": 1331,
-      "sha256": "ec61c45889dffac661ede3487320b5eda3b4643a7a5f095b8abc8bb67af17b7f"
-    },
-    {
-      "path": "plugins/pipeline/skills/zh/sw-conduct/shared/superworker/talking.md",
-      "bytes": 4266,
-      "sha256": "c817f68a3cc72b5b3a4993245fa3060bbf30acabdcb4b987179030c3c1406a62"
-    },
-    {
       "path": "plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/execute.md",
       "bytes": 4448,
       "sha256": "3b4aeeb08adcdea00253fe1cbe6c2ec1f684bc01dc4a1311cae15009bc54ba45"
@@ -474,13 +464,23 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/SKILL.md",
-      "bytes": 18931,
-      "sha256": "547f33350fbd0ca864f635c4882a9f3bb94193c44eac2dc07d1a6eaa767973c5"
+      "bytes": 10684,
+      "sha256": "5db48cceeb5d21270148eba24c868425e396925472bf67141f312a9765f8ee63"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/anti-patterns.md",
       "bytes": 6380,
       "sha256": "8d9bbe205198e630dca37cf3ff4601808e67bb7a671e7f56d8df27b930b3749b"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-route/docs/align.md",
+      "bytes": 2417,
+      "sha256": "cf7ed260be85d3457631e7df2f224610adf4b10bc44a32de21ba90915f3bdbce"
+    },
+    {
+      "path": "plugins/pipeline/skills/zh/sw-route/docs/cross-host.md",
+      "bytes": 1867,
+      "sha256": "f8fa057a60c150face040a67390d73e5daa57221a9a374a79d019b1ce144e0e1"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/docs/cycle-launch.md",
@@ -489,23 +489,13 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/docs/node-spec.md",
-      "bytes": 6806,
-      "sha256": "8a5d630c5953d6de16a1d6d4b09c429241fc6d025e54b66a50f155eaa132fb6e"
+      "bytes": 8208,
+      "sha256": "16d7778ffd091d8e911c31fa12576469a7825cd63ee5c745f0ef99f72e0035a5"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/shared/superworker/philosophy.md",
       "bytes": 3876,
       "sha256": "9fdc03d598fb739ce0c8c2f261078815c46812c6f14a7321de04fd298469e976"
-    },
-    {
-      "path": "plugins/pipeline/skills/zh/sw-route/shared/superworker/subagents.md",
-      "bytes": 1331,
-      "sha256": "ec61c45889dffac661ede3487320b5eda3b4643a7a5f095b8abc8bb67af17b7f"
-    },
-    {
-      "path": "plugins/pipeline/skills/zh/sw-route/shared/superworker/talking.md",
-      "bytes": 4266,
-      "sha256": "c817f68a3cc72b5b3a4993245fa3060bbf30acabdcb4b987179030c3c1406a62"
     },
     {
       "path": "plugins/review/AGENTS.md",

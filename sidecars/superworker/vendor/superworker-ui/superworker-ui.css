@@ -3157,7 +3157,6 @@ body[data-ds-dark-theme] .superworker-page {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  cursor: grab;
   /* The ground the drawing stands on, and the ground its edge fades say: the plain skin stands on
    * the page's own base, the flow skin stands the field on the map's own ground (the token layer's),
    * and both fades read this one word so a fade can never disagree with what is under it. */
@@ -3170,6 +3169,9 @@ body[data-ds-dark-theme] .superworker-page {
 }
 
 .superworker-page .superworker-field.is-panning {
+  /* The field at rest keeps the pointer's own cursor — a grab hand would announce a drag the
+   * reader has not started — and the drag in flight is the one thing the cursor answers, so the
+   * reader sees the page take the hand rather than the drawing having jumped. */
   cursor: grabbing;
 }
 
@@ -3334,7 +3336,6 @@ body[data-ds-dark-theme] .superworker-page {
   transform: translate(-50%, -50%);
   transition:
     transform 140ms var(--ds-ease-in-out),
-    outline-color 120ms var(--ds-ease-in-out),
     box-shadow 200ms var(--ds-ease-in-out);
   cursor: pointer;
 }
@@ -3411,8 +3412,8 @@ body[data-ds-dark-theme] .superworker-page {
   z-index: 3;
 }
 
-/* A held card's ring is the press's own outline: the focus mark fades cleanly aside into the
- * hold track rather than snapping blank, while the card gives a subtle tactile depress. */
+/* A held card gives a subtle tactile depress while its ring closes over the frame. The focus mark
+ * stays put beside it rather than fading out and back on every press. */
 .superworker-page .superworker-mnode.is-held {
   transform: translate(-50%, -50%) scale(0.985);
   box-shadow: 0 0 22px color-mix(in srgb, var(--superworker-state-business) 22%, transparent);
@@ -3420,10 +3421,6 @@ body[data-ds-dark-theme] .superworker-page {
 
 .superworker-page .superworker-mnode.is-lit.is-held {
   box-shadow: var(--dsw-elevation-panel), 0 0 22px color-mix(in srgb, var(--superworker-state-business) 22%, transparent);
-}
-
-.superworker-page .superworker-mnode.is-focused.is-held {
-  outline-color: transparent;
 }
 
 /* ---- The hold that opens a session ---------------------------------------

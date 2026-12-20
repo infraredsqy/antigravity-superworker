@@ -4,13 +4,13 @@
   "files": [
     {
       "path": "superworker-ui.css",
-      "bytes": 287021,
-      "sha256": "919d398ce6e5b0d60d58431491616848486fe935a0678cee58e5fc5b235f7e56"
+      "bytes": 287131,
+      "sha256": "6d7c6a3702ad21a67eb1b4b3f5320fd7210fa94769164d95ece7aacdd22bdf90"
     },
     {
       "path": "superworker-ui.js",
-      "bytes": 1131124,
-      "sha256": "aad1f10c5829792266dae115e765560e67c0264ca9b0a6c2d4fa69570abbc6f6"
+      "bytes": 1131218,
+      "sha256": "248079879ced59c4aaa3fe36e36817edb96ef343fe2c58e8e96e795e8ac1e6f1"
     }
   ]
 }

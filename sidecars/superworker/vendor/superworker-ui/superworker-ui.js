@@ -21823,13 +21823,13 @@ var SuperworkerUI = (function(exports) {
 		return `${configLockPrefix(scope, line)}${key}`;
 	}
 	function ConfigPane(props) {
-		const { port, sessionId, workspaceRoot, noNodes, active, cycles, disabledPlugins = [], width, onWidth, onWidthCommit, includeGlobal = false } = props;
+		const { port, sessionId, workspaceRoot, initialized, active, cycles, disabledPlugins = [], width, onWidth, onWidthCommit, includeGlobal = false } = props;
 		const panelHost = props.host ?? "dsh";
 		const t = useT();
-		const [scope, setScope] = import_react.useState(includeGlobal && noNodes ? "global" : "project");
+		const [scope, setScope] = import_react.useState(includeGlobal && !initialized ? "global" : "project");
 		const [picked, setPicked] = import_react.useState(null);
 		const line = picked !== null && cycles.some((one) => one.id === picked) ? picked : (cycles.find((one) => one.state === "running") ?? cycles.find((one) => one.state === "waiting") ?? cycles[cycles.length - 1])?.id ?? null;
-		const enabledScopes = includeGlobal ? noNodes ? ["global"] : cycles.length > 0 ? ["global", ...PROJECT_SCOPES] : ["global", "project"] : cycles.length > 0 ? PROJECT_SCOPES : ["project"];
+		const enabledScopes = includeGlobal ? initialized ? cycles.length > 0 ? ["global", ...PROJECT_SCOPES] : ["global", "project"] : ["global"] : cycles.length > 0 ? PROJECT_SCOPES : ["project"];
 		const displayedScopes = includeGlobal ? ["global", ...PROJECT_SCOPES] : enabledScopes;
 		const scopeNow = enabledScopes.includes(scope) ? scope : enabledScopes[0];
 		const projectScope = scopeNow === "line" ? "line" : "project";
@@ -21837,7 +21837,7 @@ var SuperworkerUI = (function(exports) {
 			port,
 			sessionId,
 			workspaceRoot,
-			noNodes,
+			initialized,
 			active,
 			scope: scopeNow,
 			line,
@@ -21880,7 +21880,7 @@ var SuperworkerUI = (function(exports) {
 		return import_react.createElement(PaneFrame, {
 			id: "config",
 			active,
-			noNodes: includeGlobal ? false : noNodes,
+			noNodes: !includeGlobal && !initialized,
 			fill: true,
 			ariaLabel: t("common.settings")
 		}, !showStage ? null : import_react.createElement("div", { className: "superworker-cfgstage" }, import_react.createElement(ConfigGrip, {
@@ -21897,7 +21897,7 @@ var SuperworkerUI = (function(exports) {
 			"aria-label": t("config.scope.aria")
 		}, displayedScopes.map((one) => {
 			const isEnabled = enabledScopes.includes(one);
-			const disabledReason = isEnabled ? void 0 : noNodes ? t("config.scope.disabled.no-nodes") : t("config.scope.disabled.no-lines");
+			const disabledReason = isEnabled ? void 0 : !initialized ? t("config.scope.disabled.no-nodes") : t("config.scope.disabled.no-lines");
 			return import_react.createElement("button", {
 				key: one,
 				type: "button",
@@ -21946,7 +21946,7 @@ var SuperworkerUI = (function(exports) {
 		})));
 	}
 	function useConfigLoadsWithWrite(options) {
-		const { port, sessionId, workspaceRoot, noNodes, active, scope, line } = options;
+		const { port, sessionId, workspaceRoot, initialized, active, scope, line } = options;
 		const locks = useWriteLocks();
 		const readback = useWriteReadback(locks);
 		const [load, setLoad] = import_react.useState({ phase: "loading" });
@@ -22003,10 +22003,10 @@ var SuperworkerUI = (function(exports) {
 			};
 		}, [note, readback]);
 		import_react.useEffect(() => {
-			if (noNodes || !active || sessionId.length === 0 || scope === "global") return void 0;
+			if (!initialized || !active || sessionId.length === 0 || scope === "global") return void 0;
 			return readInto(() => port.readConfig(sessionId, workspaceRoot), setLoad, configLockPrefix("project", null), readback.startedAt());
 		}, [
-			noNodes,
+			initialized,
 			active,
 			sessionId,
 			workspaceRoot,
@@ -22017,13 +22017,13 @@ var SuperworkerUI = (function(exports) {
 			readback
 		]);
 		import_react.useEffect(() => {
-			if (noNodes || !active || sessionId.length === 0 || scope !== "line" || line === null) return void 0;
+			if (!initialized || !active || sessionId.length === 0 || scope !== "line" || line === null) return void 0;
 			return readInto(() => port.readLineConfig(sessionId, workspaceRoot, line), (next) => setLineLoad({
 				line,
 				load: next
 			}), configLockPrefix("line", line), readback.startedAt());
 		}, [
-			noNodes,
+			initialized,
 			active,
 			sessionId,
 			workspaceRoot,
@@ -24586,6 +24586,7 @@ var SuperworkerUI = (function(exports) {
 			};
 		}, [knownSessions, openSession]);
 		const noNodes = project !== null && project.nodes.length === 0;
+		const initialized = reading !== null && reading.state === "records";
 		const emptySaid = stage.empty === null ? null : overviewEmptySaid(t, stage.empty, stage.idleInHand);
 		const onWrite = import_react.useCallback((run) => {
 			setNote(null);
@@ -24704,7 +24705,7 @@ var SuperworkerUI = (function(exports) {
 				id: cycleId
 			});
 		}, [openOnMap]);
-		const noRecord = reading !== null && everySourceIs(reading, "missing");
+		const noRecord = reading !== null && reading.state === "uninitialized";
 		const nothing = pickedNone ? t("panel.ungrouped-empty") : load.phase === "no-session" ? t("panel.no-session") : load.phase === "failed" ? failureWord(t, load.failure) : noRecord ? t("panel.no-record") : reading !== null && everySourceIs(reading, "unusable") ? t("panel.unreadable") : null;
 		const legacy = reading !== null ? legacyNoticeWords(t, reading) : null;
 		const configAlone = props.includeGlobalSettings === true && effectiveTab === "config" && nothing !== null;
@@ -24712,7 +24713,7 @@ var SuperworkerUI = (function(exports) {
 			port,
 			sessionId: sessionId ?? "",
 			workspaceRoot,
-			noNodes: configAlone || noNodes,
+			initialized,
 			active: configAlone || effectiveTab === "config",
 			cycles: configAlone ? [] : project?.cycles ?? [],
 			disabledPlugins: stored.disabledPlugins,
