@@ -21,16 +21,29 @@ async function releasedPort() {
   })
 }
 
-/** One stub LS that answers `ListConversations` with `body`, heard on a fresh loopback port. */
+/** One stub LS that answers `ListConversations` with `body` or a handler function, heard on a fresh loopback port. */
 async function stubLs(body) {
   const seen = []
   const server = http.createServer((req, res) => {
     const chunks = []
     req.on('data', (chunk) => chunks.push(chunk))
     req.on('end', () => {
-      seen.push({ url: req.url, method: req.method, csrf: req.headers['x-antigravity-csrf-token'] })
+      const rawBody = Buffer.concat(chunks).toString('utf8')
+      let parsedBody = null
+      try {
+        parsedBody = JSON.parse(rawBody)
+      } catch {
+        parsedBody = null
+      }
+      seen.push({ url: req.url, method: req.method, csrf: req.headers['x-antigravity-csrf-token'], body: parsedBody })
+      const reply = typeof body === 'function' ? body(parsedBody, seen.length) : body
+      if (reply && typeof reply === 'object' && reply.__status !== undefined) {
+        res.writeHead(reply.__status, { 'Content-Type': 'application/json' })
+        res.end(typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body))
+        return
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(typeof body === 'string' ? body : JSON.stringify(body))
+      res.end(typeof reply === 'string' ? reply : JSON.stringify(reply))
     })
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -78,4 +91,54 @@ test('the strict listing tells "answered" from "cannot say", and the lenient one
   t.after(() => garbage.close())
   assert.equal(await listLsConversationsStrict(garbage.env), null)
   assert.deepEqual(await listLsConversations(garbage.env), [])
+})
+
+test('listLsConversations requests pageSize 100 and follows nextPageToken safely', async (t) => {
+  const paged = await stubLs((body) => {
+    if (!body?.pageToken) {
+      return {
+        conversations: [{ id: 'conv-1', state: { runState: 'RUN_STATE_RUNNING' } }],
+        nextPageToken: 'page-2',
+      }
+    }
+    if (body.pageToken === 'page-2') {
+      return {
+        conversations: [{ id: 'conv-2', state: { runState: 'RUN_STATE_IDLE' } }],
+      }
+    }
+    return { conversations: [] }
+  })
+  t.after(() => paged.close())
+  const all = await listLsConversationsStrict(paged.env)
+  assert.deepEqual(all.map((entry) => entry.id), ['conv-1', 'conv-2'])
+  assert.deepEqual(paged.seen[0].body, { pageSize: 100 })
+  assert.deepEqual(paged.seen[1].body, { pageSize: 100, pageToken: 'page-2' })
+
+  /* A failing second page stays `null` on strict (never a partial alive set) while lenient keeps page 1. */
+  const partialFail = await stubLs((body) => {
+    if (!body?.pageToken) {
+      return {
+        conversations: [{ id: 'conv-1', state: { runState: 'RUN_STATE_RUNNING' } }],
+        nextPageToken: 'page-2',
+      }
+    }
+    return { __status: 500, body: { error: 'boom' } }
+  })
+  t.after(() => partialFail.close())
+  assert.equal(await listLsConversationsStrict(partialFail.env), null)
+  assert.deepEqual((await listLsConversations(partialFail.env)).map((entry) => entry.id), ['conv-1'])
+})
+
+test('listLsConversationsStrict returns null when pagination exceeds the page cap', async (t) => {
+  let count = 0
+  const endless = await stubLs(() => {
+    count += 1
+    return {
+      conversations: [{ id: `conv-${count}` }],
+      nextPageToken: `token-${count}`,
+    }
+  })
+  t.after(() => endless.close())
+  assert.equal(await listLsConversationsStrict(endless.env), null)
+  assert.equal(endless.seen.length, 5)
 })

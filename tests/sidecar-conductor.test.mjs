@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -159,10 +159,16 @@ test('a cross-host dispatch notes the target host word and lands no capability r
 test('the capability record lands beside the first antigravity dispatch, and never claims a fork', async (t) => {
   /* A fresh tree: the first dispatch states exactly what this host can do. */
   const fresh = await sandbox(t)
-  const { id } = await twoLegLine(fresh.engine)
+  const { id, first } = await twoLegLine(fresh.engine)
   const capFile = join(fresh.project, '.superworker', 'meta', 'host.json')
   assert.equal(existsSync(capFile), false)
   await fresh.conduct.advance({ root: fresh.project, cycle: id })
+  assert.deepEqual(JSON.parse(await readFile(capFile, 'utf8')), { v: 1, host: 'antigravity', fork: false, compact: false })
+
+  /* If the capability record is removed mid-process, the next dispatch restores it cleanly. */
+  await unlink(capFile)
+  assert.equal(existsSync(capFile), false)
+  await fresh.conduct.dispatchCell({ root: fresh.project, cycle: id, node: first.id, rework: true })
   assert.deepEqual(JSON.parse(await readFile(capFile, 'utf8')), { v: 1, host: 'antigravity', fork: false, compact: false })
 
   /* A statement another host wrote stays on disk byte for byte: this side never overwrites a word it did not spell. */

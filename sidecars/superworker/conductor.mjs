@@ -234,8 +234,6 @@ export async function createConductor(options = {}) {
    * whose engine-level `noteDispatchFault` overwrote the slot with `dispatch-failed` can restore
    * the classified code, host, and source. */
   const dispatchFaults = new Map()
-  /** The roots this process already stated a capability record beside; one write per root per process. */
-  const capabilityStated = new Set()
   /** What the control plane published once it was listening: `{ host, port, token }`. */
   let door = null
   /**
@@ -271,15 +269,14 @@ export async function createConductor(options = {}) {
   }
 
   /**
-   * State this host's capability beside the line it drives (`<record>/meta/host.json`), once per
-   * root per process: the preflight and the review plugins read a statement instead of guessing
-   * from an absence. A readable record another host wrote stays on disk — this side never
-   * overwrites a word it did not spell — and a forged `fork: true` under this host's own word is
-   * corrected to what this host can really do. A failed write is noted and retried on the next
-   * dispatch; the statement never gates one.
+   * State this host's capability beside the line it drives (`<record>/meta/host.json`): the preflight
+   * and the review plugins read a statement instead of guessing from an absence. A readable record
+   * another host wrote stays on disk — this side never overwrites a word it did not spell — and a
+   * forged `fork: true` under this host's own word (or a deleted file) is restored to what this host
+   * can really do. A failed write is noted and retried on the next dispatch; the statement never
+   * gates one.
    */
   async function stateHostCapability(root) {
-    if (capabilityStated.has(root)) return
     try {
       const engine = await engineOf()
       const file = join(root, engine.RECORD_DIR_NAME, 'meta', HOST_CAPABILITY_FILE)
@@ -292,7 +289,6 @@ export async function createConductor(options = {}) {
       if (!isForeignCapability(current) && !isSameCapability(current)) {
         await atomicWriteJson(file, HOST_CAPABILITY_RECORD)
       }
-      capabilityStated.add(root)
     } catch (error) {
       note({ action: 'host-capability-unstated', root, error: messageOf(error) })
     }

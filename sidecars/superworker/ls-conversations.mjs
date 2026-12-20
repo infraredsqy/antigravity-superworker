@@ -19,9 +19,16 @@ import { parseLsAddressEnv } from './model-catalog.mjs'
 /** The listing's response ceiling: the same local-answer bound the shared loopback seam states. */
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 
-function lsListConversationsCall({ hostname, port, useTls, csrfToken, timeoutMs = 2000 }) {
+/** `ListConversations` max page size (`conversations` API caps `pageSize` at 100, default is 20). */
+const LIST_PAGE_SIZE = 100
+
+/** Hard cap on pagination round trips so a misbehaving token can never stall session reads. */
+const MAX_LIST_PAGES = 5
+
+function lsListConversationsCall({ hostname, port, useTls, csrfToken, pageToken, timeoutMs = 2000 }) {
   return new Promise((resolvePromise, rejectPromise) => {
-    const payload = Buffer.from('{}', 'utf8')
+    const body = pageToken ? { pageSize: LIST_PAGE_SIZE, pageToken } : { pageSize: LIST_PAGE_SIZE }
+    const payload = Buffer.from(JSON.stringify(body), 'utf8')
     const transport = useTls ? https : http
     let settled = false
     let timer
@@ -91,12 +98,13 @@ function lsListConversationsCall({ hostname, port, useTls, csrfToken, timeoutMs 
   })
 }
 
-/** The LS conversations of this machine when the LS answered. `null` when nothing usable was read. */
-export async function listLsConversationsStrict(env = process.env) {
+async function listLsConversationsPaged(env = process.env) {
   const parsed = parseLsAddressEnv(env.ANTIGRAVITY_LS_ADDRESS)
   const csrfToken = typeof env.ANTIGRAVITY_CSRF_TOKEN === 'string' ? env.ANTIGRAVITY_CSRF_TOKEN.trim() : ''
-  if (parsed === null || csrfToken.length === 0 || /\s/.test(csrfToken)) return null
+  if (parsed === null || csrfToken.length === 0 || /\s/.test(csrfToken)) return { conversations: null, complete: false }
   const schemes = parsed.useTls !== undefined ? [parsed.useTls] : [false, true]
+  let winningScheme
+  let firstResp
   for (const useTls of schemes) {
     try {
       const resp = await lsListConversationsCall({
@@ -105,12 +113,48 @@ export async function listLsConversationsStrict(env = process.env) {
         useTls,
         csrfToken,
       })
-      return Array.isArray(resp?.conversations) ? resp.conversations : null
+      if (!Array.isArray(resp?.conversations)) return { conversations: null, complete: false }
+      winningScheme = useTls
+      firstResp = resp
+      break
     } catch {
       /* Try the next scheme; an LS that never answers names no listing. */
     }
   }
-  return null
+  if (winningScheme === undefined) return { conversations: null, complete: false }
+
+  const conversations = [...firstResp.conversations]
+  const seenTokens = new Set()
+  let nextPageToken = typeof firstResp.nextPageToken === 'string' && firstResp.nextPageToken.length > 0
+    ? firstResp.nextPageToken
+    : ''
+  for (let page = 1; page < MAX_LIST_PAGES && nextPageToken.length > 0; page++) {
+    if (seenTokens.has(nextPageToken)) break
+    seenTokens.add(nextPageToken)
+    try {
+      const resp = await lsListConversationsCall({
+        hostname: parsed.hostname,
+        port: parsed.port,
+        useTls: winningScheme,
+        csrfToken,
+        pageToken: nextPageToken,
+      })
+      if (!Array.isArray(resp?.conversations)) return { conversations, complete: false }
+      conversations.push(...resp.conversations)
+      nextPageToken = typeof resp.nextPageToken === 'string' && resp.nextPageToken.length > 0
+        ? resp.nextPageToken
+        : ''
+    } catch {
+      return { conversations, complete: false }
+    }
+  }
+  return { conversations, complete: nextPageToken.length === 0 }
+}
+
+/** The LS conversations of this machine when the LS answered completely. `null` when nothing usable or only a partial listing was read. */
+export async function listLsConversationsStrict(env = process.env) {
+  const result = await listLsConversationsPaged(env)
+  return result.complete ? result.conversations : null
 }
 
 /**
@@ -119,5 +163,5 @@ export async function listLsConversationsStrict(env = process.env) {
  * answers.
  */
 export async function listLsConversations(env = process.env) {
-  return (await listLsConversationsStrict(env)) ?? []
+  return (await listLsConversationsPaged(env)).conversations ?? []
 }
