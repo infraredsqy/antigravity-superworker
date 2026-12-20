@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isMainModule } from '../shared/cli.mjs'
 import { readValidatedJsonRecord } from '../shared/json-record.mjs'
 import { SIDECAR_TOKEN_MIN_LENGTH, discoveryCandidates, loopbackPost, pidIsAlive } from '../shared/sidecar.mjs'
-import { createHostsProbe } from '../sidecars/superworker/hosts-probe.mjs'
+import { createHostsProbe, createPreflightHostProbe } from '../sidecars/superworker/hosts-probe.mjs'
 
 const DEFAULT_VENDOR_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -317,11 +317,13 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
         }
 
         const engine = await getEngine()
+        const hostsProbe = createHostsProbe(engine)
         const outcome = await engine.answer(argv, {
           root,
           pluginsDir,
           drivingHost: 'antigravity',
-          hostsProbe: createHostsProbe(engine),
+          hostsProbe,
+          preflightHost: createPreflightHostProbe({ probe: hostsProbe, homeDir }),
           ...(homeDir !== undefined ? { homeDir } : {}),
           readInput: () => Promise.reject(new Error('an agent tool call has no input stream')),
         })

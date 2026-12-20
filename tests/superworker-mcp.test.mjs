@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createMcpHandler } from '../mcp/superworker-mcp.mjs'
+import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const MCP_ENTRY = join(REPO_ROOT, 'mcp', 'superworker-mcp.mjs')
@@ -267,6 +268,119 @@ test('MCP hosts runs without cwd, and advance/dispatch delegate to live local si
     else process.env.SW_SIDECAR_DISCOVERY_FILE = prevDiscovery
     server.close()
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('MCP cycle preflight probes the target host through the hosts probe', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-mcp-preflight-'))
+  const project = join(root, 'proj')
+  const home = join(root, 'home')
+  await mkdir(project, { recursive: true })
+  await mkdir(home, { recursive: true })
+
+  /* The record side: one line holding one node routed to dsh. */
+  const setup = open(project, { homeDir: home })
+  await setup.ledger.init()
+  const node = await setup.ledger.dag.add({ title: 'dsh work' })
+  await setup.config.set('host', 'dsh', { node: node.id })
+  await setup.ledger.cycles.start({ id: 'c1', title: 'C1', nodes: [node.id] })
+
+  /* The live dsh door: /health answers for this pid; /models serves the catalog (counted). */
+  const modelsCalls = []
+  const doorServer = http.createServer((req, res) => {
+    if (req.url === '/models') {
+      modelsCalls.push(req.url)
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        ok: true,
+        host: 'dsh',
+        defaultModel: { id: 'm1', label: 'M1' },
+        models: [{ id: 'm1', label: 'M1' }, { id: 'm2', label: 'M2' }],
+        complete: true,
+      }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, pid: process.pid, host: 'dsh', requireExplicitModel: true }))
+  })
+  await new Promise((resolve) => doorServer.listen(0, '127.0.0.1', resolve))
+  const port = doorServer.address().port
+  const doorFile = join(root, 'dsh-door.json')
+  await writeFile(doorFile, JSON.stringify({
+    kind: 'superworker-dsh-door',
+    protocolVersion: '1',
+    pid: process.pid,
+    address: '127.0.0.1',
+    port,
+    token: 'preflight-door-token-0123456789',
+    startedAt: '2026-01-01T00:00:00Z',
+  }), 'utf8')
+
+  const savedEnv = {
+    SW_DOORS_DIR: process.env.SW_DOORS_DIR,
+    SW_DSH_DOOR_FILE: process.env.SW_DSH_DOOR_FILE,
+    SW_DSH_DOORS_DIR: process.env.SW_DSH_DOORS_DIR,
+    SW_SIDECAR_DISCOVERY_FILE: process.env.SW_SIDECAR_DISCOVERY_FILE,
+  }
+  const handle = createMcpHandler({ homeDir: home })
+  const call = () =>
+    handle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'superworker', arguments: { word: 'cycle', args: ['preflight', 'c1', '--json'], cwd: project } },
+    })
+  const parseReport = (text) => JSON.parse(text.replace(/\(exit code \d+\)\n?$/, '').trim())
+
+  try {
+    /* Only the explicit door file exists: discovery is pinned, whatever this machine runs. */
+    process.env.SW_DSH_DOOR_FILE = doorFile
+    process.env.SW_DSH_DOORS_DIR = join(root, 'no-dsh-doors')
+    delete process.env.SW_DOORS_DIR
+    delete process.env.SW_SIDECAR_DISCOVERY_FILE
+
+    /* Online, no route stated: the host reads as reachable, the explicit-model reminder is the
+       one warning, and no /models round trip was spent. Never host-probe-unavailable again. */
+    const online = await call()
+    assert.notEqual(online.result.isError, true, online.result.content[0].text)
+    const report = parseReport(online.result.content[0].text)
+    assert.equal(report.hosts.length, 1)
+    assert.equal(report.hosts[0].host, 'dsh')
+    assert.equal(report.status, 'warn')
+    const checks = report.hosts[0].checks
+    assert.ok(checks.some((c) => c.check === 'host-reachable' && c.severity === 'ok'))
+    assert.equal(checks.some((c) => c.check === 'host-probe-unavailable'), false)
+    const reminder = checks.find((c) => c.check === 'explicit-model-missing')
+    assert.ok(reminder, 'requireExplicitModel with no route states the reminder')
+    assert.ok(reminder.remediation, 'the reminder names the repair')
+    assert.deepEqual(modelsCalls, [], 'no route stated: the catalog was not spent')
+
+    /* Online with a stated route: the catalog judges it, once. */
+    await setup.config.set('model', { dsh: 'provider/m1' }, { project: true })
+    const routed = await call()
+    const routedReport = parseReport(routed.result.content[0].text)
+    const catalog = routedReport.hosts[0].checks.find((c) => c.check === 'model-catalog')
+    assert.equal(catalog.severity, 'ok', 'provider/m1 names the served m1')
+    assert.equal(modelsCalls.length, 1, 'the catalog was queried once, for the target host only')
+
+    /* Door gone: the launch is blocked and the repair is named. */
+    await rm(doorFile, { force: true })
+    const offline = await call()
+    assert.equal(offline.result.isError, true, 'a blocked preflight refuses the launch')
+    const offlineReport = parseReport(offline.result.content[0].text)
+    assert.equal(offlineReport.ok, false)
+    assert.equal(offlineReport.status, 'block')
+    const offlineCheck = offlineReport.hosts[0].checks.find((c) => c.check === 'host-offline')
+    assert.equal(offlineCheck.severity, 'block')
+    assert.ok(offlineCheck.remediation, 'the block names the repair')
+  } finally {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    doorServer.close()
+    doorServer.closeAllConnections()
+    await rm(root, { recursive: true, force: true })
   }
 })
 

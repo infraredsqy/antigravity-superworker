@@ -33,6 +33,14 @@ tests) with a pluggable session executor (`agentapi` by default, or a test fake)
   requests that omit a model, while leaving local self-dispatch (the autonomous conductor and UI
   doors) unblocked. Model discovery queries Antigravity's language server and degrades gracefully to
   tier aliases (`flash_lite`, `flash`, `pro`) when unavailable.
+- **Shared host probe (`hosts-probe.mjs`).** One live-door discovery — door-record scan, pid
+  `/health`, on-demand `/models` — backs the `hosts` word and, through the engine's `preflightHost`
+  adapter, `cycle preflight`, so preflight and `hosts` cannot disagree about who is online. An
+  unreachable target host blocks the launch and names the repair; an online one reads reachable; a
+  host demanding an explicit model with no stated route warns; stated routes are validated against
+  the target host's catalog in one query, and the `default` placeholder host is never probed. The
+  words and doors faces and the MCP engine io open the engine with this same probe instance, and a
+  failed discovery degrades to a warning instead of failing the launch.
 - **Outbound DSH door (`dsh-adapter.mjs`).** Discovers DSH's local and unified door files, selects
   the latest live door (re-scanning once on auth/connection errors), talks directly over loopback
   without proxy interference, and preserves `model_required` and refusal semantics end-to-end.

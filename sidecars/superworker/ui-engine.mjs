@@ -1,14 +1,16 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { disabledPluginsFromPrefs } from './ui-prefs-store.mjs'
+import { createHostsProbe, createPreflightHostProbe } from './hosts-probe.mjs'
 
 /**
  * The one engine seam the UI faces share: the loader (`engineAt`), the disabled-plugin closure, and
  * the one engine-open option assembly (`engineOpenOptions` / `engineIoOf`). Every face that opens
  * the engine — the words face's reads and writes, the doors face's dispatches, the reading face's
  * record name — loads and opens it through here, so there is exactly one driving-host word, one
- * plugin directory spelling and one disabled-plugin list per engine, never a second convention a
- * face can drift into.
+ * plugin directory spelling, one disabled-plugin list, and one host probe (the `hosts` word's
+ * discovery and the `cycle preflight` adapter built on it) per engine, never a second convention
+ * a face can drift into.
  */
 
 /** The driving host word the sidecar opens every engine with: this process rides the Antigravity
@@ -35,9 +37,12 @@ export function disabledOf(prefsOf) {
  * words face and the doors face open the same engine with the same convention.
  */
 export function engineOpenOptions({ pluginsDir, homeDir, packageRoot, disabled, executor } = {}) {
+  const hostsProbe = createHostsProbe()
   return {
     pluginsDir,
     drivingHost: DRIVING_HOST,
+    hostsProbe,
+    preflightHost: createPreflightHostProbe({ probe: hostsProbe, homeDir }),
     ...(homeDir !== undefined ? { homeDir } : {}),
     ...(packageRoot !== undefined ? { packageRoot } : {}),
     ...(executor !== undefined ? { executor } : {}),

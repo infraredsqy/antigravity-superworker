@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -309,6 +310,74 @@ test("the disabled-plugin switch moves the engine's view without a restart", asy
     const fileSplitGone = fileSplitKnobs.every((key) => narrowed[key] === undefined)
     assert.equal(fileSplitGone, true, "the disabled plugin's knobs leave the table")
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('hosts and cycle preflight through the words face ride the one live door probe', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-preflight-'))
+  const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  const doorServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, pid: process.pid, host: 'dsh' }))
+  })
+  await new Promise((resolve) => doorServer.listen(0, '127.0.0.1', resolve))
+  const doorFile = join(root, 'dsh-door.json')
+
+  const savedEnv = {
+    SW_DOORS_DIR: process.env.SW_DOORS_DIR,
+    SW_DSH_DOOR_FILE: process.env.SW_DSH_DOOR_FILE,
+    SW_DSH_DOORS_DIR: process.env.SW_DSH_DOORS_DIR,
+    SW_SIDECAR_DISCOVERY_FILE: process.env.SW_SIDECAR_DISCOVERY_FILE,
+  }
+  try {
+    const { project, engine } = await workspaceOf(root, 'preflight')
+    const node = await engine.ledger.dag.add({ title: 'dsh work' })
+    await engine.config.set('host', 'dsh', { node: node.id })
+    await engine.ledger.cycles.start({ id: 'c1', title: 'C1', nodes: [node.id] })
+
+    await writeFile(doorFile, JSON.stringify({
+      kind: 'superworker-dsh-door',
+      protocolVersion: '1',
+      pid: process.pid,
+      address: '127.0.0.1',
+      port: doorServer.address().port,
+      token: 'words-face-door-token-0123456789',
+      startedAt: '2026-01-01T00:00:00Z',
+    }), 'utf8')
+    /* Only the explicit door file exists: discovery is pinned, whatever this machine runs. */
+    process.env.SW_DSH_DOOR_FILE = doorFile
+    process.env.SW_DSH_DOORS_DIR = join(root, 'no-dsh-doors')
+    delete process.env.SW_DOORS_DIR
+    delete process.env.SW_SIDECAR_DISCOVERY_FILE
+
+    const hosts = await words.run(project, ['hosts', '--json'])
+    assert.equal(hosts.ok, true, hosts.detail ?? '')
+    assert.deepEqual(JSON.parse(hosts.text).hosts.map((h) => h.host), ['dsh'])
+
+    const preflight = await words.run(project, ['cycle', 'preflight', 'c1', '--json'])
+    assert.equal(preflight.ok, true, preflight.detail ?? '')
+    const report = JSON.parse(preflight.text)
+    assert.equal(report.hosts[0].host, 'dsh')
+    const checks = report.hosts[0].checks
+    assert.ok(checks.some((c) => c.check === 'host-reachable' && c.severity === 'ok'))
+    assert.equal(checks.some((c) => c.check === 'host-probe-unavailable'), false)
+
+    /* The door gone: the same face now reads the target host as offline and blocks. */
+    await rm(doorFile, { force: true })
+    const offline = await words.run(project, ['cycle', 'preflight', 'c1', '--json'])
+    assert.equal(offline.ok, false)
+    const offlineReport = JSON.parse(offline.detail)
+    assert.equal(offlineReport.status, 'block')
+    const blocked = offlineReport.hosts[0].checks.find((c) => c.severity === 'block')
+    assert.ok(blocked?.remediation, 'the block names the repair')
+  } finally {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    doorServer.close()
+    doorServer.closeAllConnections()
     await rm(root, { recursive: true, force: true })
   }
 })

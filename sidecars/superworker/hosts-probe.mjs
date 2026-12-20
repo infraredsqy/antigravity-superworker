@@ -1,6 +1,8 @@
 /**
  * Host machine discovery: door-record scan and loopback `/health` + `/models` probes,
  * kept outside `superworker-core` and injected into the words layer via `WordsIO.hostsProbe`.
+ * The same discovery also backs `createPreflightHostProbe`, the engine's `preflightHost`
+ * adapter, so `cycle preflight` reads the same live doors the `hosts` word reports.
  */
 import { readdir, readFile } from 'node:fs/promises'
 import http from 'node:http'
@@ -227,6 +229,110 @@ export async function fetchHostModels(host, timeoutMs = MODELS_TIMEOUT_MS) {
     complete: body.complete === true,
     modelFormat: capability.modelFormat,
     requireExplicitModel: capability.requireExplicitModel,
+  }
+}
+
+/**
+ * One configured model route names a catalog entry: by exact id, or by the id after a provider
+ * prefix (`provider/model` names the catalog entry `model`) — a route is carried whole and the
+ * opener splits it, so both spellings point at the same served model.
+ */
+function routeMatchesCatalog(route, ids) {
+  if (ids.has(route)) return true
+  const slash = route.lastIndexOf('/')
+  return slash >= 0 && ids.has(route.slice(slash + 1))
+}
+
+/**
+ * Validate the group's explicitly configured routes against the one live host's catalog. Called
+ * only when routes were stated (an empty group never spends a `/models` round trip).
+ */
+async function modelCatalogCheckOf(target, routes, fetchModels) {
+  const host = target.capability.host
+  const reading = await fetchModels(target)
+  if (!reading.supported || !reading.complete) {
+    const detail = nonEmptyString(reading.detail)
+    return {
+      check: 'model-catalog',
+      severity: 'warn',
+      summary:
+        `"${host}" served no complete model catalog${detail === null ? '' : ` (${detail})`}, ` +
+        `so ${routes.length} configured route(s) could not be verified`,
+      remediation: `Confirm the route(s) with \`hosts --models ${host}\` before launching.`,
+    }
+  }
+  const ids = new Set(reading.models.map((model) => model.id))
+  const unknown = routes.filter((route) => !routeMatchesCatalog(route, ids))
+  if (unknown.length === 0) {
+    return {
+      check: 'model-catalog',
+      severity: 'ok',
+      summary: `${routes.length} configured route(s) named model(s) "${host}" serves`,
+    }
+  }
+  return {
+    check: 'model-catalog',
+    severity: 'warn',
+    summary: `configured route(s) missing from "${host}"'s catalog: ${unknown.join(', ')}`,
+    remediation: `List the live catalog with \`hosts --models ${host}\` and re-route these node(s) before launching.`,
+  }
+}
+
+/**
+ * Build the engine's `preflightHost` probe on the same discovery the `hosts` word rides: the
+ * target host is reachable when a door record led to a live process answering `/health`; a host
+ * that demands an explicit model with none stated warns; configured routes are validated against
+ * the `/models` catalog on demand — and only then. Unreachable is a `block` with the repair
+ * named, so preflight and `hosts` can no longer disagree about who is online. The placeholder
+ * host `"default"` (no driving host, nothing assigned) has no door to probe and stays static.
+ */
+export function createPreflightHostProbe({ probe = hostsProbe, homeDir } = {}) {
+  const discover = probe?.discover ?? hostsProbe.discover
+  const fetchModels = probe?.fetchModels ?? fetchHostModels
+  return async function preflightHost(input = {}) {
+    const host = nonEmptyString(input.host) ?? 'default'
+    if (host === 'default') {
+      return [{ check: 'host-static', severity: 'ok', summary: 'static check passed for "default" (no explicit host to probe)' }]
+    }
+    const routes = Array.isArray(input.models) ? input.models.filter((route) => nonEmptyString(route) !== null) : []
+    try {
+      const found = (await discover(homeDir)).find((entry) => entry?.capability?.host === host)
+      if (found === undefined) {
+        return [
+          {
+            check: 'host-offline',
+            severity: 'block',
+            summary: `target host "${host}" is not reachable: no door record on this machine led to a live process answering /health`,
+            remediation: `Start "${host}" so it publishes its door record, confirm with the hosts word, then preflight again.`,
+          },
+        ]
+      }
+      const checks = [
+        {
+          check: 'host-reachable',
+          severity: 'ok',
+          summary: `"${host}" answered /health (pid ${found.capability.pid}, port ${found.capability.port})`,
+        },
+      ]
+      if (found.capability.requireExplicitModel === true && routes.length === 0) {
+        checks.push({
+          check: 'explicit-model-missing',
+          severity: 'warn',
+          summary: `"${host}" requires an explicit model, but no node in this group states one: its sessions would open without a model`,
+          remediation: `State a route for "${host}" (config set model <route> --host ${host}, or dispatch --model <route>) before launching.`,
+        })
+      }
+      if (routes.length > 0) checks.push(await modelCatalogCheckOf(found, routes, fetchModels))
+      return checks
+    } catch (error) {
+      return [
+        {
+          check: 'probe-error',
+          severity: 'warn',
+          summary: `host preflight probe failed for "${host}": ${error instanceof Error ? error.message : String(error)}`,
+        },
+      ]
+    }
   }
 }
 
