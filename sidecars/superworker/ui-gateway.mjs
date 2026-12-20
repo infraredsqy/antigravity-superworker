@@ -10,6 +10,7 @@ import { booleanField, createUiPrefsStore } from './ui-prefs-store.mjs'
 import { createRecordReader } from './ui-reading.mjs'
 import { createWordsFace } from './ui-words.mjs'
 import { createSessionDoors } from './ui-doors.mjs'
+import { hostsProbe as defaultHostsProbe } from './hosts-probe.mjs'
 import { THEME_STYLESHEET } from './ui-theme.mjs'
 
 /**
@@ -207,7 +208,8 @@ export function aliveIdsOfLsConversations(entries) {
   return [...ids]
 }
 
-export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir, listConversations, aliveOf, modelsCatalogOf, onPrefWrite }) {
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir, listConversations, aliveOf, modelsCatalogOf, hostsProbe: injectedHostsProbe, onPrefWrite }) {
+  const activeHostsProbe = injectedHostsProbe ?? defaultHostsProbe
   const projectsDir = agProjectsDir !== undefined
     ? agProjectsDir
     : homeDir !== undefined
@@ -486,6 +488,38 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
               ? await words.sparkDone(root, body.id)
               : { ok: false, code: 'arg-not-allowed', detail: 'action' }
         return outcomeOf(outcome)
+      }
+
+      case '/api/ui/roster': {
+        if (method === 'GET') {
+          const [roster, probed] = await Promise.all([
+            words.readRoster(),
+            activeHostsProbe.discover(homeDir).catch(() => []),
+          ])
+          const hosts = [...new Set(probed.map((entry) => entry?.capability?.host).filter((h) => typeof h === 'string' && h.length > 0))].sort()
+          return ok({ ...roster, hosts })
+        }
+        if (method !== 'POST') return fail(405, 'method_not_allowed')
+        const outcome = body.action === 'set'
+          ? await words.setRosterEntry(body.host, body.model, body.note)
+          : body.action === 'remove'
+            ? await words.removeRosterEntry(body.host, body.model)
+            : body.action === 'policy'
+              ? await words.setRosterPolicy(body.policy)
+              : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        return outcomeOf(outcome)
+      }
+
+      case '/api/ui/roster/models': {
+        if (method !== 'GET') return fail(405, 'method_not_allowed')
+        const wanted = typeof search?.get === 'function' ? (search.get('host') ?? '').trim() : ''
+        if (wanted.length === 0) return ok({ host: '', supported: false, models: [] })
+        const probed = await activeHostsProbe.discover(homeDir).catch(() => [])
+        const target = probed.find((entry) => entry?.capability?.host === wanted)
+        if (target === undefined) return ok({ host: wanted, supported: false, models: [] })
+        const reading = await activeHostsProbe.fetchModels(target).catch(() => null)
+        if (reading === null || !reading.supported) return ok({ host: wanted, supported: false, models: [] })
+        return ok({ host: wanted, supported: true, models: reading.models })
       }
 
       case '/api/ui/open': {

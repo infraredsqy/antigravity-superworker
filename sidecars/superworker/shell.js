@@ -218,6 +218,36 @@
     resetGlobalConfig: function (_sessionId, workspaceRoot) {
       return postOutcome('/api/ui/preset', { root: workspaceRoot, layer: 'global', action: 'reset' })
     },
+    readRoster: function (_sessionId, _workspaceRoot) {
+      return callApi('/api/ui/roster').then(function (answer) {
+        return {
+          maxEntries: answer.maxEntries,
+          maxWidth: answer.maxWidth,
+          policy: answer.policy,
+          entries: answer.entries,
+          hosts: answer.hosts,
+        }
+      })
+    },
+    readRosterModels: function (_sessionId, _workspaceRoot, host) {
+      var safeHost = typeof host === 'string' ? host : ''
+      return callApi('/api/ui/roster/models?host=' + encodeURIComponent(safeHost)).then(function (answer) {
+        return {
+          host: answer.host,
+          supported: answer.supported,
+          models: answer.models,
+        }
+      })
+    },
+    setRosterEntry: function (_sessionId, _workspaceRoot, host, model, note) {
+      return postOutcome('/api/ui/roster', { action: 'set', host: host, model: model, note: note })
+    },
+    removeRosterEntry: function (_sessionId, _workspaceRoot, host, model) {
+      return postOutcome('/api/ui/roster', { action: 'remove', host: host, model: model })
+    },
+    setRosterPolicy: function (_sessionId, _workspaceRoot, policy) {
+      return postOutcome('/api/ui/roster', { action: 'policy', policy: policy })
+    },
     backfillProjectPreset: function (_sessionId, workspaceRoot, preset) {
       return postOutcome('/api/ui/preset', { root: workspaceRoot, layer: 'project', action: 'backfill', preset: preset })
     },

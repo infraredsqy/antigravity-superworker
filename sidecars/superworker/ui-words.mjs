@@ -401,6 +401,54 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
       if (landing.refused.length > 0) return this.landingRefused(landing.landed, landing.refused)
       return { ok: true, text: landing.said }
     },
+
+    /** Read the shared machine-level model routing roster (`~/.superworker/roster.json`). */
+    async readRoster() {
+      const engine = await enginePromise
+      const roster = await engine.readRoster(homeDir)
+      return {
+        maxEntries: engine.ROSTER_MAX_ENTRIES,
+        maxWidth: engine.ROSTER_MAX_WIDTH,
+        policy: roster.policy,
+        entries: roster.entries,
+      }
+    },
+
+    /** Add or replace one `(host, model)` entry in the machine-level roster. */
+    async setRosterEntry(host, model, note) {
+      const engine = await enginePromise
+      try {
+        await engine.setRosterEntry({ host, model, note }, homeDir)
+        return { ok: true, text: '' }
+      } catch (error) {
+        return { ok: false, code: 'tool-refused', detail: error instanceof Error ? error.message : String(error) }
+      }
+    },
+
+    /** Remove one `(host, model)` entry from the machine-level roster. */
+    async removeRosterEntry(host, model) {
+      const engine = await enginePromise
+      try {
+        await engine.removeRosterEntry({ host, model }, homeDir)
+        return { ok: true, text: '' }
+      } catch (error) {
+        return { ok: false, code: 'tool-refused', detail: error instanceof Error ? error.message : String(error) }
+      }
+    },
+
+    /** Set, replace, or clear the optional one-line machine-level routing policy. */
+    async setRosterPolicy(policy) {
+      if (typeof policy !== 'string') {
+        return { ok: false, code: 'tool-refused', detail: 'roster policy must be a string' }
+      }
+      const engine = await enginePromise
+      try {
+        await engine.setRosterPolicy(policy, homeDir)
+        return { ok: true, text: '' }
+      } catch (error) {
+        return { ok: false, code: 'tool-refused', detail: error instanceof Error ? error.message : String(error) }
+      }
+    },
   }
   return handle
 }

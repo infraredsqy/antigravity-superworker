@@ -1296,6 +1296,10 @@ function globalHomeDir(homeDir, env = process.env) {
 function globalConfigPath(homeDir) {
 	return configIn(globalHomeDir(homeDir), RECORD_DIR_NAME);
 }
+/** The location of the machine-layer model routing roster: `<home>/.superworker/roster.json`. */
+function globalRosterPath(homeDir) {
+	return join(globalHomeDir(homeDir), RECORD_DIR_NAME, "roster.json");
+}
 /**
 * The unified local host-door directory: `<home>/.superworker/doors/`. Every host writes its own
 * door file here (`<host>-<pid>.json`), so discovery scans one directory instead of knowing each
@@ -9126,6 +9130,7 @@ const TOP = {
 		"cycle",
 		"dag",
 		"config",
+		"roster",
 		"session"
 	]
 };
@@ -10251,6 +10256,96 @@ const GROUPS = {
 			"group": "session",
 			"summary": "Every note this machine holds, keyed by node id"
 		}]
+	},
+	"roster": {
+		"word": "roster",
+		"prog": "roster",
+		"summary": "global model routing notes",
+		"description": "Manage the machine-level model routing roster (`~/.superworker/roster.json`), shared across hosts. Holds an optional one-line policy and up to 20 `(host, model) -> note` entries (each text single-line, display width <= 200 where CJK/fullwidth=2 and ASCII=1). Edit only when the user explicitly asks to save or update a preference, confirm the exact wording first, and replace whole entries instead of appending.",
+		"dest": "roster_command",
+		"commands": [
+			{
+				"word": "list",
+				"prog": "roster list",
+				"description": null,
+				"positionals": [],
+				"options": [{ "flags": ["--json"] }],
+				"group": "roster",
+				"summary": "Print the saved global routing policy and model notes"
+			},
+			{
+				"word": "set",
+				"prog": "roster set",
+				"description": "Add or replace one `(host, model)` entry whole (never append). Single-line note, display width <= 200 (CJK/fullwidth=2, ASCII=1), max 20 entries. Confirm the exact note with the user before writing.",
+				"positionals": [],
+				"options": [
+					{
+						"flags": ["--host"],
+						"metavar": "HOST",
+						"required": true,
+						"help": "Host id (e.g. from `hosts`)"
+					},
+					{
+						"flags": ["--model"],
+						"metavar": "MODEL",
+						"required": true,
+						"help": "Model id (e.g. from `hosts --models <host>`)"
+					},
+					{
+						"flags": ["--note"],
+						"metavar": "TEXT",
+						"required": true,
+						"help": "One-line note replacing any existing text for this `(host, model)`"
+					},
+					{ "flags": ["--json"] }
+				],
+				"group": "roster",
+				"summary": "Add or replace one `(host, model)` note (whole-entry replace)"
+			},
+			{
+				"word": "rm",
+				"prog": "roster rm",
+				"description": null,
+				"positionals": [],
+				"options": [
+					{
+						"flags": ["--host"],
+						"metavar": "HOST",
+						"required": true,
+						"help": "Host id"
+					},
+					{
+						"flags": ["--model"],
+						"metavar": "MODEL",
+						"required": true,
+						"help": "Model id"
+					},
+					{ "flags": ["--json"] }
+				],
+				"group": "roster",
+				"summary": "Remove one `(host, model)` entry from the global roster"
+			},
+			{
+				"word": "policy",
+				"prog": "roster policy",
+				"description": "Read, replace, or clear the optional one-line global routing policy (single-line, display width <= 200). Confirm the exact wording with the user before writing.",
+				"positionals": [],
+				"options": [
+					{
+						"flags": ["--text"],
+						"metavar": "TEXT",
+						"help": "One-line global routing policy (replaces existing policy)"
+					},
+					{
+						"flags": ["--clear"],
+						"help": "Clear the global routing policy"
+					},
+					{ "flags": ["--json"] }
+				],
+				"group": "roster",
+				"summary": "Read, replace, or clear the optional one-line global routing policy"
+			}
+		]
 	}
 };
 const commandRows = COMMANDS;
@@ -13622,6 +13717,178 @@ const dagValidateVerb = run("dag validate", async (call) => {
 const dagHelpVerb = run("dag help", async (call) => {
 	return { stdout: call.helpText(call.specOf(call.groupFor("dag"))) };
 });
+// src/roster.ts
+/**
+* Global model routing roster (`<home>/.superworker/roster.json`).
+*
+* Stores the user's personal shortlist of `(host, model)` entries with one-line plain-language
+* notes plus an optional one-line overall policy, shared across hosts via `<home>/.superworker/`.
+* Ships completely empty (no built-in defaults or host stereotypes).
+*
+* Anti-bloat invariants are enforced on every write (shared by CLI/MCP words and UI):
+* - Single-line text only (newlines refused).
+* - Display width <= {@link ROSTER_MAX_WIDTH} (CJK/fullwidth/wide chars count as 2, others as 1).
+* - At most {@link ROSTER_MAX_ENTRIES} entries.
+* - Replace-only semantics per `(host, model)` (no append operation).
+*/
+const ROSTER_FILE_NAME = "roster.json";
+const ROSTER_MAX_ENTRIES = 20;
+const ROSTER_MAX_WIDTH = 200;
+const EMPTY_ROSTER = Object.freeze({
+	policy: "",
+	entries: Object.freeze([])
+});
+/**
+* East Asian / fullwidth / wide code point check for display-width accounting.
+* Counts fullwidth/CJK/Hangul/Kana/emoji-presentation symbols as 2, combining marks as 0,
+* and standard ASCII/Latin/other printable code points as 1.
+*/
+function isWideCodePoint(code) {
+	return code >= 4352 && (code <= 4447 || code === 9001 || code === 9002 || code >= 11904 && code <= 42191 && code !== 12351 || code >= 44032 && code <= 55203 || code >= 63744 && code <= 64255 || code >= 65040 && code <= 65049 || code >= 65072 && code <= 65135 || code >= 65280 && code <= 65376 || code >= 65504 && code <= 65510 || code >= 127744 && code <= 129791 || code >= 131072 && code <= 196605 || code >= 196608 && code <= 262141);
+}
+function isZeroWidthCodePoint(code) {
+	return code >= 768 && code <= 879 || code >= 8203 && code <= 8207 || code >= 65024 && code <= 65039 || code === 65279;
+}
+/** Compute CJK-fair display width: wide/fullwidth = 2, zero-width/combining = 0, others = 1. */
+function rosterDisplayWidth(text) {
+	let width = 0;
+	for (const ch of text) {
+		const code = ch.codePointAt(0);
+		if (code === void 0) continue;
+		if (isZeroWidthCodePoint(code)) continue;
+		width += isWideCodePoint(code) ? 2 : 1;
+	}
+	return width;
+}
+function normalizeSingleLine(raw, field, path, allowEmpty) {
+	if (typeof raw !== "string") throw new RecordError("invalid_value", path, `roster ${field} must be a string`);
+	if (/[\r\n\u2028\u2029]/.test(raw)) throw new RecordError("invalid_value", path, `roster ${field} must be a single line (newlines are not allowed)`);
+	if ((field === "host" || field === "model") && raw.includes("\0")) throw new RecordError("invalid_value", path, `roster ${field} must not contain NUL bytes`);
+	const trimmed = raw.trim();
+	if (!allowEmpty && trimmed.length === 0) throw new RecordError("invalid_value", path, `roster ${field} must not be empty`);
+	return trimmed;
+}
+function validateTextWidth(text, field, path) {
+	const width = rosterDisplayWidth(text);
+	if (width > 200) throw new RecordError("invalid_value", path, `roster ${field} exceeds display width limit (${width}/200; CJK/fullwidth=2, ASCII=1). Distill into one short sentence and replace instead of appending.`);
+}
+function entryKey(host, model) {
+	return `${host}\0${model}`;
+}
+function sanitizeStoredDoc(raw) {
+	if (!isJsonObject(raw)) return EMPTY_ROSTER;
+	const policy = typeof raw.policy === "string" && !/[\r\n\u2028\u2029]/.test(raw.policy) ? raw.policy.trim() : "";
+	const safePolicy = rosterDisplayWidth(policy) <= 200 ? policy : "";
+	const seen = /* @__PURE__ */ new Set();
+	const entries = [];
+	if (Array.isArray(raw.entries)) for (const item of raw.entries) {
+		if (!isJsonObject(item)) continue;
+		if (typeof item.host !== "string" || typeof item.model !== "string" || typeof item.note !== "string") continue;
+		if (/[\r\n\u2028\u2029]/.test(item.host) || /[\r\n\u2028\u2029]/.test(item.model) || /[\r\n\u2028\u2029]/.test(item.note)) continue;
+		if (item.host.includes("\0") || item.model.includes("\0")) continue;
+		const host = item.host.trim();
+		const model = item.model.trim();
+		const note = item.note.trim();
+		if (host.length === 0 || model.length === 0 || note.length === 0) continue;
+		if (rosterDisplayWidth(note) > 200) continue;
+		const key = entryKey(host, model);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		entries.push({
+			host,
+			model,
+			note
+		});
+		if (entries.length >= 20) break;
+	}
+	return {
+		policy: safePolicy,
+		entries
+	};
+}
+async function readRosterUnlocked(path) {
+	const reading = await readJsonFile(path);
+	return reading.kind === "missing" ? EMPTY_ROSTER : sanitizeStoredDoc(reading.value);
+}
+/** Read the machine-layer model routing roster. Missing or corrupt files return an empty roster. */
+async function readRoster(homeDir) {
+	const path = globalRosterPath(homeDir);
+	try {
+		return await readRosterUnlocked(path);
+	} catch (error) {
+		if (error instanceof RecordError && (error.code === "parse_failure" || error.code === "invalid_utf8")) return EMPTY_ROSTER;
+		throw error;
+	}
+}
+/** Add or replace (never append) one `(host, model)` entry in the machine-layer roster. */
+async function setRosterEntry(input, homeDir) {
+	const path = globalRosterPath(homeDir);
+	const host = normalizeSingleLine(input.host, "host", path, false);
+	const model = normalizeSingleLine(input.model, "model", path, false);
+	const note = normalizeSingleLine(input.note, "note", path, false);
+	validateTextWidth(note, "note", path);
+	return withLedgerLock(recordPaths(globalHomeDir(homeDir)), async () => {
+		const current = await readRosterUnlocked(path);
+		const key = entryKey(host, model);
+		const idx = current.entries.findIndex((entry) => entryKey(entry.host, entry.model) === key);
+		if (idx === -1 && current.entries.length >= 20) throw new RecordError("invalid_value", path, `roster entry limit reached (20/20). Remove or replace an existing entry first.`);
+		const nextEntries = idx === -1 ? [...current.entries, {
+			host,
+			model,
+			note
+		}] : current.entries.map((entry, i) => i === idx ? {
+			host,
+			model,
+			note
+		} : entry);
+		const next = {
+			policy: current.policy,
+			entries: nextEntries
+		};
+		await atomicWriteJson(path, next);
+		return next;
+	});
+}
+/** Remove one `(host, model)` entry from the machine-layer roster. Idempotent if absent. */
+async function removeRosterEntry(input, homeDir) {
+	const path = globalRosterPath(homeDir);
+	const host = normalizeSingleLine(input.host, "host", path, false);
+	const model = normalizeSingleLine(input.model, "model", path, false);
+	return withLedgerLock(recordPaths(globalHomeDir(homeDir)), async () => {
+		const current = await readRosterUnlocked(path);
+		const key = entryKey(host, model);
+		const nextEntries = current.entries.filter((entry) => entryKey(entry.host, entry.model) !== key);
+		const next = {
+			policy: current.policy,
+			entries: nextEntries
+		};
+		if (nextEntries.length !== current.entries.length) await atomicWriteJson(path, next);
+		return next;
+	});
+}
+/** Set, replace, or clear (empty string) the machine-layer one-line routing policy. */
+async function setRosterPolicy(rawPolicy, homeDir) {
+	const path = globalRosterPath(homeDir);
+	const policy = normalizeSingleLine(rawPolicy, "policy", path, true);
+	validateTextWidth(policy, "policy", path);
+	return withLedgerLock(recordPaths(globalHomeDir(homeDir)), async () => {
+		const current = await readRosterUnlocked(path);
+		const next = {
+			policy,
+			entries: current.entries
+		};
+		await atomicWriteJson(path, next);
+		return next;
+	});
+}
+/** Compact printable lines for `config describe` / `roster list`. Returns `[]` when empty. */
+function formatRosterLines(roster) {
+	if (roster.policy.length === 0 && roster.entries.length === 0) return [];
+	const lines = [];
+	if (roster.policy.length > 0) lines.push(`  policy: ${roster.policy}`);
+	for (const entry of roster.entries) lines.push(`  ${entry.host} / ${entry.model} — ${entry.note}`);
+	return lines;
+}
 // src/words/verbs/config.ts
 /**
 * The settings words: the `config` group — one chain's readings, writes and the scope's description.
@@ -13987,6 +14254,10 @@ const configDescribeVerb = run("config describe", async (call) => {
 		}
 	}
 	if (guideLines.length > 0) lines.push(...lines.length > 0 ? [""] : [], "guides:", ...guideLines);
+	if (named.length === 0) {
+		const rosterLines = formatRosterLines(await readRoster(io.homeDir));
+		if (rosterLines.length > 0) lines.push(...lines.length > 0 ? [""] : [], "roster:", ...rosterLines);
+	}
 	if (at === void 0 || "project" in at) {
 		if ((await starterPresetStanding(root, { homeDir: io.homeDir })).hintApplies) lines.push(...lines.length > 0 ? [""] : [], `notice: ${MISSING_CODE_HINT} Confirm with the user whether this workspace is code-engineering (\`code = on\`) or general/office (\`code = off\`).`);
 	}
@@ -14866,6 +15137,91 @@ const hostsVerb = run("hosts", async (call) => {
 	}
 	return { stdout: lines.join("\n") };
 });
+// src/words/roster.ts
+function rosterText(roster) {
+	const lines = formatRosterLines(roster);
+	if (lines.length === 0) return "global model roster is empty.";
+	return [`Global model roster (${roster.entries.length}/20, max width 200):`, ...lines].join("\n");
+}
+const rosterListVerb = run("roster list", async (call) => {
+	const { values, io } = call;
+	const roster = await readRoster(io.homeDir);
+	if (values.json === true) return { stdout: pyIndented({
+		maxEntries: 20,
+		maxWidth: 200,
+		policy: roster.policy,
+		entries: roster.entries
+	}) };
+	return { stdout: rosterText(roster) };
+});
+const rosterSetVerb = run("roster set", async (call) => {
+	const { values, io } = call;
+	const host = typeof values.host === "string" ? values.host : "";
+	const model = typeof values.model === "string" ? values.model : "";
+	const note = typeof values.note === "string" ? values.note : "";
+	try {
+		const roster = await setRosterEntry({
+			host,
+			model,
+			note
+		}, io.homeDir);
+		if (values.json === true) return { stdout: pyIndented({
+			maxEntries: 20,
+			maxWidth: 200,
+			policy: roster.policy,
+			entries: roster.entries
+		}) };
+		return { stdout: `saved ${host.trim()} / ${model.trim()}.\n${rosterText(roster)}` };
+	} catch (error) {
+		return refuse(error instanceof Error ? error.message : String(error), 2);
+	}
+});
+const rosterRmVerb = run("roster rm", async (call) => {
+	const { values, io } = call;
+	const host = typeof values.host === "string" ? values.host : "";
+	const model = typeof values.model === "string" ? values.model : "";
+	try {
+		const roster = await removeRosterEntry({
+			host,
+			model
+		}, io.homeDir);
+		if (values.json === true) return { stdout: pyIndented({
+			maxEntries: 20,
+			maxWidth: 200,
+			policy: roster.policy,
+			entries: roster.entries
+		}) };
+		return { stdout: `removed ${host.trim()} / ${model.trim()} (if present).\n${rosterText(roster)}` };
+	} catch (error) {
+		return refuse(error instanceof Error ? error.message : String(error), 2);
+	}
+});
+const rosterPolicyVerb = run("roster policy", async (call) => {
+	const { values, io } = call;
+	const clear = values.clear === true;
+	const hasText = typeof values.text === "string";
+	if (clear && hasText) return refuse("pass either --text or --clear, not both.", 2);
+	if (!clear && !hasText) {
+		const roster = await readRoster(io.homeDir);
+		if (values.json === true) return { stdout: pyIndented({
+			maxWidth: 200,
+			policy: roster.policy
+		}) };
+		return { stdout: roster.policy.length === 0 ? "(no global routing policy set)" : roster.policy };
+	}
+	try {
+		const roster = await setRosterPolicy(clear ? "" : String(values.text), io.homeDir);
+		if (values.json === true) return { stdout: pyIndented({
+			maxEntries: 20,
+			maxWidth: 200,
+			policy: roster.policy,
+			entries: roster.entries
+		}) };
+		return { stdout: roster.policy.length === 0 ? "cleared global routing policy." : `saved global routing policy.\n${rosterText(roster)}` };
+	} catch (error) {
+		return refuse(error instanceof Error ? error.message : String(error), 2);
+	}
+});
 // src/words/holder.ts
 /** The line a closing call started without `--cycle`, or the sentence that says why there is none. */
 async function lineHoldingOf(superworker, nodeId) {
@@ -15272,6 +15628,10 @@ const HANDLERS = {
 	"config unset": configUnsetVerb,
 	"config list": configListVerb,
 	"config describe": configDescribeVerb,
+	"roster list": rosterListVerb,
+	"roster set": rosterSetVerb,
+	"roster rm": rosterRmVerb,
+	"roster policy": rosterPolicyVerb,
 	"session show": sessionShowVerb,
 	"session list": sessionListVerb
 };
@@ -15551,4 +15911,4 @@ function normalize(answer) {
 		stderr: streamText(answer.stderr)
 	};
 }
-export { BUILTIN_KNOBS, everyRow as COMMANDS, CONSULT_PROMPT, DEFAULT_STARTER_PRESET, groupRows as GROUPS, LEGACY_DIR_NAME, LONG_RESULT_LIMIT, PLUGIN_SKILL_FILE, RECORD_DIR_NAME, RELAY_FAULT_DETAIL_LIMIT, SIGNALS_DIR_NAME, STARTER_PRESETS, STARTER_PRESET_KNOB, STARTER_PRESET_NAMES, SimulatedExecutor, UNASSIGNED_PROMPT, acceptedLayers, answer, clearRelayFault, declaredKnobSpecs, describe, dismissPluginEvent, effectiveGlobalStarterFields, flattenRelayFaultDetail, globalDoorPath, globalDoorsDir, globalStarterPreset, hasLegacyRecord, helpText, isRecognizableLegacyRecord, knobSpecs, legacyDshDoorsDir, legacyRecordDir, loadPlugins, longResultPointerOf, migrationPreconditions, open, parse, projectRootOf, readPluginEvents, readRelayFaults, recordPluginEvent, recordRelayFault, sidecarDiscoveryPaths, skillFolders, skillProblems, specOf, starterPresetStanding, topHelp, usageError };
+export { BUILTIN_KNOBS, everyRow as COMMANDS, CONSULT_PROMPT, DEFAULT_STARTER_PRESET, EMPTY_ROSTER, groupRows as GROUPS, LEGACY_DIR_NAME, LONG_RESULT_LIMIT, PLUGIN_SKILL_FILE, RECORD_DIR_NAME, RELAY_FAULT_DETAIL_LIMIT, ROSTER_FILE_NAME, ROSTER_MAX_ENTRIES, ROSTER_MAX_WIDTH, SIGNALS_DIR_NAME, STARTER_PRESETS, STARTER_PRESET_KNOB, STARTER_PRESET_NAMES, SimulatedExecutor, UNASSIGNED_PROMPT, acceptedLayers, answer, clearRelayFault, declaredKnobSpecs, describe, dismissPluginEvent, effectiveGlobalStarterFields, flattenRelayFaultDetail, formatRosterLines, globalDoorPath, globalDoorsDir, globalRosterPath, globalStarterPreset, hasLegacyRecord, helpText, isRecognizableLegacyRecord, knobSpecs, legacyDshDoorsDir, legacyRecordDir, loadPlugins, longResultPointerOf, migrationPreconditions, open, parse, projectRootOf, readPluginEvents, readRelayFaults, readRoster, recordPluginEvent, recordRelayFault, removeRosterEntry, rosterDisplayWidth, setRosterEntry, setRosterPolicy, sidecarDiscoveryPaths, skillFolders, skillProblems, specOf, starterPresetStanding, topHelp, usageError };

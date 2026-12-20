@@ -14074,6 +14074,29 @@ var SuperworkerUI = (function(exports) {
 		"settings.interop.inbound.desc": "Allow other local Superworker hosts to dispatch and hand off nodes over the loopback door",
 		"settings.interop.requireModel.name": "Require an explicit model from other hosts",
 		"settings.interop.requireModel.desc": "Refuse an open that names no model (model_required) instead of falling back to this host’s default model",
+		"settings.roster.title": "Model routing roster",
+		"settings.roster.desc": "Shared shortlist of preferred models with one-line notes. Read only during routing (/sw-route); ships empty with no built-in assumptions.",
+		"settings.roster.policy.label": "Overall policy (optional)",
+		"settings.roster.policy.placeholder": "One short line for breaking ties across models",
+		"settings.roster.entries.label": "Saved models ({count}/{max})",
+		"settings.roster.empty": "No entries yet. Notes saved here guide routing when planning nodes.",
+		"settings.roster.add.label": "Add or replace entry",
+		"settings.roster.hostLabel": "Host",
+		"settings.roster.hostPlaceholder": "Enter host ID",
+		"settings.roster.modelLabel": "Model",
+		"settings.roster.modelPlaceholder": "Enter model ID",
+		"settings.roster.loadingModels": "Loading models…",
+		"settings.roster.customOption": "Custom…",
+		"settings.roster.noteLabel": "Note",
+		"settings.roster.notePlaceholder": "One line: when to pick this model or cost warning (replaces existing)",
+		"settings.roster.save": "Save",
+		"settings.roster.add": "Add",
+		"settings.roster.replace": "Replace",
+		"settings.roster.remove": "Remove",
+		"settings.roster.clear": "Clear",
+		"settings.roster.offline": "offline",
+		"settings.roster.limitReached": "Entry limit reached ({max}). Remove or replace an existing entry first.",
+		"settings.roster.saveFailed": "Failed to save",
 		"settings.cap.label": "Provides",
 		"settings.cap.tab": "Panel tab",
 		"settings.cap.skills": "Skills",
@@ -14702,6 +14725,29 @@ var SuperworkerUI = (function(exports) {
 		"settings.interop.inbound.desc": "允许本机其他 Superworker 宿主通过回环门协同派发与接力节点",
 		"settings.interop.requireModel.name": "跨宿主请求必须指定模型",
 		"settings.interop.requireModel.desc": "外部宿主未指定模型即拒收（model_required），不悄悄回落到本机默认模型",
+		"settings.roster.title": "模型路由花名册",
+		"settings.roster.desc": "跨宿主共享的常用模型与一句分工备注，仅在规划路由（/sw-route）时读取，无内置偏好。",
+		"settings.roster.policy.label": "全局总策略（可选）",
+		"settings.roster.policy.placeholder": "一句话说明多个模型都适用时如何取舍",
+		"settings.roster.entries.label": "已记录模型（{count}/{max}）",
+		"settings.roster.empty": "暂未记录。添加后，规划路由时会参考这里的备注。",
+		"settings.roster.add.label": "添加或覆盖条目",
+		"settings.roster.hostLabel": "宿主",
+		"settings.roster.hostPlaceholder": "输入宿主 ID",
+		"settings.roster.modelLabel": "模型",
+		"settings.roster.modelPlaceholder": "输入模型 ID",
+		"settings.roster.loadingModels": "正在读取模型清单…",
+		"settings.roster.customOption": "手动输入…",
+		"settings.roster.noteLabel": "分工备注",
+		"settings.roster.notePlaceholder": "一句话说明适用场景或成本提示（整条覆盖）",
+		"settings.roster.save": "保存",
+		"settings.roster.add": "添加",
+		"settings.roster.replace": "覆盖",
+		"settings.roster.remove": "删除",
+		"settings.roster.clear": "清空",
+		"settings.roster.offline": "离线",
+		"settings.roster.limitReached": "已达上限（{max} 条），请先删除或覆盖已有条目。",
+		"settings.roster.saveFailed": "保存失败",
 		"settings.cap.label": "包含能力",
 		"settings.cap.tab": "面板页",
 		"settings.cap.skills": "技能",
@@ -21837,7 +21883,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	//#endregion
 	//#region virtual:superworker-settings-section
-	var virtual_superworker_settings_section_default = "/* dsh-superworker · the panel's section inside DSH's own settings — the sheet that serves\n * `settings.tsx` (`SettingsSection`): one row per switch, and the\n * machine-layer row that borrows the current session's workspace. The section is drawn in DSH's\n * settings panel, a tree of its own, so its rules lead with the section's own root\n * (`.superworker-settings-page`) rather than the main page's class; the build hands this sheet out\n * as a module of its own for that slot and does **not** join it into the product's sheet, so this\n * file is the page's one source.\n *\n * The row shape is DSH's own: the name with one description line under it, the control at the right\n * end — 16px 0 padding, 24px gap, a 14/20 name and a 12/18 caption — so the page reads as a\n * continuation of the settings pages around it. Colours are DSH's own aliases only: the section\n * lives inside the settings panel, where those aliases always exist. */\n\n.superworker-settings-page {\n  display: flex;\n  flex-direction: column;\n  padding: 8px 0;\n  max-width: 760px;\n  font-family: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 24px;\n  padding: 16px 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-text {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-settings-title-line {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-tag {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-label {\n  font-size: 14px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-sub-label {\n  font-size: 13px;\n  line-height: 19px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-desc {\n  margin-top: 4px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The on / off control: a switch in DSH's own shape — the same track and thumb the settings\n * section's rows wear. The checked track is the theme's link ink, the one colour this panel uses\n * for \"in play\". */\n.superworker-settings-page .superworker-settings-switch {\n  flex: none;\n  display: inline-flex;\n  width: 36px;\n  height: 20px;\n  padding: 2px;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l3);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] {\n  background: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-swthumb {\n  width: 16px;\n  height: 16px;\n  border-radius: 50%;\n  corner-shape: round;\n  background: var(--dsw-alias-label-primary);\n  transition: transform 120ms ease;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] .superworker-settings-swthumb {\n  transform: translateX(16px);\n}\n\n.superworker-settings-page .superworker-settings-switch:disabled {\n  cursor: not-allowed;\n}\n\n/* A line of the section's own words under the row: the refusal, the unavailable namespace, the\n * sentence standing where no session is bridged. It is a reading, not a control. */\n.superworker-settings-page .superworker-settings-msg {\n  margin: 0;\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* The picker. Every view that offers a choice out of a list says it the same way, so the field is\n * one object: the engine's own arrow is painted over by a caret of ours (the native arrow ignores\n * the theme), and the field keeps its reading ink quiet — it is a control, not a reading. */\n.superworker-settings-page .superworker-settings-pick {\n  position: relative;\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n}\n\n.superworker-settings-page .superworker-settings-pick::after {\n  content: '\\25BE';\n  position: absolute;\n  right: 9px;\n  top: 50%;\n  transform: translateY(-50%);\n  font-size: 9px;\n  line-height: 1;\n  color: var(--dsw-alias-label-caption);\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-pick select {\n  appearance: none;\n  -webkit-appearance: none;\n  margin: 0;\n  padding: 5px 26px 5px 10px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-secondary);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  font: var(--dsw-font-xxs-12);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-pick select:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-pick select option {\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* A number box, at the standard control's height and radius. Digits go through the code face with\n * tabular figures, and the view that draws it sets its own width. */\n.superworker-settings-page .superworker-settings-numin {\n  flex: none;\n  width: 96px;\n  height: 34px;\n  padding: 0 12px;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-bg-layer-3);\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-md);\n}\n\n/* The line has never written this number: the box says so. It carries no digits, so it does not\n * wear the code face. */\n.superworker-settings-page .superworker-settings-numin.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* A whole-number box worn as a minus and a plus flanking it: the group is the box, so the face\n * (fill, hairline, corner) sits on the group and the word inside stands naked. 28px is the pick's\n * height and radius-xs its corner, so the stepped box and the picker beside it are one size. The\n * hands take no tab stop — the keyboard's road stays the box's own ↑/↓. */\n.superworker-settings-page .superworker-numstep {\n  flex: none;\n  display: inline-flex;\n  align-items: stretch;\n  height: 28px;\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  overflow: hidden;\n}\n\n.superworker-settings-page .superworker-numstep:hover {\n  background: var(--dsw-alias-bg-layer-3);\n}\n\n/* A hand: quiet ink at rest, the reading ink under the pointer, and the hairline between hand and\n * word so the three segments read as one object with joints. */\n.superworker-settings-page .superworker-numstep > button {\n  flex: none;\n  width: 26px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n  border: 0;\n  background: none;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-numstep > button:first-child {\n  border-right: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:last-child {\n  border-left: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-numstep > button:active {\n  background: var(--dsw-alias-interactive-bg-active);\n}\n\n.superworker-settings-page .superworker-numstep > button:disabled {\n  cursor: not-allowed;\n}\n\n/* The word takes its lane and nothing else: the group owns every pixel of the box's face, so the\n * word states the count's own type itself. The native spinner stays hidden under it — the hands\n * are this group's, and a second pair growing at the word's edge on hover would be two answers to\n * one press. */\n.superworker-settings-page .superworker-numword {\n  width: 52px;\n  height: auto;\n  padding: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: none;\n  border: 0;\n  border-radius: 0;\n  appearance: none;\n  -webkit-appearance: none;\n}\n\n.superworker-settings-page .superworker-numword::-webkit-inner-spin-button,\n.superworker-settings-page .superworker-numword::-webkit-outer-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.superworker-settings-page .superworker-numword.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-group {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open + .superworker-settings-group {\n  margin-top: 6px;\n}\n\n.superworker-settings-page .superworker-settings-adv-group {\n  appearance: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  width: calc(100% + 12px);\n  margin: 0 -6px;\n  padding: 8px 6px;\n  border: 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs) var(--dsw-radius-xs) 0 0;\n  background: transparent;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 16px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n  text-align: left;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-adv-group:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-adv-group {\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group-chevron {\n  flex: none;\n  color: var(--dsw-alias-label-tertiary);\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-group-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-group-body {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-plugin-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n/* The mark on an inspection whose shape is still moving: the section's one \"in play\" blue, framed\n * so it is met before the name it qualifies. The word is that blue read toward the reading ink —\n * the theme's link step alone is a 4.2:1 word on the light palette, and this one is 11px — and the\n * frame is the same ink as the word, so the box and its word are one colour rather than two. The\n * frame is 1px because a hue-carrying edge is never a hairline, and the ground is that blue at a\n * twelfth, enough to fill the frame and not enough to shout. */\n.superworker-settings-page .superworker-settings-plugin-tag {\n  font-size: 11px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  padding: 0 6px;\n  border-radius: var(--dsw-radius-xs);\n  white-space: nowrap;\n}\n\n.superworker-settings-page .superworker-settings-plugin-tag.is-updated {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);\n  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 68%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-sticky {\n  position: sticky;\n  top: 0;\n  z-index: 10;\n  padding: 8px 0;\n}\n\n.superworker-settings-page .superworker-settings-token-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 10px 14px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-token-label {\n  flex: none;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-token-track {\n  position: relative;\n  flex: 1 1 auto;\n  height: 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l2);\n  overflow: hidden;\n  pointer-events: none;\n  user-select: none;\n}\n\n.superworker-settings-page .superworker-settings-token-fill {\n  position: absolute;\n  inset: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: linear-gradient(\n    90deg,\n    var(--dsw-alias-state-success-primary) 0%,\n    var(--dsw-alias-state-warn-primary) 55%,\n    var(--dsw-alias-state-error-primary) 100%\n  );\n  clip-path: inset(0 calc(100% - var(--superworker-token-pct, 45%)) 0 0 round 999px);\n  transition: clip-path 380ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n\n.superworker-settings-page .superworker-settings-token-ticks {\n  position: absolute;\n  inset: 0;\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-token-tick {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  width: 1px;\n  background: var(--dsw-alias-bg-layer-1);\n  opacity: 0.45;\n}\n\n.superworker-settings-page .superworker-settings-token-tick.is-t1 { left: 22%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t2 { left: 38%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t3 { left: 58%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t4 { left: 78%; }\n\n.superworker-settings-page .superworker-settings-token-level {\n  flex: none;\n  min-width: 34px;\n  text-align: right;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='1'] .superworker-settings-token-level,\n.superworker-settings-page .superworker-settings-token-bar[data-level='2'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 80%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='3'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 52%, var(--dsw-alias-state-success-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='4'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='5'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-adv-footer {\n  margin-top: 6px;\n  padding-top: 10px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n}\n\n.superworker-settings-page .superworker-settings-adv-note {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-reset {\n  appearance: none;\n  background: transparent;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  color: var(--dsw-alias-label-secondary);\n  padding: 4px 10px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-reset:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-reset:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mode-block {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mode-block .superworker-settings-row {\n  border-bottom: 0;\n}\n\n.superworker-settings-page .superworker-settings-mode-head {\n  padding-bottom: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-wrap {\n  padding-bottom: 16px;\n}\n\n.superworker-settings-page .superworker-settings-preset-cards {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-card {\n  appearance: none;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 12px 14px;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  transition: border-color 140ms ease, background 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-general {\n  --sp-c: var(--dsw-alias-state-success-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-code,\n.superworker-settings-page .superworker-settings-preset-card.is-custom {\n  --sp-c: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-preset-card:hover:not(:disabled),\n.superworker-settings-page .superworker-settings-preset-card:focus-visible:not(:disabled) {\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 8%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-picked {\n  border-width: 1px;\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 10%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-preset-badge {\n  flex: none;\n  display: grid;\n  place-items: center;\n  width: 24px;\n  height: 24px;\n  color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 12%, transparent);\n  border: 0.5px solid color-mix(in srgb, var(--sp-c) 30%, transparent);\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-preset-name {\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-desc {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-confirm-bar {\n  margin: 10px 0 0 0;\n  padding: 10px 12px;\n  border-radius: var(--dsw-radius-md);\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 35%, transparent);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-confirm-text {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n  flex: 1 1 240px;\n}\n\n.superworker-settings-page .superworker-settings-confirm-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-btn-primary {\n  appearance: none;\n  background: var(--dsw-alias-link);\n  color: var(--dsw-alias-label-primary);\n  border: 0;\n  border-radius: var(--dsw-radius-xs);\n  padding: 4px 12px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-modules {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-mod {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mod.is-gated .superworker-settings-mod-head {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-pending .superworker-settings-mod-head {\n  opacity: 0.62;\n}\n\n.superworker-settings-page .superworker-settings-mod-head {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 14px 6px;\n  margin: 0 -6px;\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable {\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn {\n  appearance: none;\n  flex: none;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn:disabled {\n  opacity: 0.3;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevron {\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-open .superworker-settings-mod-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-mod-chev-spacer {\n  width: 12px;\n  height: 12px;\n}\n\n.superworker-settings-page .superworker-settings-mod-right {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-mod-body {\n  margin: 0 0 14px 28px;\n  padding: 0;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  overflow: hidden;\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-cap {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 14px;\n  padding: 10px 12px;\n  background: var(--dsw-alias-bg-layer-2);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.superworker-settings-page .superworker-settings-cap-title {\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-cap-item {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-key {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-cap-tab {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 8px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 500;\n}\n\n.superworker-settings-page .superworker-settings-cap-skill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  font-family: var(--ds-font-family-code);\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-note {\n  padding: 8px 12px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-cap-note:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 10px 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-sub-row:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row.is-disabled {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-row-hint {\n  display: inline-flex;\n  align-items: flex-start;\n  gap: 5px;\n  margin-top: 2px;\n  font-size: 11.5px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-row-hint svg {\n  flex: none;\n  margin-top: 2px;\n}\n\n/* Pending is not gated: the control keeps focus and its last confirmed reading, but goes quieter\n * and shows the browser's progress cursor while its write settles. */\n.superworker-settings-page .superworker-settings-sub-row.is-pending {\n  opacity: 0.62;\n}\n\n.superworker-settings-page [aria-disabled='true'] {\n  cursor: progress;\n}\n\n.superworker-settings-page .superworker-settings-switch.is-pending,\n.superworker-settings-page .superworker-settings-reset.is-pending,\n.superworker-settings-page .superworker-settings-btn-primary.is-pending,\n.superworker-settings-page .superworker-settings-preset-card.is-pending {\n  opacity: 0.62;\n}\n\n/* 数字框的壳：fieldset 自带的框线和内边距摘掉，宽度只由里面那只定宽的计数框决定。`flex: none` 是这条\n * 规则的要点——壳里子项的宽度是写死的，壳一旦被当成可压缩的弹性项分走收缩量，收缩只落在壳的边框盒\n * 上，计数框就顶出壳外、越过整行的右缘（说明文字长的那行最先露出来）。让壳不参与收缩，收缩量全部归\n * 说明文字那一列，与右侧是下拉框的那些行右缘对齐。 */\n.superworker-settings-page .superworker-settings-gate {\n  flex: none;\n  border: 0;\n  padding: 0;\n  margin: 0;\n}\n\n/* A count row whose states are choices draws the pick and the stepped box as one control: the pick\n * names the states, the box states the count and stands dead under every other state — the\n * browser's own disabled semantics carry it, so the wrapper is a fieldset with its chrome reset,\n * dimmed like a gated row. */\n.superworker-settings-page .superworker-countmode {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-countmode-num {\n  display: inline-flex;\n  align-items: center;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-countmode-num[disabled] {\n  opacity: 0.48;\n}\n";
+	var virtual_superworker_settings_section_default = "/* dsh-superworker · the panel's section inside DSH's own settings — the sheet that serves\n * `settings.tsx` (`SettingsSection`): one row per switch, and the\n * machine-layer row that borrows the current session's workspace. The section is drawn in DSH's\n * settings panel, a tree of its own, so its rules lead with the section's own root\n * (`.superworker-settings-page`) rather than the main page's class; the build hands this sheet out\n * as a module of its own for that slot and does **not** join it into the product's sheet, so this\n * file is the page's one source.\n *\n * The row shape is DSH's own: the name with one description line under it, the control at the right\n * end — 16px 0 padding, 24px gap, a 14/20 name and a 12/18 caption — so the page reads as a\n * continuation of the settings pages around it. Colours are DSH's own aliases only: the section\n * lives inside the settings panel, where those aliases always exist. */\n\n.superworker-settings-page {\n  display: flex;\n  flex-direction: column;\n  padding: 8px 0;\n  max-width: 760px;\n  font-family: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 24px;\n  padding: 16px 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-text {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-settings-title-line {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-tag {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-label {\n  font-size: 14px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-sub-label {\n  font-size: 13px;\n  line-height: 19px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-desc {\n  margin-top: 4px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The on / off control: a switch in DSH's own shape — the same track and thumb the settings\n * section's rows wear. The checked track is the theme's link ink, the one colour this panel uses\n * for \"in play\". */\n.superworker-settings-page .superworker-settings-switch {\n  flex: none;\n  display: inline-flex;\n  width: 36px;\n  height: 20px;\n  padding: 2px;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l3);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] {\n  background: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-swthumb {\n  width: 16px;\n  height: 16px;\n  border-radius: 50%;\n  corner-shape: round;\n  background: var(--dsw-alias-label-primary);\n  transition: transform 120ms ease;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] .superworker-settings-swthumb {\n  transform: translateX(16px);\n}\n\n.superworker-settings-page .superworker-settings-switch:disabled {\n  cursor: not-allowed;\n}\n\n/* A line of the section's own words under the row: the refusal, the unavailable namespace, the\n * sentence standing where no session is bridged. It is a reading, not a control. */\n.superworker-settings-page .superworker-settings-msg {\n  margin: 0;\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* The picker. Every view that offers a choice out of a list says it the same way, so the field is\n * one object: the engine's own arrow is painted over by a caret of ours (the native arrow ignores\n * the theme), and the field keeps its reading ink quiet — it is a control, not a reading. */\n.superworker-settings-page .superworker-settings-pick {\n  position: relative;\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n}\n\n.superworker-settings-page .superworker-settings-pick::after {\n  content: '\\25BE';\n  position: absolute;\n  right: 9px;\n  top: 50%;\n  transform: translateY(-50%);\n  font-size: 9px;\n  line-height: 1;\n  color: var(--dsw-alias-label-caption);\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-pick select {\n  appearance: none;\n  -webkit-appearance: none;\n  margin: 0;\n  padding: 5px 26px 5px 10px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-secondary);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  font: var(--dsw-font-xxs-12);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-pick select:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-pick select option {\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* A number box, at the standard control's height and radius. Digits go through the code face with\n * tabular figures, and the view that draws it sets its own width. */\n.superworker-settings-page .superworker-settings-numin {\n  flex: none;\n  width: 96px;\n  height: 34px;\n  padding: 0 12px;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-bg-layer-3);\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-md);\n}\n\n/* The line has never written this number: the box says so. It carries no digits, so it does not\n * wear the code face. */\n.superworker-settings-page .superworker-settings-numin.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* A whole-number box worn as a minus and a plus flanking it: the group is the box, so the face\n * (fill, hairline, corner) sits on the group and the word inside stands naked. 28px is the pick's\n * height and radius-xs its corner, so the stepped box and the picker beside it are one size. The\n * hands take no tab stop — the keyboard's road stays the box's own ↑/↓. */\n.superworker-settings-page .superworker-numstep {\n  flex: none;\n  display: inline-flex;\n  align-items: stretch;\n  height: 28px;\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  overflow: hidden;\n}\n\n.superworker-settings-page .superworker-numstep:hover {\n  background: var(--dsw-alias-bg-layer-3);\n}\n\n/* A hand: quiet ink at rest, the reading ink under the pointer, and the hairline between hand and\n * word so the three segments read as one object with joints. */\n.superworker-settings-page .superworker-numstep > button {\n  flex: none;\n  width: 26px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n  border: 0;\n  background: none;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-numstep > button:first-child {\n  border-right: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:last-child {\n  border-left: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-numstep > button:active {\n  background: var(--dsw-alias-interactive-bg-active);\n}\n\n.superworker-settings-page .superworker-numstep > button:disabled {\n  cursor: not-allowed;\n}\n\n/* The word takes its lane and nothing else: the group owns every pixel of the box's face, so the\n * word states the count's own type itself. The native spinner stays hidden under it — the hands\n * are this group's, and a second pair growing at the word's edge on hover would be two answers to\n * one press. */\n.superworker-settings-page .superworker-numword {\n  width: 52px;\n  height: auto;\n  padding: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: none;\n  border: 0;\n  border-radius: 0;\n  appearance: none;\n  -webkit-appearance: none;\n}\n\n.superworker-settings-page .superworker-numword::-webkit-inner-spin-button,\n.superworker-settings-page .superworker-numword::-webkit-outer-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.superworker-settings-page .superworker-numword.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-group {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open + .superworker-settings-group {\n  margin-top: 6px;\n}\n\n.superworker-settings-page .superworker-settings-adv-group {\n  appearance: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  width: calc(100% + 12px);\n  margin: 0 -6px;\n  padding: 8px 6px;\n  border: 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs) var(--dsw-radius-xs) 0 0;\n  background: transparent;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 16px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n  text-align: left;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-adv-group:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-adv-group {\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group-chevron {\n  flex: none;\n  color: var(--dsw-alias-label-tertiary);\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-group-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-group-body {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-plugin-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n/* The mark on an inspection whose shape is still moving: the section's one \"in play\" blue, framed\n * so it is met before the name it qualifies. The word is that blue read toward the reading ink —\n * the theme's link step alone is a 4.2:1 word on the light palette, and this one is 11px — and the\n * frame is the same ink as the word, so the box and its word are one colour rather than two. The\n * frame is 1px because a hue-carrying edge is never a hairline, and the ground is that blue at a\n * twelfth, enough to fill the frame and not enough to shout. */\n.superworker-settings-page .superworker-settings-plugin-tag {\n  font-size: 11px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  padding: 0 6px;\n  border-radius: var(--dsw-radius-xs);\n  white-space: nowrap;\n}\n\n.superworker-settings-page .superworker-settings-plugin-tag.is-updated {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);\n  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 68%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-sticky {\n  position: sticky;\n  top: 0;\n  z-index: 10;\n  padding: 8px 0;\n}\n\n.superworker-settings-page .superworker-settings-token-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 10px 14px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-token-label {\n  flex: none;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-token-track {\n  position: relative;\n  flex: 1 1 auto;\n  height: 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l2);\n  overflow: hidden;\n  pointer-events: none;\n  user-select: none;\n}\n\n.superworker-settings-page .superworker-settings-token-fill {\n  position: absolute;\n  inset: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: linear-gradient(\n    90deg,\n    var(--dsw-alias-state-success-primary) 0%,\n    var(--dsw-alias-state-warn-primary) 55%,\n    var(--dsw-alias-state-error-primary) 100%\n  );\n  clip-path: inset(0 calc(100% - var(--superworker-token-pct, 45%)) 0 0 round 999px);\n  transition: clip-path 380ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n\n.superworker-settings-page .superworker-settings-token-ticks {\n  position: absolute;\n  inset: 0;\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-token-tick {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  width: 1px;\n  background: var(--dsw-alias-bg-layer-1);\n  opacity: 0.45;\n}\n\n.superworker-settings-page .superworker-settings-token-tick.is-t1 { left: 22%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t2 { left: 38%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t3 { left: 58%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t4 { left: 78%; }\n\n.superworker-settings-page .superworker-settings-token-level {\n  flex: none;\n  min-width: 34px;\n  text-align: right;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='1'] .superworker-settings-token-level,\n.superworker-settings-page .superworker-settings-token-bar[data-level='2'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 80%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='3'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 52%, var(--dsw-alias-state-success-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='4'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='5'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-adv-footer {\n  margin-top: 6px;\n  padding-top: 10px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n}\n\n.superworker-settings-page .superworker-settings-adv-note {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-reset {\n  appearance: none;\n  background: transparent;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  color: var(--dsw-alias-label-secondary);\n  padding: 4px 10px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-reset:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-reset:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mode-block {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mode-block .superworker-settings-row {\n  border-bottom: 0;\n}\n\n.superworker-settings-page .superworker-settings-mode-head {\n  padding-bottom: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-wrap {\n  padding-bottom: 16px;\n}\n\n.superworker-settings-page .superworker-settings-preset-cards {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-card {\n  appearance: none;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 12px 14px;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  transition: border-color 140ms ease, background 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-general {\n  --sp-c: var(--dsw-alias-state-success-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-code,\n.superworker-settings-page .superworker-settings-preset-card.is-custom {\n  --sp-c: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-preset-card:hover:not(:disabled),\n.superworker-settings-page .superworker-settings-preset-card:focus-visible:not(:disabled) {\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 8%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-picked {\n  border-width: 1px;\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 10%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-preset-badge {\n  flex: none;\n  display: grid;\n  place-items: center;\n  width: 24px;\n  height: 24px;\n  color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 12%, transparent);\n  border: 0.5px solid color-mix(in srgb, var(--sp-c) 30%, transparent);\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-preset-name {\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-desc {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-confirm-bar {\n  margin: 10px 0 0 0;\n  padding: 10px 12px;\n  border-radius: var(--dsw-radius-md);\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 35%, transparent);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-confirm-text {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n  flex: 1 1 240px;\n}\n\n.superworker-settings-page .superworker-settings-confirm-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-btn-primary {\n  appearance: none;\n  background: var(--dsw-alias-link);\n  color: var(--dsw-alias-label-primary);\n  border: 0;\n  border-radius: var(--dsw-radius-xs);\n  padding: 4px 12px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-modules {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-mod {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mod.is-gated .superworker-settings-mod-head {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-pending .superworker-settings-mod-head {\n  opacity: 0.62;\n}\n\n.superworker-settings-page .superworker-settings-mod-head {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 14px 6px;\n  margin: 0 -6px;\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable {\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn {\n  appearance: none;\n  flex: none;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn:disabled {\n  opacity: 0.3;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevron {\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-open .superworker-settings-mod-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-mod-chev-spacer {\n  width: 12px;\n  height: 12px;\n}\n\n.superworker-settings-page .superworker-settings-mod-right {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-mod-body {\n  margin: 0 0 14px 28px;\n  padding: 0;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  overflow: hidden;\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-cap {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 14px;\n  padding: 10px 12px;\n  background: var(--dsw-alias-bg-layer-2);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.superworker-settings-page .superworker-settings-cap-title {\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-cap-item {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-key {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-cap-tab {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 8px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 500;\n}\n\n.superworker-settings-page .superworker-settings-cap-skill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  font-family: var(--ds-font-family-code);\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-note {\n  padding: 8px 12px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-cap-note:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 10px 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-sub-row:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row.is-disabled {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-row-hint {\n  display: inline-flex;\n  align-items: flex-start;\n  gap: 5px;\n  margin-top: 2px;\n  font-size: 11.5px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-row-hint svg {\n  flex: none;\n  margin-top: 2px;\n}\n\n/* Pending is not gated: the control keeps focus and its last confirmed reading, but goes quieter\n * and shows the browser's progress cursor while its write settles. */\n.superworker-settings-page .superworker-settings-sub-row.is-pending {\n  opacity: 0.62;\n}\n\n.superworker-settings-page [aria-disabled='true'] {\n  cursor: progress;\n}\n\n.superworker-settings-page .superworker-settings-switch.is-pending,\n.superworker-settings-page .superworker-settings-reset.is-pending,\n.superworker-settings-page .superworker-settings-btn-primary.is-pending,\n.superworker-settings-page .superworker-settings-preset-card.is-pending {\n  opacity: 0.62;\n}\n\n/* 数字框的壳：fieldset 自带的框线和内边距摘掉，宽度只由里面那只定宽的计数框决定。`flex: none` 是这条\n * 规则的要点——壳里子项的宽度是写死的，壳一旦被当成可压缩的弹性项分走收缩量，收缩只落在壳的边框盒\n * 上，计数框就顶出壳外、越过整行的右缘（说明文字长的那行最先露出来）。让壳不参与收缩，收缩量全部归\n * 说明文字那一列，与右侧是下拉框的那些行右缘对齐。 */\n.superworker-settings-page .superworker-settings-gate {\n  flex: none;\n  border: 0;\n  padding: 0;\n  margin: 0;\n}\n\n/* A count row whose states are choices draws the pick and the stepped box as one control: the pick\n * names the states, the box states the count and stands dead under every other state — the\n * browser's own disabled semantics carry it, so the wrapper is a fieldset with its chrome reset,\n * dimmed like a gated row. */\n.superworker-settings-page .superworker-countmode {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-countmode-num {\n  display: inline-flex;\n  align-items: center;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-countmode-num[disabled] {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-roster-body {\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  padding: 12px;\n}\n\n.superworker-settings-page .superworker-roster-block {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-roster-item {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 8px 10px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  background: var(--dsw-alias-bg-layer-2);\n}\n\n.superworker-settings-page .superworker-roster-item-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-roster-id {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n  font-family: var(--ds-font-family-code);\n  overflow-wrap: anywhere;\n}\n\n.superworker-settings-page .superworker-roster-counter {\n  margin-left: auto;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-roster-counter.is-over,\n.superworker-settings-page .superworker-roster-error {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 88%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-roster-item-controls {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-roster-add-grid {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-roster-input {\n  flex: 1 1 auto;\n  min-width: 140px;\n  padding: 5px 8px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-family: inherit;\n  font-size: 12.5px;\n  line-height: 18px;\n}\n";
 	//#endregion
 	//#region src/client/shared/sessions-view.ts
 	function sessionsSnapshotOf(useSessions) {
@@ -22155,6 +22201,306 @@ var SuperworkerUI = (function(exports) {
 		})), confirmBar);
 	}
 	//#endregion
+	//#region src/client/shared/roster.ts
+	function isWideCodePoint(code) {
+		return code >= 4352 && (code <= 4447 || code === 9001 || code === 9002 || code >= 11904 && code <= 42191 && code !== 12351 || code >= 44032 && code <= 55203 || code >= 63744 && code <= 64255 || code >= 65040 && code <= 65049 || code >= 65072 && code <= 65135 || code >= 65280 && code <= 65376 || code >= 65504 && code <= 65510 || code >= 127744 && code <= 129791 || code >= 131072 && code <= 196605 || code >= 196608 && code <= 262141);
+	}
+	function isZeroWidthCodePoint(code) {
+		return code >= 768 && code <= 879 || code >= 8203 && code <= 8207 || code >= 65024 && code <= 65039 || code === 65279;
+	}
+	function rosterDisplayWidth(text) {
+		let width = 0;
+		for (const ch of text) {
+			const code = ch.codePointAt(0);
+			if (code === void 0) continue;
+			if (isZeroWidthCodePoint(code)) continue;
+			width += isWideCodePoint(code) ? 2 : 1;
+		}
+		return width;
+	}
+	//#endregion
+	//#region src/client/views/roster-card.tsx
+	const CUSTOM_VALUE = "__custom__";
+	function WidthCounter(props) {
+		const width = rosterDisplayWidth(props.text);
+		const over = width > props.maxWidth;
+		return import_react.createElement("span", { className: `superworker-roster-counter${over ? " is-over" : ""}` }, `${width}/${props.maxWidth}`);
+	}
+	function RosterEntryRow(props) {
+		const t = useT();
+		const [draft, setDraft] = import_react.useState(props.entry.note);
+		import_react.useEffect(() => {
+			setDraft(props.entry.note);
+		}, [props.entry.note]);
+		const trimmed = draft.trim();
+		const width = rosterDisplayWidth(trimmed);
+		const dirty = trimmed !== props.entry.note;
+		const invalid = trimmed.length === 0 || width > props.maxWidth || /[\r\n]/.test(draft);
+		const offline = props.onlineHosts.size > 0 && !props.onlineHosts.has(props.entry.host);
+		return import_react.createElement("div", { className: "superworker-roster-item" }, import_react.createElement("div", { className: "superworker-roster-item-head" }, import_react.createElement("span", { className: "superworker-roster-id" }, `${props.entry.host} / ${props.entry.model}`), offline ? import_react.createElement("span", { className: "superworker-settings-tag" }, t("settings.roster.offline")) : null, import_react.createElement(WidthCounter, {
+			text: trimmed,
+			maxWidth: props.maxWidth
+		})), import_react.createElement("div", { className: "superworker-roster-item-controls" }, import_react.createElement("input", {
+			type: "text",
+			className: "superworker-roster-input",
+			"aria-label": `${props.entry.host} / ${props.entry.model}`,
+			value: draft,
+			disabled: props.busy,
+			placeholder: t("settings.roster.notePlaceholder"),
+			onChange: (event) => setDraft(event.target.value),
+			onKeyDown: (event) => {
+				if (event.key === "Enter" && dirty && !invalid && !props.busy) props.onSave(props.entry.host, props.entry.model, trimmed);
+			}
+		}), dirty ? import_react.createElement("button", {
+			type: "button",
+			className: "superworker-settings-btn-primary",
+			disabled: props.busy || invalid,
+			onClick: () => props.onSave(props.entry.host, props.entry.model, trimmed)
+		}, t("settings.roster.save")) : null, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-settings-reset",
+			disabled: props.busy,
+			onClick: () => props.onRemove(props.entry.host, props.entry.model)
+		}, t("settings.roster.remove"))));
+	}
+	function ModelRosterCard(props) {
+		const t = useT();
+		const { port, sessionId, connected } = props;
+		const canUse = connected && port !== void 0 && typeof port.readRoster === "function" && typeof port.setRosterEntry === "function" && typeof port.removeRosterEntry === "function" && typeof port.setRosterPolicy === "function";
+		const [reading, setReading] = import_react.useState(null);
+		const [policyDraft, setPolicyDraft] = import_react.useState("");
+		const [busy, setBusy] = import_react.useState(false);
+		const [error, setError] = import_react.useState(null);
+		const [tick, setTick] = import_react.useState(0);
+		const [hostChoice, setHostChoice] = import_react.useState("");
+		const [customHost, setCustomHost] = import_react.useState("");
+		const [models, setModels] = import_react.useState([]);
+		const [modelsLoading, setModelsLoading] = import_react.useState(false);
+		const [modelChoice, setModelChoice] = import_react.useState("");
+		const [customModel, setCustomModel] = import_react.useState("");
+		const [noteDraft, setNoteDraft] = import_react.useState("");
+		const mountedRef = import_react.useRef(true);
+		const lastServerPolicyRef = import_react.useRef(null);
+		import_react.useEffect(() => {
+			mountedRef.current = true;
+			return () => {
+				mountedRef.current = false;
+			};
+		}, []);
+		import_react.useEffect(() => {
+			if (!canUse || port?.readRoster === void 0) return void 0;
+			let live = true;
+			port.readRoster(sessionId, "").then((next) => {
+				if (!live) return;
+				setError(null);
+				setReading(next);
+				setPolicyDraft((prevDraft) => {
+					const prevServer = lastServerPolicyRef.current;
+					lastServerPolicyRef.current = next.policy;
+					if (prevServer === null || prevDraft.trim() === prevServer) return next.policy;
+					return prevDraft;
+				});
+				setHostChoice((prev) => {
+					if (prev === CUSTOM_VALUE) return prev;
+					if (prev !== "" && next.hosts.includes(prev)) return prev;
+					return next.hosts[0] ?? CUSTOM_VALUE;
+				});
+			}, (err) => {
+				if (!live) return;
+				setHostChoice((prev) => prev === "" ? CUSTOM_VALUE : prev);
+				setError(err instanceof Error ? err.message : String(err));
+			});
+			return () => {
+				live = false;
+			};
+		}, [
+			canUse,
+			port,
+			sessionId,
+			tick
+		]);
+		const resolvedHost = hostChoice === CUSTOM_VALUE ? customHost.trim() : hostChoice.trim();
+		const hostsKey = reading?.hosts.join("\0") ?? "";
+		import_react.useEffect(() => {
+			if (!canUse || port?.readRosterModels === void 0) return void 0;
+			if (resolvedHost === "" || reading === null || !reading.hosts.includes(resolvedHost)) {
+				setModels([]);
+				setModelsLoading(false);
+				return;
+			}
+			let live = true;
+			setModels([]);
+			setModelsLoading(true);
+			port.readRosterModels(sessionId, "", resolvedHost).then((res) => {
+				if (!live) return;
+				setModelsLoading(false);
+				const list = res.supported ? res.models : [];
+				setModels(list);
+				setModelChoice((prev) => {
+					if (prev === CUSTOM_VALUE) return prev;
+					if (list.some((m) => m.id === prev)) return prev;
+					return list[0]?.id ?? CUSTOM_VALUE;
+				});
+			}, () => {
+				if (!live) return;
+				setModelsLoading(false);
+				setModels([]);
+				setModelChoice(CUSTOM_VALUE);
+			});
+			return () => {
+				live = false;
+			};
+		}, [
+			canUse,
+			port,
+			sessionId,
+			resolvedHost,
+			hostsKey
+		]);
+		if (!canUse) return null;
+		const maxEntries = reading?.maxEntries ?? 20;
+		const maxWidth = reading?.maxWidth ?? 200;
+		const entries = reading?.entries ?? [];
+		const hosts = reading?.hosts ?? [];
+		const onlineHosts = new Set(hosts);
+		const resolvedModel = modelChoice === CUSTOM_VALUE || models.length === 0 ? customModel.trim() : modelChoice.trim();
+		const runAction = (work, onDone) => {
+			setBusy(true);
+			setError(null);
+			work().then((outcome) => {
+				if (!mountedRef.current) return;
+				setBusy(false);
+				if (!outcome.ok) {
+					setError(outcome.detail ?? t("settings.roster.saveFailed"));
+					return;
+				}
+				onDone?.();
+				setTick((n) => n + 1);
+			}, (err) => {
+				if (!mountedRef.current) return;
+				setBusy(false);
+				setError(err instanceof Error ? err.message : String(err));
+			});
+		};
+		const trimmedPolicy = policyDraft.trim();
+		const policyWidth = rosterDisplayWidth(trimmedPolicy);
+		const policyDirty = reading !== null && trimmedPolicy !== reading.policy;
+		const policyInvalid = policyWidth > maxWidth || /[\r\n]/.test(policyDraft);
+		const trimmedNote = noteDraft.trim();
+		const noteWidth = rosterDisplayWidth(trimmedNote);
+		const existingMatch = entries.some((entry) => entry.host === resolvedHost && entry.model === resolvedModel);
+		const atLimit = !existingMatch && entries.length >= maxEntries;
+		const addInvalid = resolvedHost.length === 0 || resolvedModel.length === 0 || trimmedNote.length === 0 || noteWidth > maxWidth || /[\r\n]/.test(noteDraft) || atLimit;
+		const submitAdd = () => {
+			if (busy || addInvalid || port?.setRosterEntry === void 0) return;
+			runAction(() => port.setRosterEntry(sessionId, "", resolvedHost, resolvedModel, trimmedNote), () => setNoteDraft(""));
+		};
+		return import_react.createElement("div", { className: "superworker-roster-body" }, import_react.createElement("div", { className: "superworker-roster-block" }, import_react.createElement("div", { className: "superworker-roster-item-head" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, t("settings.roster.policy.label")), import_react.createElement(WidthCounter, {
+			text: trimmedPolicy,
+			maxWidth
+		})), import_react.createElement("div", { className: "superworker-roster-item-controls" }, import_react.createElement("input", {
+			type: "text",
+			className: "superworker-roster-input",
+			"aria-label": t("settings.roster.policy.label"),
+			value: policyDraft,
+			disabled: busy,
+			placeholder: t("settings.roster.policy.placeholder"),
+			onChange: (event) => setPolicyDraft(event.target.value),
+			onKeyDown: (event) => {
+				if (event.key === "Enter" && policyDirty && !policyInvalid && !busy && port?.setRosterPolicy !== void 0) runAction(() => port.setRosterPolicy(sessionId, "", trimmedPolicy), () => {
+					lastServerPolicyRef.current = trimmedPolicy;
+					setPolicyDraft(trimmedPolicy);
+				});
+			}
+		}), policyDirty ? import_react.createElement("button", {
+			type: "button",
+			className: "superworker-settings-btn-primary",
+			disabled: busy || policyInvalid,
+			onClick: () => runAction(() => port.setRosterPolicy(sessionId, "", trimmedPolicy), () => {
+				lastServerPolicyRef.current = trimmedPolicy;
+				setPolicyDraft(trimmedPolicy);
+			})
+		}, t("settings.roster.save")) : null, reading !== null && reading.policy.length > 0 ? import_react.createElement("button", {
+			type: "button",
+			className: "superworker-settings-reset",
+			disabled: busy,
+			onClick: () => runAction(() => port.setRosterPolicy(sessionId, "", ""), () => {
+				lastServerPolicyRef.current = "";
+				setPolicyDraft("");
+			})
+		}, t("settings.roster.clear")) : null)), import_react.createElement("div", { className: "superworker-roster-block" }, import_react.createElement("div", { className: "superworker-roster-item-head" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, t("settings.roster.entries.label", {
+			count: entries.length,
+			max: maxEntries
+		}))), entries.length === 0 ? import_react.createElement("p", { className: "superworker-settings-msg" }, t("settings.roster.empty")) : entries.map((entry) => import_react.createElement(RosterEntryRow, {
+			key: `${entry.host}\0${entry.model}`,
+			entry,
+			maxWidth,
+			onlineHosts,
+			busy,
+			onSave: (host, model, note) => runAction(() => port.setRosterEntry(sessionId, "", host, model, note)),
+			onRemove: (host, model) => runAction(() => port.removeRosterEntry(sessionId, "", host, model))
+		}))), import_react.createElement("div", { className: "superworker-roster-block" }, import_react.createElement("div", { className: "superworker-roster-item-head" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, t("settings.roster.add.label")), import_react.createElement(WidthCounter, {
+			text: trimmedNote,
+			maxWidth
+		})), import_react.createElement("div", { className: "superworker-roster-add-grid" }, import_react.createElement("span", { className: "superworker-settings-pick" }, import_react.createElement("select", {
+			"aria-label": t("settings.roster.hostLabel"),
+			value: hostChoice,
+			disabled: busy,
+			onChange: (event) => {
+				setHostChoice(event.target.value);
+				setModels([]);
+				setModelChoice("");
+				setCustomModel("");
+			}
+		}, hosts.map((h) => import_react.createElement("option", {
+			key: h,
+			value: h
+		}, h)), import_react.createElement("option", { value: CUSTOM_VALUE }, t("settings.roster.customOption")))), hostChoice === CUSTOM_VALUE ? import_react.createElement("input", {
+			type: "text",
+			className: "superworker-roster-input",
+			"aria-label": t("settings.roster.hostPlaceholder"),
+			value: customHost,
+			disabled: busy,
+			placeholder: t("settings.roster.hostPlaceholder"),
+			onChange: (event) => setCustomHost(event.target.value)
+		}) : null, models.length > 0 ? import_react.createElement("span", { className: "superworker-settings-pick" }, import_react.createElement("select", {
+			"aria-label": t("settings.roster.modelLabel"),
+			value: modelChoice,
+			disabled: busy || modelsLoading,
+			onChange: (event) => setModelChoice(event.target.value)
+		}, models.map((m) => import_react.createElement("option", {
+			key: m.id,
+			value: m.id
+		}, m.label === m.id ? m.id : `${m.label} (${m.id})`)), import_react.createElement("option", { value: CUSTOM_VALUE }, t("settings.roster.customOption")))) : null, models.length === 0 || modelChoice === CUSTOM_VALUE ? import_react.createElement("input", {
+			type: "text",
+			className: "superworker-roster-input",
+			"aria-label": t("settings.roster.modelPlaceholder"),
+			value: customModel,
+			disabled: busy,
+			placeholder: modelsLoading ? t("settings.roster.loadingModels") : t("settings.roster.modelPlaceholder"),
+			onChange: (event) => setCustomModel(event.target.value)
+		}) : null), import_react.createElement("div", { className: "superworker-roster-item-controls" }, import_react.createElement("input", {
+			type: "text",
+			className: "superworker-roster-input",
+			"aria-label": t("settings.roster.noteLabel"),
+			value: noteDraft,
+			disabled: busy,
+			placeholder: t("settings.roster.notePlaceholder"),
+			onChange: (event) => setNoteDraft(event.target.value),
+			onKeyDown: (event) => {
+				if (event.key === "Enter" && !addInvalid && !busy) submitAdd();
+			}
+		}), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-settings-btn-primary",
+			disabled: busy || addInvalid,
+			onClick: submitAdd
+		}, existingMatch ? t("settings.roster.replace") : t("settings.roster.add"))), atLimit ? import_react.createElement("p", { className: "superworker-settings-msg" }, t("settings.roster.limitReached", { max: maxEntries })) : null), error !== null ? import_react.createElement("p", {
+			className: "superworker-settings-msg superworker-roster-error",
+			role: "alert"
+		}, error) : null);
+	}
+	//#endregion
 	//#region src/client/views/settings.tsx
 	const SETTINGS_NAMESPACE = "superworker";
 	const STYLE_ID = SETTINGS_STYLE_ID;
@@ -22237,6 +22583,7 @@ var SuperworkerUI = (function(exports) {
 			disabledPlugins: prefs.disabledPlugins,
 			entries: machineEntries
 		})) : null, import_react.createElement(ModulesTree, {
+			port: props.port,
 			host: props.host,
 			mapStyle: prefs.mapStyle,
 			mapStylePending,
@@ -22650,7 +22997,16 @@ var SuperworkerUI = (function(exports) {
 			disabled: !props.inboundDoor,
 			pending: props.requireExplicitModelPending,
 			onClick: () => props.write(PANEL_PREF_FIELDS.requireExplicitModel, !props.requireExplicitModel)
-		}))), props.includeUpdateSettings ? import_react.createElement(CollapsibleModule, {
+		}))), import_react.createElement(CollapsibleModule, {
+			id: "roster",
+			title: t("settings.roster.title"),
+			desc: t("settings.roster.desc"),
+			canExpand: true
+		}, import_react.createElement(ModelRosterCard, {
+			port: props.port,
+			sessionId: props.machine.sessionId,
+			connected: props.machine.connected
+		})), props.includeUpdateSettings ? import_react.createElement(CollapsibleModule, {
 			id: "updates",
 			title: t("settings.updates.title"),
 			desc: t("settings.updates.enabledDesc"),

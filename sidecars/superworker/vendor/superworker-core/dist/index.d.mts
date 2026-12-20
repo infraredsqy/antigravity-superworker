@@ -685,6 +685,8 @@ interface RecordPaths {
   readonly relayFaultsDir: string;
   readonly pluginEventsDir: string;
 }
+/** The location of the machine-layer model routing roster: `<home>/.superworker/roster.json`. */
+export declare function globalRosterPath(homeDir?: string): string;
 /**
  * The unified local host-door directory: `<home>/.superworker/doors/`. Every host writes its own
  * door file here (`<host>-<pid>.json`), so discovery scans one directory instead of knowing each
@@ -2907,6 +2909,51 @@ export declare const CONSULT_PROMPT = "/sw-route 本工作区的记录目录已�
  */
 export declare const UNASSIGNED_PROMPT: string;
 /**
+ * Global model routing roster (`<home>/.superworker/roster.json`).
+ *
+ * Stores the user's personal shortlist of `(host, model)` entries with one-line plain-language
+ * notes plus an optional one-line overall policy, shared across hosts via `<home>/.superworker/`.
+ * Ships completely empty (no built-in defaults or host stereotypes).
+ *
+ * Anti-bloat invariants are enforced on every write (shared by CLI/MCP words and UI):
+ * - Single-line text only (newlines refused).
+ * - Display width <= {@link ROSTER_MAX_WIDTH} (CJK/fullwidth/wide chars count as 2, others as 1).
+ * - At most {@link ROSTER_MAX_ENTRIES} entries.
+ * - Replace-only semantics per `(host, model)` (no append operation).
+ */
+export declare const ROSTER_FILE_NAME = "roster.json";
+export declare const ROSTER_MAX_ENTRIES = 20;
+export declare const ROSTER_MAX_WIDTH = 200;
+interface RosterEntry {
+  readonly host: string;
+  readonly model: string;
+  readonly note: string;
+}
+interface RosterDocument {
+  readonly policy: string;
+  readonly entries: readonly RosterEntry[];
+}
+export declare const EMPTY_ROSTER: RosterDocument;
+/** Compute CJK-fair display width: wide/fullwidth = 2, zero-width/combining = 0, others = 1. */
+export declare function rosterDisplayWidth(text: string): number;
+/** Read the machine-layer model routing roster. Missing or corrupt files return an empty roster. */
+export declare function readRoster(homeDir?: string): Promise<RosterDocument>;
+/** Add or replace (never append) one `(host, model)` entry in the machine-layer roster. */
+export declare function setRosterEntry(input: {
+  readonly host: string;
+  readonly model: string;
+  readonly note: string;
+}, homeDir?: string): Promise<RosterDocument>;
+/** Remove one `(host, model)` entry from the machine-layer roster. Idempotent if absent. */
+export declare function removeRosterEntry(input: {
+  readonly host: string;
+  readonly model: string;
+}, homeDir?: string): Promise<RosterDocument>;
+/** Set, replace, or clear (empty string) the machine-layer one-line routing policy. */
+export declare function setRosterPolicy(rawPolicy: string, homeDir?: string): Promise<RosterDocument>;
+/** Compact printable lines for `config describe` / `roster list`. Returns `[]` when empty. */
+export declare function formatRosterLines(roster: RosterDocument): string[];
+/**
  * Per (cycle, plugin) latest degradation event: one machine-local slot under
  * `<record>/meta/plugin-events/<cycle>/<plugin>.json` that records the last time a plugin's
  * insert was skipped or fell back because its routed host answered no preflight. One slot per
@@ -2961,4 +3008,4 @@ export declare function dismissPluginEvent(projectRoot: string, cycleId: string,
  * then plugin. Missing directories or corrupted individual files are skipped silently.
  */
 export declare function readPluginEvents(projectRoot: string): Promise<PluginEventRecord[]>;
-export { type AddedNode, type AdvanceFailure, type AdvanceReceipt, everyRow as COMMANDS, type CleanTempEntry, type CleanTempOptions, type CleanTempReport, type ConductorAdvanceInput, type ConductorDispatchInput, type ConductorDoctorOptions, type ConductorHandoffInput, type ConductorNamespace, type ConductorNamespaceOptions, type ConductorPluginCommandInput, type ConductorTarget, type ConfigDefault, type ConfigLayer, type ConfigLayerName, type ConfigNamespace, type ConfigReading, type ConfigSource, type ConfigValue, type CycleCloseInput, type CycleCreateInput, type CycleHolder, type CycleHolding, type CyclePathStep, type CyclePolicies, type CyclePolicySet, type CyclePolicyValue, type CyclePreflightHostReport, type CyclePreflightOptions, type CyclePreflightReport, type CycleRecord, type CycleStanding, type CycleStandingSignal, type CycleStandingStep, type CycleStartInput, type CyclesNamespace, type DagAddInput, type DagAddManyOptions, type DagAddManyRow, type DagInfo, type DagInfoEdge, type DagInfoOptions, type DagListFilter, type DagNamespace, type DagRemoveOptions, type DagSearchHit, type DagSearchOptions, type DagSplitReading, type DagUpdateInput, type DagValidationReport, type DiscoveredHost, type DispatchPreview, type DispatchReceipt, type DispatchRequest, type DoctorCheck, type DoctorReport, type ExcludeReading, type Executor, groupRows as GROUPS, type HandoffForm, type HandoffFormReading, type HandoffRecord, type HostCapability, type HostModel, type HostModelsReading, type HostPreflightCheck, type HostPreflightInput, type HostPreflightProbe, type HostsProbe, type InitPresetReading, type InitReport, type IssueDecision, type IssueLedger, type IssueRecord, type IssueSeverity, type IssueSource, type IssueStatus, type KnobSpec, type KnownGeneration, type LedgerInitOptions, type LedgerMigrateOptions, type LedgerNamespace, type LedgerRegisterOptions, type MergeDriverReading, type MicroTimestamp, type MigrationReading, type MigrationRefusal, type MigrationReport, type NextPlan, type NodeContext, type NodeContextEntry, type NodeMode, type NodeRecord, type NodeResult, type NodeStatus, type NodeSummary, type NodeWeight, type NormalizedOffer, type OpenedSession, type ParsedVerbArgs, type PluginAction, type PluginBase, type PluginCommandAnswer, type PluginCommandCell, type PluginCommandEntry, type PluginContext, type PluginDeclaration, type PluginEventInput, type PluginEventRecord, type PluginFolder, type PluginGraphSnapshot, type PluginImplModule, type PluginInsertTarget, type PluginKnobCell, type PluginKnobKind, type PluginMetricCell, type PluginOffer, type PluginReadingCell, type PluginReadingEntry, type PluginScan, type PluginSkillFolder, type PluginSourceCell, type PluginTiming, type PreflightSeverity, type PreparedDispatch, type PreparedNode, type PresetValue, type ProbedHost, type RecordLocations, type RecordLockOptions, type RecordOpenOptions, type RecordPaths, type RelayFaultInput, type RelayFaultRecord, type RouteSessionReading, type SecondsTimestamp, type SessionHost, type SessionNoteEntry, type SessionNoteRecord, type SessionNoteRole, type SessionNoteSummary, type SessionShow, type SessionsNamespace, type SettlePreview, type SettlePreviewSeam, type SimulationScript, type StarterPresetName, type StarterPresetStanding, type Superworker, type UsageError, type VerbFlagCell, type VerbFlagKind, type VerbRunner, type VerbSpec, type VerbSurface, type VerbSurfaceTables, type WordsIO, type WordsIndex };
+export { type AddedNode, type AdvanceFailure, type AdvanceReceipt, everyRow as COMMANDS, type CleanTempEntry, type CleanTempOptions, type CleanTempReport, type ConductorAdvanceInput, type ConductorDispatchInput, type ConductorDoctorOptions, type ConductorHandoffInput, type ConductorNamespace, type ConductorNamespaceOptions, type ConductorPluginCommandInput, type ConductorTarget, type ConfigDefault, type ConfigLayer, type ConfigLayerName, type ConfigNamespace, type ConfigReading, type ConfigSource, type ConfigValue, type CycleCloseInput, type CycleCreateInput, type CycleHolder, type CycleHolding, type CyclePathStep, type CyclePolicies, type CyclePolicySet, type CyclePolicyValue, type CyclePreflightHostReport, type CyclePreflightOptions, type CyclePreflightReport, type CycleRecord, type CycleStanding, type CycleStandingSignal, type CycleStandingStep, type CycleStartInput, type CyclesNamespace, type DagAddInput, type DagAddManyOptions, type DagAddManyRow, type DagInfo, type DagInfoEdge, type DagInfoOptions, type DagListFilter, type DagNamespace, type DagRemoveOptions, type DagSearchHit, type DagSearchOptions, type DagSplitReading, type DagUpdateInput, type DagValidationReport, type DiscoveredHost, type DispatchPreview, type DispatchReceipt, type DispatchRequest, type DoctorCheck, type DoctorReport, type ExcludeReading, type Executor, groupRows as GROUPS, type HandoffForm, type HandoffFormReading, type HandoffRecord, type HostCapability, type HostModel, type HostModelsReading, type HostPreflightCheck, type HostPreflightInput, type HostPreflightProbe, type HostsProbe, type InitPresetReading, type InitReport, type IssueDecision, type IssueLedger, type IssueRecord, type IssueSeverity, type IssueSource, type IssueStatus, type KnobSpec, type KnownGeneration, type LedgerInitOptions, type LedgerMigrateOptions, type LedgerNamespace, type LedgerRegisterOptions, type MergeDriverReading, type MicroTimestamp, type MigrationReading, type MigrationRefusal, type MigrationReport, type NextPlan, type NodeContext, type NodeContextEntry, type NodeMode, type NodeRecord, type NodeResult, type NodeStatus, type NodeSummary, type NodeWeight, type NormalizedOffer, type OpenedSession, type ParsedVerbArgs, type PluginAction, type PluginBase, type PluginCommandAnswer, type PluginCommandCell, type PluginCommandEntry, type PluginContext, type PluginDeclaration, type PluginEventInput, type PluginEventRecord, type PluginFolder, type PluginGraphSnapshot, type PluginImplModule, type PluginInsertTarget, type PluginKnobCell, type PluginKnobKind, type PluginMetricCell, type PluginOffer, type PluginReadingCell, type PluginReadingEntry, type PluginScan, type PluginSkillFolder, type PluginSourceCell, type PluginTiming, type PreflightSeverity, type PreparedDispatch, type PreparedNode, type PresetValue, type ProbedHost, type RecordLocations, type RecordLockOptions, type RecordOpenOptions, type RecordPaths, type RelayFaultInput, type RelayFaultRecord, type RosterDocument, type RosterEntry, type RouteSessionReading, type SecondsTimestamp, type SessionHost, type SessionNoteEntry, type SessionNoteRecord, type SessionNoteRole, type SessionNoteSummary, type SessionShow, type SessionsNamespace, type SettlePreview, type SettlePreviewSeam, type SimulationScript, type StarterPresetName, type StarterPresetStanding, type Superworker, type UsageError, type VerbFlagCell, type VerbFlagKind, type VerbRunner, type VerbSpec, type VerbSurface, type VerbSurfaceTables, type WordsIO, type WordsIndex };

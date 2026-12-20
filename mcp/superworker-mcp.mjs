@@ -45,7 +45,7 @@ const MCP_ROUTE_TIMEOUT_MS = 15_000
  * consults. When the engine gains another host-independent word, add it here (one place)
  * instead of a word comparison buried in the handler.
  */
-const CWD_FREE_WORDS = new Set(['hosts'])
+const CWD_FREE_WORDS = new Set(['hosts', 'roster'])
 
 export function argvOf(args = {}) {
   const word = typeof args.word === 'string' && args.word !== '' ? args.word : undefined

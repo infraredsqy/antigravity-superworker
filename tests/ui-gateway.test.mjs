@@ -707,3 +707,72 @@ test('the node door opens with the sidecar driving host, so an antigravity-keyed
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('GET/POST /api/ui/roster and /api/ui/roster/models round-trip with anti-bloat validation and targeted model fetch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-roster-'))
+  const home = join(root, 'home')
+  const fetched = []
+  const fakeProbe = {
+    async discover() {
+      return [{ capability: { host: 'host-a' } }, { capability: { host: 'host-b' } }]
+    },
+    async fetchModels(target) {
+      fetched.push(target.capability.host)
+      return {
+        supported: true,
+        models: [{ id: 'm-1', label: 'Model One' }],
+      }
+    },
+  }
+  const gateway = createUiGateway({
+    vendorRoot: VENDOR_ROOT,
+    dataDir: join(root, 'data'),
+    homeDir: home,
+    hostsProbe: fakeProbe,
+  })
+  const call = callGateway.bind(null, gateway)
+
+  try {
+    const initial = await call('GET', '/api/ui/roster')
+    assert.equal(initial.status, 200)
+    assert.deepEqual(initial.body.entries, [])
+    assert.equal(initial.body.policy, '')
+    assert.deepEqual(initial.body.hosts, ['host-a', 'host-b'])
+    assert.deepEqual(fetched, [], 'GET /api/ui/roster must never fan out /models')
+
+    const models = await call('GET', '/api/ui/roster/models', '', new URLSearchParams({ host: 'host-a' }))
+    assert.equal(models.status, 200)
+    assert.equal(models.body.supported, true)
+    assert.deepEqual(models.body.models, [{ id: 'm-1', label: 'Model One' }])
+    assert.deepEqual(fetched, ['host-a'])
+
+    const setRes = await call('POST', '/api/ui/roster', JSON.stringify({ action: 'set', host: 'host-a', model: 'm-1', note: 'short note' }))
+    assert.equal(setRes.body.ok, true)
+
+    const polRes = await call('POST', '/api/ui/roster', JSON.stringify({ action: 'policy', policy: 'prefer low-cost' }))
+    assert.equal(polRes.body.ok, true)
+
+    const missingPol = await call('POST', '/api/ui/roster', JSON.stringify({ action: 'policy' }))
+    assert.equal(missingPol.body.ok, false)
+    assert.equal(missingPol.body.code, 'tool-refused')
+
+    const badPol = await call('POST', '/api/ui/roster', JSON.stringify({ action: 'policy', policy: 123 }))
+    assert.equal(badPol.body.ok, false)
+    assert.equal(badPol.body.code, 'tool-refused')
+
+    const tooWide = await call('POST', '/api/ui/roster', JSON.stringify({ action: 'set', host: 'host-a', model: 'm-1', note: '中'.repeat(101) }))
+    assert.equal(tooWide.body.ok, false)
+    assert.equal(tooWide.body.code, 'tool-refused')
+
+    const after = await call('GET', '/api/ui/roster')
+    assert.equal(after.body.policy, 'prefer low-cost')
+    assert.deepEqual(after.body.entries, [{ host: 'host-a', model: 'm-1', note: 'short note' }])
+
+    const rmRes = await call('POST', '/api/ui/roster', JSON.stringify({ action: 'remove', host: 'host-a', model: 'm-1' }))
+    assert.equal(rmRes.body.ok, true)
+    const cleared = await call('GET', '/api/ui/roster')
+    assert.deepEqual(cleared.body.entries, [])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

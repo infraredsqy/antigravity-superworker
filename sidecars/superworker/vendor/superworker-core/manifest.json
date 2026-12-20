@@ -4,13 +4,13 @@
   "files": [
     {
       "path": "dist/index.d.mts",
-      "bytes": 166779,
-      "sha256": "8a376add207763c035893b236658aed7f4bdad9f1905c8149efe9764654042b1"
+      "bytes": 169294,
+      "sha256": "7f6da8344964e9addb1a8f95d6a3a2df2a5ce0962f5be4e920c14f461f6a2a6c"
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 728059,
-      "sha256": "b5c5eee832196bcbd6ccf57eae3b4ce6af0e88205636724397fbedab1ae00045"
+      "bytes": 742513,
+      "sha256": "3f225fc3559dc496fef59e31eae45d6e9690f45c781a6748e75bf12b7c6923c8"
     },
     {
       "path": "dist/merge-ledger.mjs",
@@ -354,8 +354,8 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/SKILL.md",
-      "bytes": 11518,
-      "sha256": "86cd549e2d3f033ee60bc9d96507a6732a2b66651a2dd143a8daa636285d56f8"
+      "bytes": 11730,
+      "sha256": "e6ae26407c0173ca584c56be485b8b8970b9d6ba7d844c2cbad2a4e0fbf84c5a"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/anti-patterns.md",
@@ -464,8 +464,8 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/SKILL.md",
-      "bytes": 10684,
-      "sha256": "5db48cceeb5d21270148eba24c868425e396925472bf67141f312a9765f8ee63"
+      "bytes": 10907,
+      "sha256": "794cd06a9afce6318e5b12963bcfd8ab948a42d496a79068b315f2b3a3223b32"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/anti-patterns.md",

@@ -449,3 +449,31 @@ test('MCP conduct with explicit --cycle: the node positional survives, and the e
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('MCP roster commands work without a workspace cwd', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ag-sw-mcp-roster-'))
+  try {
+    const handle = createMcpHandler({ homeDir: dir })
+
+    const setRes = await handle({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'superworker', arguments: { word: 'roster', args: ['set', '--host', 'host-a', '--model', 'm-1', '--note', 'fast daily'] } },
+    })
+    assert.notEqual(setRes.result.isError, true)
+
+    const listRes = await handle({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'superworker', arguments: { word: 'roster', args: ['list', '--json'] } },
+    })
+    assert.notEqual(listRes.result.isError, true)
+    assert.deepEqual(JSON.parse(listRes.result.content[0].text).entries, [
+      { host: 'host-a', model: 'm-1', note: 'fast daily' },
+    ])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
