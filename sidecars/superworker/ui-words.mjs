@@ -181,7 +181,7 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
         const declared = await this.declaredKnobs(disabledOverride)
         const entries = {}
         for (const [key, reading] of Object.entries(listed)) {
-          const normalizeLayer = (src) => (src === 'builtin' ? 'default' : src === 'node' ? null : src)
+          const normalizeLayer = (src) => (src === 'builtin' ? 'default' : src)
           const rawValue = reading.value
           const value = rawValue === null || rawValue === undefined
             ? '-'
@@ -238,6 +238,29 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
       return this.configReading(root, typeof cycle === 'string' && cycle.length > 0 ? { cycle } : undefined)
     },
 
+    /** What one node can see: the chain named at that node, its own overrides included. */
+    async readNodeConfig(root, node) {
+      if (typeof node !== 'string' || node.length === 0) {
+        return { workspaceRoot: root, ok: false, text: '', refusal: { code: 'arg-not-allowed', detail: 'node' }, entries: {} }
+      }
+      return this.configReading(root, { node })
+    },
+
+    /** Every plugin degradation event this workspace holds, verbatim off the engine's store. */
+    async readPluginEvents(root) {
+      const engine = await enginePromise
+      return engine.readPluginEvents(join(root, engine.RECORD_DIR_NAME))
+    },
+
+    /** Wash out one (cycle, plugin) degradation slot; idempotent when the slot is absent. */
+    async dismissPluginEvent(root, cycle, plugin) {
+      if (typeof cycle !== 'string' || cycle.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'cycle' }
+      if (typeof plugin !== 'string' || plugin.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'plugin' }
+      const engine = await enginePromise
+      await engine.dismissPluginEvent(join(root, engine.RECORD_DIR_NAME), cycle, plugin)
+      return { ok: true, text: '' }
+    },
+
     /** The machine layer alone: the person's own defaults, before any project states anything. */
     async readGlobalConfig(root) {
       const engine = await enginePromise
@@ -254,27 +277,35 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
     },
 
     /** Write one setting onto exactly the named layer; the words layer judges key, value and layer. */
-    async setConfig(root, layer, cycle, key, value) {
+    async setConfig(root, layer, scope, key, value) {
       const named = typeof key === 'string' ? key : ''
       if (named.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'key' }
       if (typeof value !== 'string') return { ok: false, code: 'arg-not-allowed', detail: 'value' }
       if (layer === 'global') return this.run(globalRootOf(root), ['config', 'set', named, value, '--global'])
       if (layer === 'cycle') {
-        if (typeof cycle !== 'string' || cycle.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'cycle' }
-        return this.run(root, ['config', 'set', named, value, '--cycle', cycle])
+        if (typeof scope !== 'string' || scope.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'cycle' }
+        return this.run(root, ['config', 'set', named, value, '--cycle', scope])
+      }
+      if (layer === 'node') {
+        if (typeof scope !== 'string' || scope.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'node' }
+        return this.run(root, ['config', 'set', named, value, '--node', scope])
       }
       return this.run(root, ['config', 'set', named, value])
     },
 
     /** Take one setting off exactly the named layer, so the next layer shows through. */
-    async unsetConfig(root, layer, cycle, key, host) {
+    async unsetConfig(root, layer, scope, key, host) {
       const named = typeof key === 'string' ? key : ''
       if (named.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'key' }
       const hostArgs = typeof host === 'string' && host.length > 0 ? ['--host', host] : []
       if (layer === 'global') return this.run(globalRootOf(root), ['config', 'unset', named, '--global', ...hostArgs])
       if (layer === 'cycle') {
-        if (typeof cycle !== 'string' || cycle.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'cycle' }
-        return this.run(root, ['config', 'unset', named, '--cycle', cycle, ...hostArgs])
+        if (typeof scope !== 'string' || scope.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'cycle' }
+        return this.run(root, ['config', 'unset', named, '--cycle', scope, ...hostArgs])
+      }
+      if (layer === 'node') {
+        if (typeof scope !== 'string' || scope.length === 0) return { ok: false, code: 'arg-not-allowed', detail: 'node' }
+        return this.run(root, ['config', 'unset', named, '--node', scope, ...hostArgs])
       }
       return this.run(root, ['config', 'unset', named, ...hostArgs])
     },

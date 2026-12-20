@@ -198,8 +198,30 @@ export async function createConductor(options = {}) {
   const rounds = new Map()
   /** What one cell's recovery chain has spent; bounded by construction, per cell and per process. */
   const retriesSpent = new Map()
+  /** The latest structured fault captured inside `dispatch` per cell, so an outer `advance`
+   * whose engine-level `noteDispatchFault` overwrote the slot with `dispatch-failed` can restore
+   * the classified code, host, and source. */
+  const dispatchFaults = new Map()
   /** What the control plane published once it was listening: `{ host, port, token }`. */
   let door = null
+  /**
+   * Restore any structured dispatch faults that `engine.conductor.advance()` overwrote with its
+   * untyped `noteDispatchFault` (`code: 'dispatch-failed'`, `source: 'advance'`) because
+   * `RecordError` is not exported on the engine's package surface.
+   */
+  async function restoreDispatchFaults(rootKey, cycle, failures) {
+    if (!Array.isArray(failures) || failures.length === 0) return
+    for (const failure of failures) {
+      const nodeId = failure?.node_id ?? failure?.node
+      if (typeof nodeId !== 'string' || nodeId.length === 0) continue
+      const key = cellKeyOf(rootKey, cycle, nodeId)
+      const fault = dispatchFaults.get(key)
+      if (fault === undefined) continue
+      dispatchFaults.delete(key)
+      await persistFault(fault)
+    }
+  }
+
   /** One engine-touching step at a time, process-wide — a refusal in front never poisons the line. */
   let chain = Promise.resolve()
   /** The discovery record's writer, serialized so two dispatches never interleave its bytes. */
@@ -327,7 +349,7 @@ export async function createConductor(options = {}) {
            * — the engine keeps only the message when it turns a throw into a receipt failure, so
            * the closure is the one spot a fault record can carry its real classification. */
           const landFault = async (detail, code) => {
-            await persistFault({
+            const fault = {
               root,
               node: request.node,
               cycle: request.cycle,
@@ -335,7 +357,9 @@ export async function createConductor(options = {}) {
               detail,
               source: 'dispatch',
               host: typeof request.host === 'string' && request.host.length > 0 ? request.host : host,
-            })
+            }
+            remember(dispatchFaults, cellKeyOf(rootKey, request.cycle, request.node), fault)
+            await persistFault(fault)
             return new Error(detail)
           }
           let targetHost = host
@@ -519,12 +543,13 @@ export async function createConductor(options = {}) {
   }
 
   /** The plan read, and the step carried when it asks for one — the relay's own judge, spelled once. */
-  async function carryLine(handle, cycle, model) {
+  async function carryLine(handle, cycle, model, rootKey) {
     const plan = await handle.conductor.next({ cycle })
     if (plan.action !== 'dispatch' && plan.action !== 'open_node') {
       return { carried: false, plan: plan.action }
     }
     const receipt = await handle.conductor.advance({ cycle, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
+    await restoreDispatchFaults(rootKey, cycle, receipt.failures)
     const sessions = receipt.dispatches
       .map((cell) => cell.receipt.session?.sessionId)
       .filter((id) => typeof id === 'string' && id.length > 0)
@@ -637,7 +662,7 @@ export async function createConductor(options = {}) {
   async function verdictJudge({ handle, cycle, sessionId, entry, consume }) {
     const { settled, carried } = await chained(async () => {
       const verdict = await settleVerdict(handle, cycle, entry.node)
-      const step = await carryLine(handle, cycle, entry.model ?? null)
+      const step = await carryLine(handle, cycle, entry.model ?? null, projectKeyOf(entry.root))
       return { settled: verdict, carried: step }
     })
     if (carried.carried) {
@@ -748,6 +773,7 @@ export async function createConductor(options = {}) {
           ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
           ...(isConductHost(host) ? { host } : {}),
         })
+        await restoreDispatchFaults(projectKeyOf(root), line, receipt.failures)
         const sessions = receipt.dispatches
           .map((cell) => cell.receipt.session?.sessionId)
           .filter((id) => typeof id === 'string' && id.length > 0)

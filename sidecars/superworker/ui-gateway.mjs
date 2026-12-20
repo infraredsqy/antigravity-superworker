@@ -375,11 +375,14 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           if (root === null) return fail(400, 'invalid_root')
           const layer = search.get('layer') ?? 'project'
           const cycle = search.get('cycle') ?? undefined
+          const node = search.get('node') ?? undefined
           const reading = layer === 'global'
             ? await words.readGlobalConfig(root)
             : layer === 'cycle'
               ? await words.readLineConfig(root, cycle ?? '')
-              : await words.readConfig(root)
+              : layer === 'node'
+                ? await words.readNodeConfig(root, node ?? '')
+                : await words.readConfig(root)
           if (reading?.ok) {
             try {
               const routes = modelRoutesFromCatalog(await readModelsCatalog())
@@ -391,15 +394,34 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           return ok({ config: reading })
         }
         if (method !== 'POST') return fail(405, 'method_not_allowed')
-        const layer = body.layer === 'global' || body.layer === 'cycle' ? body.layer : 'project'
+        const layer = body.layer === 'global' || body.layer === 'cycle' || body.layer === 'node' ? body.layer : 'project'
         const root = layer === 'global' ? (typeof body.root === 'string' ? body.root : '') : writeRootOf(body)
         if (root === null) return fail(400, 'invalid_root')
+        const scope = layer === 'node'
+          ? (typeof body.node === 'string' ? body.node : undefined)
+          : (typeof body.cycle === 'string' ? body.cycle : undefined)
         const host = typeof body.host === 'string' && body.host.length > 0 ? body.host : undefined
         const outcome = body.action === 'unset'
-          ? await words.unsetConfig(root, layer, typeof body.cycle === 'string' ? body.cycle : undefined, body.key, host)
+          ? await words.unsetConfig(root, layer, scope, body.key, host)
           : body.action === 'set'
-            ? await words.setConfig(root, layer, typeof body.cycle === 'string' ? body.cycle : undefined, body.key, body.value)
+            ? await words.setConfig(root, layer, scope, body.key, body.value)
             : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        return outcomeOf(outcome)
+      }
+
+      case '/api/ui/plugin-events': {
+        if (method === 'GET') {
+          const root = rootOf(search, body)
+          if (root === null || root.length === 0) return fail(400, 'invalid_root')
+          const events = await words.readPluginEvents(root)
+          return ok({ events })
+        }
+        if (method !== 'POST') return fail(405, 'method_not_allowed')
+        const root = writeRootOf(body)
+        if (root === null) return fail(400, 'invalid_root')
+        const outcome = body.action === 'dismiss'
+          ? await words.dismissPluginEvent(root, body.cycle, body.plugin)
+          : { ok: false, code: 'arg-not-allowed', detail: 'action' }
         return outcomeOf(outcome)
       }
 

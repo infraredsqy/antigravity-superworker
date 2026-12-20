@@ -176,6 +176,9 @@
     readLineConfig: function (_sessionId, workspaceRoot, cycle) {
       return callApi('/api/ui/config?root=' + encodeURIComponent(workspaceRoot) + '&layer=cycle&cycle=' + encodeURIComponent(cycle)).then(function (answer) { return answer.config })
     },
+    readNodeConfig: function (_sessionId, workspaceRoot, node) {
+      return callApi('/api/ui/config?root=' + encodeURIComponent(workspaceRoot) + '&layer=node&node=' + encodeURIComponent(node)).then(function (answer) { return answer.config })
+    },
     readGlobalConfig: function (_sessionId, workspaceRoot) {
       return callApi('/api/ui/config?root=' + encodeURIComponent(workspaceRoot) + '&layer=global').then(function (answer) { return answer.config })
     },
@@ -195,6 +198,14 @@
       if (typeof host === 'string' && host.length > 0) body.host = host
       return postOutcome('/api/ui/config', body)
     },
+    setNodeConfig: function (_sessionId, workspaceRoot, node, key, value) {
+      return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'node', node: node, action: 'set', key: key, value: value })
+    },
+    unsetNodeConfig: function (_sessionId, workspaceRoot, node, key, host) {
+      var body = { root: workspaceRoot, layer: 'node', node: node, action: 'unset', key: key }
+      if (typeof host === 'string' && host.length > 0) body.host = host
+      return postOutcome('/api/ui/config', body)
+    },
     setGlobalConfig: function (_sessionId, workspaceRoot, key, value) {
       return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'global', action: 'set', key: key, value: value })
     },
@@ -209,6 +220,12 @@
     },
     backfillProjectPreset: function (_sessionId, workspaceRoot, preset) {
       return postOutcome('/api/ui/preset', { root: workspaceRoot, layer: 'project', action: 'backfill', preset: preset })
+    },
+    readPluginEvents: function (_sessionId, workspaceRoot) {
+      return callApi('/api/ui/plugin-events?root=' + encodeURIComponent(workspaceRoot)).then(function (answer) { return answer.events })
+    },
+    dismissPluginEvent: function (_sessionId, workspaceRoot, cycle, plugin) {
+      return postOutcome('/api/ui/plugin-events', { root: workspaceRoot, action: 'dismiss', cycle: cycle, plugin: plugin })
     },
     openNodeSession: function (_sessionId, workspaceRoot, cycle, node) {
       return openDoor({ root: workspaceRoot, kind: 'node', cycle: cycle, node: node })

@@ -36,6 +36,18 @@ const SESSIONS_DIR = 'meta/sessions'
 const LAUNCH_DIR = 'meta/launch'
 const RELAY_FAULTS_DIR = 'meta/relay-faults'
 const SIGNALS_DIR = 'signals'
+const NODES_DIR = 'nodes'
+
+/** Whether a raw text holds a non-empty JSON object (a real override layer, not `{}` or garbage). */
+function hasJsonOverride(raw) {
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return false
+  }
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && Object.keys(parsed).length > 0
+}
 
 /** One plugin's declared constants, read off its own storage module; cached per folder for the process. */
 const declarationCaches = new Map()
@@ -187,6 +199,7 @@ export function createRecordReader({ vendorRoot }) {
       claims: Object.create(null),
       tickets: Object.create(null),
       relayFaults: Object.create(null),
+      nodeConfigs: [],
       alive: null,
     }
   }
@@ -323,6 +336,22 @@ export function createRecordReader({ vendorRoot }) {
           }
         }
       }
+      const nodeConfigs = []
+      const nodeFiles = await walkFiles(join(recordDir, NODES_DIR))
+      if (nodeFiles !== null) {
+        for (const name of nodeFiles) {
+          const parts = name.split('/')
+          if (parts.length !== 2 || parts[1] !== 'config.json') continue
+          let raw
+          try {
+            raw = await readFile(join(recordDir, NODES_DIR, parts[0], 'config.json'), 'utf8')
+          } catch {
+            continue
+          }
+          if (hasJsonOverride(raw)) nodeConfigs.push(parts[0])
+        }
+        nodeConfigs.sort()
+      }
       return {
         workspaceRoot: root,
         recordPath: engine.RECORD_DIR_NAME,
@@ -331,6 +360,7 @@ export function createRecordReader({ vendorRoot }) {
         claims,
         tickets,
         relayFaults,
+        nodeConfigs,
         alive: null,
       }
     },
@@ -378,6 +408,18 @@ export function createRecordReader({ vendorRoot }) {
       await fingerprintFiles(LAUNCH_DIR)
       await fingerprintFiles(RELAY_FAULTS_DIR)
       await fingerprintFiles(SIGNALS_DIR)
+      const nodeFiles = (await walkFiles(join(recordDir, NODES_DIR))) ?? []
+      for (const name of nodeFiles) {
+        const parts = name.split('/')
+        if (parts.length !== 2 || parts[1] !== 'config.json') continue
+        let info = null
+        try {
+          info = await stat(join(recordDir, NODES_DIR, parts[0], 'config.json'))
+        } catch {
+          info = null
+        }
+        lines.push(`${NODES_DIR}/${name}:${info ? `${Math.round(info.mtimeMs)}:${info.size}` : 'unreadable'}`)
+      }
       return createHash('sha256').update(lines.join('\n')).digest('hex')
     },
   }
