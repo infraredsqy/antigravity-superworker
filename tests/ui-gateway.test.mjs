@@ -115,12 +115,12 @@ test('the entry pages, the static half, and the theme bridge cover every token t
     assert.equal(wrongMethod.status, 405)
     const noRoot = await gateway.handle('GET', '/api/ui/frame', new URLSearchParams(), '', undefined)
     assert.equal(noRoot.status, 400)
-    // A seat with no root at all reads the ordinary empty frame — never a refusal, never a read off
+    // A seat with no root at all reads the uninitialized empty frame — never a refusal, never a read off
     // the server's own working directory.
     const emptyRoot = await gateway.handle('GET', '/api/ui/frame', new URLSearchParams({ root: '' }), '', undefined)
     assert.equal(JSON.parse(emptyRoot.body).ok, true)
     assert.equal(JSON.parse(emptyRoot.body).version, 'empty')
-    assert.equal(JSON.parse(emptyRoot.body).frame.reading.state, 'records')
+    assert.equal(JSON.parse(emptyRoot.body).frame.reading.state, 'uninitialized')
     // The five sources judged by name, never by the record reader's key insertion order.
     assert.deepEqual(JSON.parse(emptyRoot.body).frame.reading.sources, {
       nodes: 'missing',

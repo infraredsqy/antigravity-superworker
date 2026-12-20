@@ -30,11 +30,11 @@ test('the five records read with their source states, and a legacy tree reads as
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-read-'))
   const reader = createRecordReader({ vendorRoot: VENDOR_ROOT })
   try {
-    // A bare directory: every source missing, state records — the ordinary empty reading.
+    // A bare directory (no .superworker/): every source missing, state uninitialized.
     const bare = join(root, 'bare')
     await mkdir(bare, { recursive: true })
     const empty = await reader.reading(bare)
-    assert.equal(empty.state, 'records')
+    assert.equal(empty.state, 'uninitialized')
     // The five sources judged by name, never by the record reader's key insertion order.
     assert.deepEqual(empty.sources, {
       nodes: 'missing',
@@ -44,6 +44,22 @@ test('the five records read with their source states, and a legacy tree reads as
       sparks: 'missing',
     })
     assert.deepEqual(Object.keys(empty.nodes), [])
+
+    // An initialized .superworker/ directory with no record files yet: state records, all sources
+    // missing — project settings remain available before the first node exists.
+    const initializedEmpty = join(root, 'init-empty')
+    await mkdir(join(initializedEmpty, '.superworker'), { recursive: true })
+    await writeFile(join(initializedEmpty, '.superworker', 'config.json'), '{}', 'utf8')
+    const initReading = await reader.reading(initializedEmpty)
+    assert.equal(initReading.state, 'records')
+    assert.deepEqual(initReading.sources, {
+      nodes: 'missing',
+      cycles: 'missing',
+      instructions: 'missing',
+      issues: 'missing',
+      sparks: 'missing',
+    })
+    assert.deepEqual(Object.keys(initReading.nodes), [])
 
     // A record tree: nodes and cycles read from the engine's own writes.
     const { project, engine } = await workspaceOf(root, 'work')

@@ -11,8 +11,8 @@
  *      — any `zh*` locale resolves to `zh`, otherwise `en`.
  */
 import { existsSync } from 'node:fs'
-import { cp, mkdir, readdir, rm } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runIfMain } from '../shared/cli.mjs'
 
@@ -131,6 +131,103 @@ export async function collectVendoredSkills(vendorPluginsDir, lang = 'en') {
   return chosen
 }
 
+const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(([^)\s]+)\)/g
+
+function toPosixPath(p) {
+  return p.split(sep).join('/')
+}
+
+function isInsideDir(target, dir) {
+  const rel = relative(dir, target)
+  return rel === '' || (!rel.startsWith('..') && !rel.startsWith('/') && !/^[a-zA-Z]:/.test(rel))
+}
+
+async function listMarkdownFiles(dir) {
+  const out = []
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...(await listMarkdownFiles(full)))
+    else if (entry.isFile() && entry.name.endsWith('.md')) out.push(full)
+  }
+  return out
+}
+
+function findOwningSkill(absTarget, entries) {
+  for (const candidate of entries) {
+    const sourceRoot = resolve(candidate.sourceDir)
+    if (isInsideDir(absTarget, sourceRoot)) return candidate
+  }
+  return undefined
+}
+
+function sharedDestinationRel(vendorPluginsDir, absTarget) {
+  const relFromPlugins = toPosixPath(relative(vendorPluginsDir, absTarget))
+  const stripped = relFromPlugins.replace(/^[^/]+\/shared\/(?:en|zh)\//, '')
+  if (stripped !== relFromPlugins) return `shared/${stripped}`
+  const strippedPlain = relFromPlugins.replace(/^[^/]+\/shared\//, '')
+  if (strippedPlain !== relFromPlugins) return `shared/${strippedPlain}`
+  return `shared/${relFromPlugins}`
+}
+
+async function rewriteFlattenedSkillLinks({ vendorPluginsDir, entry, destDir, entries, skillsDir }) {
+  const pluginsRoot = resolve(vendorPluginsDir)
+  const sourceRoot = resolve(entry.sourceDir)
+  const destRoot = resolve(destDir)
+  const skillsRoot = resolve(skillsDir)
+  const mdFiles = await listMarkdownFiles(destRoot)
+  const copiedShared = new Set()
+
+  for (const destMd of mdFiles) {
+    const relMd = relative(destRoot, destMd)
+    const sourceMd = join(sourceRoot, relMd)
+    const text = await readFile(destMd, 'utf8')
+    let changed = false
+    const pendingCopies = []
+
+    const rewritten = text.replace(MARKDOWN_LINK_RE, (fullMatch, label, rawHref) => {
+      if (/^(?:https?:|mailto:|data:|#|\/)/i.test(rawHref)) return fullMatch
+      const hashIdx = rawHref.indexOf('#')
+      const rawPath = hashIdx === -1 ? rawHref : rawHref.slice(0, hashIdx)
+      const anchor = hashIdx === -1 ? '' : rawHref.slice(hashIdx)
+      if (!rawPath) return fullMatch
+
+      const absSource = resolve(dirname(sourceMd), rawPath)
+      if (isInsideDir(absSource, sourceRoot)) return fullMatch
+      if (!isInsideDir(absSource, pluginsRoot) || !existsSync(absSource)) return fullMatch
+
+      const owner = findOwningSkill(absSource, entries)
+      let destTarget
+      if (owner !== undefined) {
+        const relInsideOwner = relative(resolve(owner.sourceDir), absSource)
+        destTarget = join(skillsRoot, owner.method, relInsideOwner)
+      } else {
+        const sharedRel = sharedDestinationRel(pluginsRoot, absSource)
+        destTarget = join(destRoot, ...sharedRel.split('/'))
+        if (!copiedShared.has(destTarget)) {
+          copiedShared.add(destTarget)
+          pendingCopies.push({ from: absSource, to: destTarget })
+        }
+      }
+
+      const newPath = toPosixPath(relative(dirname(destMd), destTarget))
+      const newHref = `${newPath}${anchor}`
+      if (newHref === rawHref) return fullMatch
+
+      changed = true
+      let newLabel = label
+      if (label === rawHref) newLabel = newHref
+      else if (label === `\`${rawHref}\``) newLabel = `\`${newHref}\``
+      return `[${newLabel}](${newHref})`
+    })
+
+    for (const copy of pendingCopies) {
+      await mkdir(dirname(copy.to), { recursive: true })
+      await cp(copy.from, copy.to)
+    }
+    if (changed) await writeFile(destMd, rewritten, 'utf8')
+  }
+}
+
 export async function syncSkillsInto({ vendorPluginsDir, skillsDir, lang = 'en' }) {
   const entries = await collectVendoredSkills(vendorPluginsDir, lang)
   await mkdir(skillsDir, { recursive: true })
@@ -138,6 +235,7 @@ export async function syncSkillsInto({ vendorPluginsDir, skillsDir, lang = 'en' 
     const destDir = join(skillsDir, entry.method)
     await rm(destDir, { recursive: true, force: true })
     await cp(entry.sourceDir, destDir, { recursive: true })
+    await rewriteFlattenedSkillLinks({ vendorPluginsDir, entry, destDir, entries, skillsDir })
   }
   return {
     lang,

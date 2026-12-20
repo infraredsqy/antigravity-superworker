@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -137,7 +137,29 @@ test('resolveSkillLang and detectSystemLang follow CLI > SW_SKILL_LANG > system 
   assert.throws(() => resolveSkillLang({ argv: [], env: { SW_SKILL_LANG: 'jp' } }), /unsupported skill language/)
 })
 
-test('checked-in skills/ carries only the English vendored core skills', async () => {
+/** Find broken relative markdown links across every `.md` file under `dir`. */
+async function findBrokenRelativeLinks(dir) {
+  const broken = []
+  async function walk(current) {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) await walk(full)
+      else if (entry.isFile() && entry.name.endsWith('.md')) {
+        const text = await readFile(full, 'utf8')
+        for (const match of text.matchAll(/\]\(([^)#\s]+)(?:#[^)]+)?\)/g)) {
+          const href = match[1]
+          if (/^(?:https?:|mailto:|data:|\/)/i.test(href)) continue
+          const target = resolve(dirname(full), href)
+          if (!existsSync(target)) broken.push({ file: full, href })
+        }
+      }
+    }
+  }
+  await walk(dir)
+  return broken
+}
+
+test('checked-in skills/ carries only the English vendored core skills with valid links', async () => {
   const skillsDir = join(REPO_ROOT, 'skills')
   const enSkillsDir = join(CORE_VENDOR, 'plugins', 'pipeline', 'skills', 'en')
   const entries = (await readdir(skillsDir, { withFileTypes: true }))
@@ -163,7 +185,16 @@ test('checked-in skills/ carries only the English vendored core skills', async (
   assert.deepEqual(missing, [], 'every vendored en skill has a same-named mirror checked in')
 
   const enRoute = await readFile(join(enSkillsDir, 'sw-route', 'SKILL.md'), 'utf8')
-  assert.equal(await readFile(join(skillsDir, 'sw-route', 'SKILL.md'), 'utf8'), enRoute)
+  const checkedInRoute = await readFile(join(skillsDir, 'sw-route', 'SKILL.md'), 'utf8')
+  assert.equal(checkedInRoute.slice(0, 80), enRoute.slice(0, 80), 'English sw-route header matches')
+  assert.ok(checkedInRoute.includes('](shared/talking.md)'), 'shared talking.md link rewritten to local copy')
+  assert.ok(checkedInRoute.includes('](shared/subagents.md)'), 'shared subagents.md link rewritten to local copy')
+  assert.deepEqual(
+    await readFile(join(skillsDir, 'sw-route', 'shared', 'talking.md')),
+    await readFile(join(CORE_VENDOR, 'plugins', 'pipeline', 'shared', 'en', 'talking.md')),
+    'inlined talking.md matches vendored en canonical copy',
+  )
+  assert.deepEqual(await findBrokenRelativeLinks(skillsDir), [], 'zero broken relative links in checked-in skills/')
   assert.equal(existsSync(join(skillsDir, 'sw-conduct', 'docs', 'startup.md')), true, 'nested docs are synced')
   assert.equal(existsSync(join(skillsDir, 'sw-split', 'tools', 'slice.mjs')), true, 'nested tools are synced')
 })
@@ -178,21 +209,30 @@ test('sync-install installs zh or en core skills via --lang / SW_SKILL_LANG', as
     const zhRun = await runScript('sync-install.mjs', { AG_PLUGIN_INSTALL_DIR: target }, ['--lang', 'zh'])
     assert.equal(zhRun.code, 0, zhRun.stderr)
     const zhRoute = await readFile(join(CORE_VENDOR, 'plugins', 'pipeline', 'skills', 'zh', 'sw-route', 'SKILL.md'), 'utf8')
-    assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), zhRoute)
+    const installedZhRoute = await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8')
+    assert.equal(installedZhRoute.slice(0, 80), zhRoute.slice(0, 80), 'zh sw-route header matches')
+    assert.deepEqual(
+      await readFile(join(target, 'skills', 'sw-route', 'shared', 'talking.md')),
+      await readFile(join(CORE_VENDOR, 'plugins', 'pipeline', 'shared', 'zh', 'talking.md')),
+      'zh shared talking.md inlined',
+    )
+    assert.deepEqual(await findBrokenRelativeLinks(join(target, 'skills')), [], 'zero broken relative links in zh install')
 
     const envZhRun = await runScript('sync-install.mjs', { AG_PLUGIN_INSTALL_DIR: target, SW_SKILL_LANG: 'zh' })
     assert.equal(envZhRun.code, 0, envZhRun.stderr)
-    assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), zhRoute)
+    assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), installedZhRoute)
 
     const enRun = await runScript('sync-install.mjs', { AG_PLUGIN_INSTALL_DIR: target }, ['--lang', 'en'])
     assert.equal(enRun.code, 0, enRun.stderr)
     const enRoute = await readFile(join(CORE_VENDOR, 'plugins', 'pipeline', 'skills', 'en', 'sw-route', 'SKILL.md'), 'utf8')
-    assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), enRoute)
+    const installedEnRoute = await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8')
+    assert.equal(installedEnRoute.slice(0, 80), enRoute.slice(0, 80), 'en sw-route header matches')
+    assert.deepEqual(await findBrokenRelativeLinks(join(target, 'skills')), [], 'zero broken relative links in en install')
 
     const badRun = await runScript('sync-install.mjs', { AG_PLUGIN_INSTALL_DIR: target }, ['--lang', 'fr'])
     assert.notEqual(badRun.code, 0)
     assert.match(badRun.stderr, /unsupported skill language/)
-    assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), enRoute, 'failed run does not mutate target')
+    assert.equal(await readFile(join(target, 'skills', 'sw-route', 'SKILL.md'), 'utf8'), installedEnRoute, 'failed run does not mutate target')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

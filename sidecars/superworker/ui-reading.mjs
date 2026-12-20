@@ -204,11 +204,11 @@ export function createRecordReader({ vendorRoot }) {
       return { poolWeights, instructionScopes }
     },
 
-    /** The frame of no workspace at all: the ordinary empty reading beside the session side of a
+    /** The frame of no workspace at all: an uninitialized reading beside the session side of a
      * recordless root — the one spelling of the empty frame, produced here instead of a second
      * copy of the schema in the gateway. */
     async emptyFrame(root) {
-      return { reading: emptyReading(root, 'records'), sessions: await emptySessions(root) }
+      return { reading: emptyReading(root, 'uninitialized'), sessions: await emptySessions(root) }
     },
 
     /** The five records of one workspace, shaped the way the panel draws them. */
@@ -223,7 +223,7 @@ export function createRecordReader({ vendorRoot }) {
         } catch {
           legacy = false
         }
-        return legacy ? emptyReading(root, 'legacy') : emptyReading(root, 'records')
+        return legacy ? emptyReading(root, 'legacy') : emptyReading(root, 'uninitialized')
       }
       const into = {
         nodes: Object.create(null),
