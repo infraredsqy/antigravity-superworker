@@ -1205,7 +1205,8 @@ function recordPaths(projectRoot) {
 		worktreesDir: worktreesIn(recordDir),
 		metaDir: join(recordDir, "meta"),
 		sessionsDir: join(recordDir, "meta", "sessions"),
-		relayFaultsDir: join(recordDir, "meta", "relay-faults")
+		relayFaultsDir: join(recordDir, "meta", "relay-faults"),
+		pluginEventsDir: join(recordDir, "meta", "plugin-events")
 	};
 }
 /**
@@ -1226,19 +1227,30 @@ function configIn(home, dirName) {
 	return join(home, dirName, "config.json");
 }
 /**
-* One node id is one directory or file name inside a record directory. An id carrying a path separator,
-* a `.` / `..` segment or nothing at all would join to a location outside that node's own place, so it
-* is refused here, at the one place an id becomes a path. Every builder below that takes a node id
-* runs it through this guard; a raw caller string is never handed to `join`. Line ids are not guarded
-* here: each caller of `signalPath` / `launchDir` takes its cycle id out of a record the state reader
-* has already resolved, so a line id that reaches these builders is one the record holds.
+* One name that becomes one directory or file name inside a record directory. A name carrying a path
+* separator, a `.` / `..` segment or nothing at all would join to a location outside its own place in
+* the record, so it is refused here, at the one place a name becomes a path; the caller names what the
+* string was and picks the error code and location that say so (a node id refuses as `node_not_found`
+* against `ideas.json`, a plugin-events name as `invalid_value` against the events directory). Every
+* node-id builder below runs through this guard; a raw caller string is never handed to `join`. Line
+* ids are only guarded where an exported primitive takes one straight from a caller (`pluginEventPath`);
+* `signalPath` / `launchDir` take their cycle id out of a record the state reader has already resolved,
+* so a line id that reaches these builders is one the record holds.
 *
 * Through the setting verbs an empty id never gets this far: the layer pointer (`layerPointOf`) drops
 * an empty `node` / `cycle` string, finds no layer named, and refuses the call as a `TypeError`. This
 * guard's empty-id arm answers a caller that reaches a path builder directly.
 */
+function assertOneRecordName(name, what, code, location) {
+	if (name === "" || name === "." || name === ".." || name.includes("/") || name.includes("\\")) throw new RecordError(code, location, `the ${what} ${JSON.stringify(name)} is not one name a record directory can hold: an empty id, a self or parent segment, or one carrying a path separator would address a file outside its own place in the record; nothing was read or written.`);
+}
+/** The node-id spelling of the one name guard (`assertOneRecordName`). */
 function assertOneNodeId(paths, nodeId) {
-	if (nodeId === "" || nodeId === "." || nodeId === ".." || nodeId.includes("/") || nodeId.includes("\\")) throw new RecordError("node_not_found", paths.ideasJson, `the node id ${JSON.stringify(nodeId)} is not one name a record directory can hold: an empty id, a self or parent segment, or one carrying a path separator would address a file outside that node's own place; nothing was read or written.`);
+	assertOneRecordName(nodeId, "node id", "node_not_found", paths.ideasJson);
+}
+/** The plugin-events spelling of the one name guard: a bad cycle or plugin name is an invalid value against the events directory. */
+function assertOneEventName(paths, name, what) {
+	assertOneRecordName(name, what, "invalid_value", paths.pluginEventsDir);
 }
 /** The directory of one node: `<record>/nodes/<node>/`. */
 function nodeDir(paths, nodeId) {
@@ -1342,6 +1354,19 @@ function sessionNotePath(paths, nodeId) {
 function relayFaultPath(paths, nodeId) {
 	assertOneNodeId(paths, nodeId);
 	return join(paths.relayFaultsDir, `${nodeId}.json`);
+}
+/**
+* The degradation-event slot of one (cycle, plugin): `<record>/meta/plugin-events/<cycle>/<plugin>.json`.
+* One slot per pair, overwritten in place — never appended to. Both axes are guarded here: the
+* exported record and dismiss primitives take the cycle and the plugin straight from a caller, and a
+* name with a separator or a parent segment on either axis would address a location outside the
+* events directory. (`readPluginEvents` enumerates real directory names, which pass the guard on
+* their own.)
+*/
+function pluginEventPath(paths, cycleId, plugin) {
+	assertOneEventName(paths, cycleId, "cycle id");
+	assertOneEventName(paths, plugin, "plugin name");
+	return join(paths.pluginEventsDir, cycleId, `${plugin}.json`);
 }
 /**
 * The dispatch-piece directory of one line: `<record>/meta/launch/<line>/` — one subdirectory per node.
@@ -6008,9 +6033,9 @@ function sourceCells(decl) {
 function servedSources(decl) {
 	return [...CORE_READING_SOURCES, ...Object.keys(sourceCells(decl))];
 }
-/** Whether one knob cell's kind is among the five the core knows. */
+/** Whether one knob cell's kind is among the six the core knows (`routes` included: a plugin may carry its own host-keyed route table). */
 function isKnownKind(kind) {
-	return kind === "number" || kind === "integer" || kind === "count" || kind === "word" || kind === "switch";
+	return kind === "number" || kind === "integer" || kind === "count" || kind === "word" || kind === "switch" || kind === "routes";
 }
 /** The three timings the seam serves, in the order the vocabulary states them. */
 const PLUGIN_TIMINGS = [
@@ -7857,7 +7882,7 @@ function declarationProblems(folder) {
 		out.push(...unknownKeyProblems(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)}`, cell, KNOB_CELL_KEYS));
 		const kind = cell.kind;
 		if (cell.default === void 0) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} states no default: every knob cell carries one -- write the factory value, or null for "no factory value at all"; until the cell states one the whole plugin takes no part (its close-time work is skipped)`);
-		if (!isKnownKind(kind)) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} has kind ${JSON.stringify(kind ?? null)}, which is not one of [number, integer, count, word, switch]`);
+		if (!isKnownKind(kind)) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} has kind ${JSON.stringify(kind ?? null)}, which is not one of [number, integer, count, word, routes, switch]`);
 		else if (cell.default !== void 0 && !defaultFits(kind, cell.default, wordsCell(cell.values))) out.push(`plugin ${JSON.stringify(name)}: knob ${JSON.stringify(key)} has a default that is not a ${kind}: ${JSON.stringify(cell.default)} -- the knob stays out of the settings list and the whole plugin takes no part (its close-time work is skipped) until the cell is fixed, so state a default of its own kind, or null for "no factory value at all"`);
 		const floor = isKnownKind(kind) && kind === "count" ? floorCell(cell.floor) : void 0;
 		if (isKnownKind(kind) && cell.floor !== void 0 && cell.floor !== null) {
@@ -8535,6 +8560,18 @@ const BASE = pluginBase();
 /** The placeholder in the spec text before the uuid exists. */
 const NEW_NODE = "%DUID%";
 /**
+* The config.json cells one route spells: the host as the plain word, the model as the one-host map
+* it was resolved for. A cell that resolved to nothing writes nothing — this is the "only a non-empty
+* override lands" half of the rule, kept beside the writer so the two cannot drift.
+*/
+function routeCellsOf(route) {
+	if (route === void 0) return {};
+	const cells = {};
+	if (route.host !== void 0 && route.host !== "") cells["host"] = route.host;
+	if (route.model !== void 0 && route.model !== "" && route.modelHost !== void 0 && route.modelHost !== "") cells["model"] = { [route.modelHost]: route.model };
+	return cells;
+}
+/**
 * The whole landing of one offer: `add` (the text is evaluated first, so a builder that explodes leaves
 * nothing behind) → writing spec.md → the edges. `closed` names what the insertion hangs behind: the close
 * seam names the one node being closed (with `targetId`, the node this close would have opened next, the
@@ -8560,6 +8597,16 @@ async function applyInsertion(root, dag, offer, closed, targetId, options = {}) 
 	if (typeof text !== "string") throw new TypeError(`\`spec_of\` must return the node's text as a string, got ${typeof text}`);
 	const specPath = nodeSpecPath(paths, added.id);
 	await BASE.atomicWrite(specPath, recordTextBytes(text));
+	const routeCells = routeCellsOf(options.route);
+	let landedRoute;
+	if (Object.keys(routeCells).length > 0) {
+		const configPath = nodeConfigPath(paths, added.id);
+		const read = await readJsonFile(configPath);
+		const data = read.kind === "present" && isJsonObject(read.value) ? { ...read.value } : {};
+		Object.assign(data, routeCells);
+		await atomicWriteJson(configPath, data);
+		landedRoute = options.route;
+	}
 	return {
 		plugin: offer.plugin,
 		nodeId: added.id,
@@ -8567,8 +8614,377 @@ async function applyInsertion(root, dag, offer, closed, targetId, options = {}) 
 		identity: offer.identity,
 		specPath,
 		why: offer.why,
-		note: offer.note
+		note: offer.note,
+		...landedRoute === void 0 ? {} : { route: landedRoute }
 	};
+}
+// src/plugin-events.ts
+const EVENT_VERSION = 1;
+const EVENT_SUFFIX = ".json";
+function parseEvent(raw) {
+	if (!isJsonObject(raw)) return null;
+	const record = raw;
+	if (record.v !== EVENT_VERSION) return null;
+	const kind = record.kind;
+	const cycle = record.cycle;
+	const plugin = record.plugin;
+	const targetHost = record.targetHost;
+	const reason = record.reason;
+	const node = record.node;
+	const at = record.at;
+	if (kind !== "skipped" && kind !== "fallback") return null;
+	if (typeof cycle !== "string" || cycle === "") return null;
+	if (typeof plugin !== "string" || plugin === "") return null;
+	if (typeof targetHost !== "string" || targetHost === "") return null;
+	if (reason !== "host_offline") return null;
+	if (typeof node !== "string") return null;
+	if (typeof at !== "string" || at === "") return null;
+	const actualHost = typeof record.actualHost === "string" && record.actualHost !== "" ? record.actualHost : void 0;
+	if (kind === "skipped" && actualHost !== void 0) return null;
+	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
+	return {
+		v: EVENT_VERSION,
+		kind,
+		cycle,
+		plugin,
+		targetHost,
+		...actualHost === void 0 ? {} : { actualHost },
+		reason: "host_offline",
+		node,
+		count,
+		at
+	};
+}
+/**
+* Overwrite the (cycle, plugin) slot with the latest degradation, incrementing `count` and
+* refreshing `at`; the kind may change between events, the slot is the same one either way.
+*/
+async function recordPluginEvent(projectRoot, input) {
+	const paths = recordPaths(projectRoot);
+	const file = pluginEventPath(paths, input.cycle, input.plugin);
+	return withLedgerLock(paths, async () => {
+		let prevCount = 0;
+		try {
+			const read = await readJsonFile(file);
+			const existing = read.kind === "present" ? parseEvent(read.value) : null;
+			if (existing !== null) prevCount = existing.count;
+		} catch {}
+		const next = {
+			v: EVENT_VERSION,
+			kind: input.kind,
+			cycle: input.cycle,
+			plugin: input.plugin,
+			targetHost: input.targetHost,
+			...input.kind === "fallback" && input.actualHost !== void 0 && input.actualHost !== "" ? { actualHost: input.actualHost } : {},
+			reason: "host_offline",
+			node: input.node,
+			count: prevCount + 1,
+			at: nowSeconds()
+		};
+		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
+		return next;
+	});
+}
+/**
+* Wash out one (cycle, plugin) slot — the auto-clear a clean trigger rides and the explicit
+* dismiss primitive a consumer calls. Fast-paths when no slot exists so a clean round takes no
+* ledger lock.
+*/
+async function dismissPluginEvent(projectRoot, cycleId, plugin) {
+	const paths = recordPaths(projectRoot);
+	const file = pluginEventPath(paths, cycleId, plugin);
+	if (!isFileThere(file)) return;
+	await withLedgerLock(paths, async () => {
+		await rm(file, { force: true });
+	});
+}
+/**
+* Read every valid degradation-event slot under `<record>/meta/plugin-events/`, sorted by cycle
+* then plugin. Missing directories or corrupted individual files are skipped silently.
+*/
+async function readPluginEvents(projectRoot) {
+	const paths = recordPaths(projectRoot);
+	let cycles;
+	try {
+		cycles = (await readdir(paths.pluginEventsDir)).sort();
+	} catch {
+		return [];
+	}
+	const out = [];
+	for (const cycle of cycles) {
+		let plugins;
+		try {
+			plugins = (await readdir(join(paths.pluginEventsDir, cycle))).sort();
+		} catch {
+			continue;
+		}
+		for (const name of plugins) {
+			if (!name.endsWith(EVENT_SUFFIX)) continue;
+			const plugin = name.slice(0, -5);
+			if (plugin === "") continue;
+			try {
+				const read = await readJsonFile(pluginEventPath(paths, cycle, plugin));
+				const parsed = read.kind === "present" ? parseEvent(read.value) : null;
+				if (parsed !== null) out.push(parsed);
+			} catch {}
+		}
+	}
+	return out;
+}
+// src/relay-faults.ts
+const FAULT_VERSION = 1;
+const FAULT_SUFFIX = ".json";
+/** The hard ceiling of one relay-fault `detail` line: beyond this the account is cut, not kept. */
+const RELAY_FAULT_DETAIL_LIMIT = 240;
+/**
+* The one shape a `detail` lands in: flattened to a single line — every newline, control
+* character or whitespace run collapsed to one space — then hard-truncated to the limit.
+*/
+function flattenRelayFaultDetail(detail) {
+	const flat = detail.replace(/[\p{C}\s]+/gu, " ").trim();
+	const chars = Array.from(flat);
+	return chars.length > 240 ? chars.slice(0, 240).join("") : flat;
+}
+function parseFault(raw, expectedNode) {
+	if (!isJsonObject(raw)) return null;
+	const record = raw;
+	if (record.v !== FAULT_VERSION) return null;
+	const node = record.node;
+	const cycle = record.cycle;
+	const code = record.code;
+	const source = record.source;
+	const at = record.at;
+	if (typeof node !== "string" || node === "") return null;
+	if (expectedNode !== void 0 && node !== expectedNode) return null;
+	if (typeof cycle !== "string" || cycle === "") return null;
+	if (typeof code !== "string" || code === "") return null;
+	if (typeof source !== "string" || source === "") return null;
+	if (typeof at !== "string" || at === "") return null;
+	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
+	return {
+		v: FAULT_VERSION,
+		node,
+		cycle,
+		code,
+		...typeof record.detail === "string" && record.detail !== "" ? { detail: record.detail } : {},
+		source,
+		...typeof record.host === "string" && record.host !== "" ? { host: record.host } : {},
+		count,
+		at
+	};
+}
+/**
+* Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
+*/
+async function recordRelayFault(projectRoot, input) {
+	const paths = recordPaths(projectRoot);
+	const file = relayFaultPath(paths, input.node);
+	const detail = input.detail === void 0 ? void 0 : flattenRelayFaultDetail(input.detail);
+	return withLedgerLock(paths, async () => {
+		let prevCount = 0;
+		try {
+			const read = await readJsonFile(file);
+			const existing = read.kind === "present" ? parseFault(read.value, input.node) : null;
+			if (existing !== null) prevCount = existing.count;
+		} catch {}
+		const next = {
+			v: FAULT_VERSION,
+			node: input.node,
+			cycle: input.cycle,
+			code: input.code,
+			...detail === void 0 || detail === "" ? {} : { detail },
+			source: input.source,
+			...input.host !== void 0 && input.host !== "" ? { host: input.host } : {},
+			count: prevCount + 1,
+			at: nowSeconds()
+		};
+		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
+		return next;
+	});
+}
+/**
+* Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
+* Fast-paths when no fault file exists so normal dispatches take no ledger lock.
+*/
+async function clearRelayFault(projectRoot, nodeId) {
+	const paths = recordPaths(projectRoot);
+	const file = relayFaultPath(paths, nodeId);
+	if (!isFileThere(file)) return;
+	await withLedgerLock(paths, async () => {
+		await rm(file, { force: true });
+	});
+}
+/**
+* Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
+* Missing directories or corrupted individual files are skipped silently.
+*/
+async function readRelayFaults(projectRoot) {
+	const paths = recordPaths(projectRoot);
+	let entries;
+	try {
+		entries = await readdir(paths.relayFaultsDir);
+	} catch {
+		return {};
+	}
+	const out = {};
+	for (const name of entries.sort()) {
+		if (!name.endsWith(FAULT_SUFFIX)) continue;
+		const nodeId = name.slice(0, -5);
+		if (nodeId === "") continue;
+		try {
+			const read = await readJsonFile(relayFaultPath(paths, nodeId));
+			const parsed = read.kind === "present" ? parseFault(read.value, nodeId) : null;
+			if (parsed !== null) out[nodeId] = parsed;
+		} catch {}
+	}
+	return out;
+}
+// src/plugins/routing.ts
+/** The three policy words, in the order the declaration's vocabulary states them. */
+const OFFLINE_POLICIES = [
+	"skip",
+	"fallback",
+	"wait"
+];
+const HOST_SUFFIX = "_host";
+const MODEL_SUFFIX = "_model";
+const OFFLINE_SUFFIX = "_on_offline";
+/** One knob cell's raw shape out of a declaration, or null when the name is not a knob of the folder. */
+function knobCellOf(folder, key) {
+	return cellOf(group(declOf(folder) ?? {}, "knobs")[key]);
+}
+/**
+* The routing trio one declaration carries, or null when it states none: the `*_host` cell has to be
+* a word, the `*_model` cell a route map, and the `*_on_offline` cell a word whose vocabulary holds
+* all three policies (a knob that cannot spell the policy is not the policy knob). A trio missing a
+* cell is honored cell by cell — the absent cell simply contributes nothing. The first knob of each
+* suffix wins, in declaration order.
+*/
+function routeKnobsOf(folder) {
+	const knobs = group(declOf(folder) ?? {}, "knobs");
+	const ending = (suffix) => Object.keys(knobs).find((key) => key.endsWith(suffix));
+	const host = ending(HOST_SUFFIX);
+	const model = ending(MODEL_SUFFIX);
+	const offline = ending(OFFLINE_SUFFIX);
+	if (host === void 0 && model === void 0 && offline === void 0) return null;
+	const shape = (key, want, every) => {
+		if (key === void 0) return false;
+		const cell = knobCellOf(folder, key);
+		if (cell === null || cell.kind !== want) return false;
+		if (every === void 0) return true;
+		const values = wordsCell(cell.values);
+		return values !== void 0 && every.every((word) => values.includes(word));
+	};
+	return {
+		host: shape(host, "word") ? host : "",
+		model: shape(model, "routes") ? model : "",
+		offline: shape(offline, "word", OFFLINE_POLICIES) ? offline : ""
+	};
+}
+/** A word value that is really a word, or undefined. */
+function wordOf(value) {
+	return typeof value === "string" && value.trim() !== "" ? value : void 0;
+}
+/** The policy word in force, read tolerantly: anything but the two named answers is the factory `skip`. */
+function policyOf(value, key) {
+	return {
+		policy: value === "fallback" ? "fallback" : value === "wait" ? "wait" : "skip",
+		key
+	};
+}
+/** The model one map states for one host, or undefined. */
+function modelFor(map, host, drivingHost) {
+	return routeForHostOf(map, host, drivingHost);
+}
+/**
+* One offer's route verdict. `apply` carries only the cells that actually resolved — a landing with
+* nothing to write is spelled `none` here, so the caller never passes an empty override down. The
+* offline question runs only for a target that is neither absent nor the driving host itself.
+*/
+async function resolveInsertRoute(input) {
+	const { root, cycleId, folder, ctx, declaredKnobs, homeDir, drivingHost, probe, warnings } = input;
+	const knobs = routeKnobsOf(folder);
+	if (knobs === null) return { kind: "none" };
+	const pluginHost = knobs.host === "" ? void 0 : wordOf(await ctx.knob(knobs.host));
+	const pluginModel = knobs.model === "" ? null : await ctx.knob(knobs.model);
+	const offline = knobs.offline === "" ? {
+		policy: "skip",
+		key: ""
+	} : policyOf(await ctx.knob(knobs.offline), knobs.offline);
+	const chain = await resolveConfig(root, {
+		homeDir,
+		declaredKnobs,
+		cycle: cycleId
+	});
+	const genericHost = wordOf(chain["host"]?.value);
+	const genericModel = chain["model"]?.value ?? null;
+	const target = pluginHost ?? genericHost;
+	const modelHost = target ?? drivingHost;
+	const model = modelHost === void 0 ? void 0 : modelFor(pluginModel, modelHost, drivingHost) ?? modelFor(genericModel, modelHost, drivingHost);
+	if (target !== void 0 && target !== drivingHost && probe !== void 0) {
+		if ((await hostOfflineOf(probe, target, root, model, warnings, folder.name)).offline) {
+			if (offline.policy === "skip") return {
+				kind: "skip",
+				target,
+				key: offline.key
+			};
+			if (offline.policy === "fallback") {
+				const fallbackModel = drivingHost === void 0 ? void 0 : modelFor(pluginModel, drivingHost, drivingHost) ?? modelFor(genericModel, drivingHost, drivingHost);
+				return {
+					kind: "fallback",
+					target,
+					key: offline.key,
+					route: {
+						...drivingHost === void 0 ? {} : { host: drivingHost },
+						...fallbackModel === void 0 || drivingHost === void 0 ? {} : {
+							modelHost: drivingHost,
+							model: fallbackModel
+						}
+					}
+				};
+			}
+		}
+	}
+	const route = {
+		...target === void 0 ? {} : { host: target },
+		...model === void 0 || modelHost === void 0 ? {} : {
+			modelHost,
+			model
+		}
+	};
+	if (route.host === void 0 && route.model === void 0) return { kind: "none" };
+	return {
+		kind: "apply",
+		route
+	};
+}
+/** Whether the target host answers: any `block` check is offline; a probe that raised is a seam fault, judged usable, and named on the warnings. */
+async function hostOfflineOf(probe, host, root, model, warnings, plugin) {
+	try {
+		return { offline: (await probe({
+			host,
+			workspaceRoot: root,
+			...model === void 0 ? { models: [] } : { models: [model] },
+			nodeIds: []
+		})).some((check) => check.severity === "block") };
+	} catch (error) {
+		warnings.push(warnLine(plugin, "could not probe its target host", error));
+		return { offline: false };
+	}
+}
+/** The policy cell a line names: the knob that stated it, or the factory word when none did. */
+function policyCellOf(key, policy) {
+	return key === "" ? `policy ${policy} (factory default)` : `${key}=${policy}`;
+}
+/** The recognizable line a skipped round leaves: the plugin, the offline host, the policy word. */
+function offlineSkipLine(plugin, verdict) {
+	return warnLine(plugin, "skipped this round's insert", `target host ${JSON.stringify(verdict.target)} is offline (${policyCellOf(verdict.key, "skip")})`);
+}
+/** The recognizable line a fallback leaves: the offline host, the policy word, and where the node really opens. */
+function offlineFallbackLine(plugin, verdict) {
+	const route = verdict.route;
+	const model = route.model === void 0 ? "" : ` with model ${JSON.stringify(route.model)}`;
+	return warnLine(plugin, "fell back to the driving host", `target host ${JSON.stringify(verdict.target)} is offline (${policyCellOf(verdict.key, "fallback")}); the node opens on ${JSON.stringify(route.host ?? "")}${model}`);
 }
 // src/plugins/assembly.ts
 /** Assemble the plugin directory of one project (or of one named plugin directory) for one use. */
@@ -9909,20 +10325,108 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
 		};
 	}
-	async function landOffers(cycleId, offers, anchors, warnings, onInserted) {
+	async function landOffers(cycleId, offers, anchors, ctx, folders, warnings, onInserted) {
+		const declaredKnobs = declaredKnobSpecs(folders);
+		const byName = new Map(folders.map((folder) => [folder.name, folder]));
 		for (const offer of offers) {
 			const landed = [];
 			try {
-				const applied = await applyInsertion(root, dag, offer, anchors.closed, anchors.target, { onAdded: (id) => {
-					onInserted();
-					landed.push(id);
-				} });
+				const folder = byName.get(offer.plugin);
+				let route;
+				let degraded = false;
+				if (folder !== void 0) {
+					const verdict = await resolveInsertRoute({
+						root,
+						cycleId,
+						folder,
+						ctx,
+						declaredKnobs,
+						homeDir: options.homeDir,
+						...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost },
+						...options.preflightHost === void 0 ? {} : { probe: options.preflightHost },
+						warnings
+					});
+					if (verdict.kind === "skip") {
+						warnings.push(offlineSkipLine(offer.plugin, verdict));
+						await notePluginEvent({
+							kind: "skipped",
+							cycle: cycleId,
+							plugin: offer.plugin,
+							targetHost: verdict.target,
+							node: eventNodeOf(anchors)
+						});
+						continue;
+					}
+					if (verdict.kind === "fallback") {
+						warnings.push(offlineFallbackLine(offer.plugin, verdict));
+						degraded = true;
+						await notePluginEvent({
+							kind: "fallback",
+							cycle: cycleId,
+							plugin: offer.plugin,
+							targetHost: verdict.target,
+							...verdict.route.host === void 0 ? {} : { actualHost: verdict.route.host },
+							node: eventNodeOf(anchors)
+						});
+					}
+					if (verdict.kind === "apply" || verdict.kind === "fallback") route = verdict.route;
+				}
+				const applied = await applyInsertion(root, dag, offer, anchors.closed, anchors.target, {
+					onAdded: (id) => {
+						onInserted();
+						landed.push(id);
+					},
+					...route === void 0 ? {} : { route }
+				});
 				await cycles.attach(cycleId, applied.nodeId);
+				if (!degraded) await washPluginEvent(cycleId, offer.plugin);
 			} catch (error) {
 				for (const id of landed) await cycles.attach(cycleId, id);
 				warnings.push(warnLine(offer.plugin, "failed", error));
 			}
 		}
+	}
+	/**
+	* The degradation-event write as the landing rides it: a refusal of the machine-local slot is
+	* never the settle's own error — the recognizable WARNING line is the round's account, and the
+	* slot is bounded observability beside it.
+	*/
+	async function notePluginEvent(input) {
+		try {
+			await recordPluginEvent(root, input);
+		} catch {}
+	}
+	/** The slot wash a clean trigger rides, under the same never-throwing reading. */
+	async function washPluginEvent(cycleId, plugin) {
+		try {
+			await dismissPluginEvent(root, cycleId, plugin);
+		} catch {}
+	}
+	/**
+	* The node whose close asked one offer, as the event's `node` cell names it: the close seam's
+	* single closed node, or — the drain seam hangs its insertions behind every sink — the first
+	* sink in the reading's order.
+	*/
+	function eventNodeOf(anchors) {
+		if (typeof anchors.closed === "string") return anchors.closed;
+		return anchors.closed?.[0] ?? "";
+	}
+	/**
+	* The core's own relay-fault write on an advance dispatch failure: whichever host drives this
+	* process, the failure of one cell's opening lands in that node's slot with the core's one
+	* source word, and the writer flattens and truncates the detail before it lands.
+	*/
+	async function noteDispatchFault(cycleId, nodeId, error) {
+		try {
+			await recordRelayFault(root, {
+				node: nodeId,
+				cycle: cycleId,
+				code: isRecordError(error) ? error.code : "dispatch-failed",
+				detail: messageOf(error),
+				source: "advance",
+				...options.drivingHost === void 0 ? {} : { host: options.drivingHost }
+			});
+		} catch {}
 	}
 	const settleNode = async (input) => {
 		const { cycleId, nodeId } = await settleScene(input);
@@ -9957,7 +10461,7 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 					await landOffers(cycleId, offers, {
 						closed: nodeId,
 						target
-					}, warnings, () => {
+					}, seam.ctx, seam.folders, warnings, () => {
 						inserted += 1;
 					});
 				}
@@ -9975,7 +10479,7 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 						await landOffers(cycleId, drainOffers, {
 							closed: sinks,
 							target: null
-						}, warnings, () => {
+						}, drain.ctx, drain.folders, warnings, () => {
 							inserted += 1;
 						});
 						current = await cycles.show(cycleId);
@@ -10025,10 +10529,12 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 				receipt: await steps.dispatch(cell.node_id)
 			});
 		} catch (error) {
+			const message = messageOf(error);
 			failures.push({
 				node_id: cell.node_id,
-				error: messageOf(error)
+				error: message
 			});
+			await noteDispatchFault(cycleId, cell.node_id, error);
 		}
 		const after = await planNext(root, { cycle: cycleId }, chainOptions);
 		return {
@@ -10290,102 +10796,6 @@ async function prepareDispatch(root, target = {}, options = {}) {
 		cycle: plan.cycle,
 		nodes: prepared
 	};
-}
-// src/relay-faults.ts
-const FAULT_VERSION = 1;
-const FAULT_SUFFIX = ".json";
-function parseFault(raw, expectedNode) {
-	if (!isJsonObject(raw)) return null;
-	const record = raw;
-	if (record.v !== FAULT_VERSION) return null;
-	const node = record.node;
-	const cycle = record.cycle;
-	const code = record.code;
-	const source = record.source;
-	const at = record.at;
-	if (typeof node !== "string" || node === "") return null;
-	if (expectedNode !== void 0 && node !== expectedNode) return null;
-	if (typeof cycle !== "string" || cycle === "") return null;
-	if (typeof code !== "string" || code === "") return null;
-	if (typeof source !== "string" || source === "") return null;
-	if (typeof at !== "string" || at === "") return null;
-	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
-	return {
-		v: FAULT_VERSION,
-		node,
-		cycle,
-		code,
-		...typeof record.detail === "string" && record.detail !== "" ? { detail: record.detail } : {},
-		source,
-		...typeof record.host === "string" && record.host !== "" ? { host: record.host } : {},
-		count,
-		at
-	};
-}
-/**
-* Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
-*/
-async function recordRelayFault(projectRoot, input) {
-	const paths = recordPaths(projectRoot);
-	const file = relayFaultPath(paths, input.node);
-	return withLedgerLock(paths, async () => {
-		let prevCount = 0;
-		try {
-			const read = await readJsonFile(file);
-			const existing = read.kind === "present" ? parseFault(read.value, input.node) : null;
-			if (existing !== null) prevCount = existing.count;
-		} catch {}
-		const next = {
-			v: FAULT_VERSION,
-			node: input.node,
-			cycle: input.cycle,
-			code: input.code,
-			...input.detail !== void 0 && input.detail !== "" ? { detail: input.detail } : {},
-			source: input.source,
-			...input.host !== void 0 && input.host !== "" ? { host: input.host } : {},
-			count: prevCount + 1,
-			at: nowSeconds()
-		};
-		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
-		return next;
-	});
-}
-/**
-* Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
-* Fast-paths when no fault file exists so normal dispatches take no ledger lock.
-*/
-async function clearRelayFault(projectRoot, nodeId) {
-	const paths = recordPaths(projectRoot);
-	const file = relayFaultPath(paths, nodeId);
-	if (!isFileThere(file)) return;
-	await withLedgerLock(paths, async () => {
-		await rm(file, { force: true });
-	});
-}
-/**
-* Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
-* Missing directories or corrupted individual files are skipped silently.
-*/
-async function readRelayFaults(projectRoot) {
-	const paths = recordPaths(projectRoot);
-	let entries;
-	try {
-		entries = await readdir(paths.relayFaultsDir);
-	} catch {
-		return {};
-	}
-	const out = {};
-	for (const name of entries.sort()) {
-		if (!name.endsWith(FAULT_SUFFIX)) continue;
-		const nodeId = name.slice(0, -5);
-		if (nodeId === "") continue;
-		try {
-			const read = await readJsonFile(relayFaultPath(paths, nodeId));
-			const parsed = read.kind === "present" ? parseFault(read.value, nodeId) : null;
-			if (parsed !== null) out[nodeId] = parsed;
-		} catch {}
-	}
-	return out;
 }
 // src/conductor/dispatch.ts
 /** The planning and dispatch-side verbs: the next plan, material preparation, dispatch and its rehearsal, and started-claim reads. */
@@ -12369,6 +12779,1146 @@ function longResultPointerOf(stdout, word) {
 	if (utf8Bytes(stdout).byteLength <= 4e3) return null;
 	return LONG_RESULT_POINTERS[word] ?? null;
 }
+// src/words/verbs/pipeline.ts
+/**
+* The pipeline words: `init`, `register`, `migrate`, `clean-temp` and `handoff` — the words that set
+* up and carry the record directory, plus the seam `migrate` uses to hand a plugin-owned record its
+* move.
+*/
+/**
+* `init`: put the record directory in place. The engine's report is the reading; the lines below
+* are that reading spelled out (what was written, what was skipped and why). There is one layout:
+* the records stay out of the project repository, and a tracked record directory is `init`'s own
+* refusal, thrown before a byte lands. A fresh `config.json` carries the starter preset's fields
+* (`--preset code|general`, else the machine's `starter_preset` setting); an existing one is never
+* overwritten, so the project stays decoupled from the global starter preset once set up.
+*/
+const initVerb = run("init", async (call) => {
+	const { values, io, superworker } = call;
+	const { recordDir, configJson } = superworker.locations.paths;
+	const ownRepoAsked = values.no_own_repo !== true;
+	const preset = typeof values.preset === "string" ? values.preset : void 0;
+	const report = await superworker.ledger.init({
+		ownRepo: ownRepoAsked,
+		git: io.git,
+		...preset === void 0 ? {} : { preset }
+	});
+	const lines = [];
+	lines.push(`Ledger: ${recordDir}`);
+	const configFile = configJson;
+	lines.push(report.written.includes("config.json") ? `Config file: ${configFile} (written with the ${report.preset.name} starter preset; \`config set\` is how to change one)` : `Config file: ${configFile} (already there, left alone; \`config set\` is how to change one)`);
+	lines.push(report.preset.applied === "written" ? `Starter preset: ${report.preset.name} (landed into config.json; later changes of the global starter preset never reach back)` : `Starter preset: not landed (config.json was already there — re-init and global starter-preset changes never overwrite it)`);
+	const exclude = {
+		written: "the ignore line is in place in this repository's info/exclude",
+		"skipped-not-a-checkout": "this project is not a git checkout: there is no ignore line to speak of",
+		failed: "the ignore line could not be written"
+	}[report.exclude];
+	if (exclude !== void 0) lines.push(exclude);
+	const ownRepo = ownRepoAsked ? {
+		created: `Gave ${recordDir} a repository of its own: local history starts here, and once a remote is attached to it, it can travel to another machine on its own.`,
+		present: `${recordDir} already has a repository of its own; it was left alone.`
+	}[report.ownRepo] : void 0;
+	if (ownRepo !== void 0) lines.push(ownRepo);
+	if (report.mergeDriverCommand !== null) lines.push(`Merge driver registered: merge.superworker.driver = ${report.mergeDriverCommand}`);
+	for (const warning of report.warnings) lines.push(`Warning: ${warning}`);
+	return { stdout: lines.join("\n") };
+});
+const registerVerb = run("register", async (call) => {
+	const { io, superworker } = call;
+	const command = await superworker.ledger.register({ git: io.git });
+	if (command === null) return { stdout: "The merge driver was not registered: there is no git config to write here (this project is not a git checkout)." };
+	return { stdout: command };
+});
+/**
+* `migrate`: move a 0.1.x workspace's records into `.superworker/`. The engine's report is the
+* reading, spelled out the way `init`'s is — what moved, what was skipped and why. A refused
+* migration arrives here as the engine's own thrown sentence (the word carries it as it is), and
+* the listing question — no generation named — is answered from the report's own list.
+*/
+const migrateVerb = run("migrate", async (call) => {
+	const { values, positionals, io, superworker, root } = call;
+	const generation = (positionals[0] ?? [])[0];
+	const poolPlanPaths = generation === void 0 ? void 0 : await poolPlanPathsOf(root, io);
+	const migrateOptions = {
+		git: io.git,
+		...io.homeDir === void 0 ? {} : { homeDir: io.homeDir },
+		...poolPlanPaths === void 0 ? {} : { poolPlanPaths }
+	};
+	const report = await superworker.ledger.migrate(generation, migrateOptions);
+	if (values.json === true) return { stdout: pyIndented(report) };
+	if (generation === void 0) return { stdout: [
+		"Known generations:",
+		...(report.known ?? []).map((entry) => `  ${entry.id} — ${entry.label}`),
+		"",
+		"Name one to move this workspace's records into `.superworker/`; with none named, nothing was done."
+	].join("\n") };
+	if (!report.moved) return { stdout: "Nothing to move: this workspace holds no old record directory (re-running a finished migration is empty work)." };
+	const lines = [];
+	lines.push(`Ledger: ${report.to} (moved from ${report.from})`);
+	const exclude = {
+		written: "the old ignore line is out of this repository's info/exclude and the new one is in place",
+		"skipped-not-a-checkout": "this project is not a git checkout: no ignore line was touched",
+		skipped: "no ignore line was touched",
+		failed: "the ignore line could not be rewritten (the warning below names why)"
+	}[report.exclude];
+	if (exclude !== void 0) lines.push(`Exclude: ${exclude}.`);
+	const gitattributes = {
+		rewritten: "the record directory's .gitattributes now names the current driver",
+		unchanged: "the record directory's .gitattributes already named the current driver",
+		skipped: "the record directory's .gitattributes was not touched",
+		failed: "the record directory's .gitattributes could not be rewritten (the warning below names why)"
+	}[report.gitattributes];
+	if (gitattributes !== void 0) lines.push(`Driver attribute: ${gitattributes}.`);
+	if (report.mergeDriverCommand !== null) lines.push(`Merge driver registered: merge.superworker.driver = ${report.mergeDriverCommand}`);
+	const machineLayer = {
+		copied: "the machine layer's settings were copied to the new home; the old machine layer was left as it was",
+		"skipped-target-present": "the machine layer already holds its settings; nothing was copied and the old copy was left alone",
+		"skipped-no-source": "the old machine layer held no settings file; nothing was copied",
+		skipped: "the machine layer was not looked at",
+		failed: "the machine layer's settings could not be copied (the warning below names why)"
+	}[report.machineLayer];
+	if (machineLayer !== void 0) lines.push(`Machine layer: ${machineLayer}.`);
+	if (report.planPathsPending > 0) lines.push(`Issue pool: ${report.planPathsPending} plan_path value(s) named the old record directory; its own writer repointed ${report.planPathsRewritten} of them under the pool's lock.`);
+	for (const warning of report.warnings) lines.push(`Warning: ${warning}`);
+	return { stdout: lines.join("\n") };
+});
+/**
+* The one cross-record step of `migrate`, asked of the plugin that owns that record: the issue pool's
+* `plan_path` values name paths inside the record directory, so a move has to carry them — but the
+* pool belongs to the issue plugin, who alone writes it under its own lock (`rules.md`). The engine
+* therefore hands the two directory names over instead of touching `issues.json`: a plugin folder that
+* carries the migration's door (`PLAN_PATHS_MOVED_DOOR`, `plugins/doors.ts`) is asked, its writer counts
+* the values still naming the old directory and repoints them, and the counts come back for the report.
+*
+* A folder without the door says nothing (an installed set that carries no pool owner leaves the step
+* undone, which the report names in one warning); a folder that throws is reported the same way by the
+* migration. Nothing here reads a record or writes one.
+*/
+async function poolPlanPathsOf(root, io) {
+	const folders = await pluginAssemblyOf(root, io.pluginsDir, void 0, io.disabledPlugins).folders();
+	const doors = [];
+	for (const folder of folders) {
+		if (!usable(folder)) continue;
+		const impl = await implOf(folder);
+		const door = impl === null ? void 0 : impl[PLAN_PATHS_MOVED_DOOR];
+		if (typeof door === "function") doors.push(door);
+	}
+	if (doors.length === 0) return void 0;
+	const ctx = createContext({
+		root,
+		folders,
+		warnings: [],
+		coreWords: CORE_COMMAND_WORDS,
+		...io.homeDir === void 0 ? {} : { homeDir: io.homeDir }
+	});
+	return async (change) => {
+		let pending = 0;
+		let rewritten = 0;
+		for (const door of doors) {
+			const reading = await door(change, ctx);
+			if (typeof reading?.pending === "number") pending += reading.pending;
+			if (typeof reading?.rewritten === "number") rewritten += reading.rewritten;
+		}
+		return {
+			pending,
+			rewritten
+		};
+	};
+}
+const cleanTempVerb = run("clean-temp", async (call) => {
+	const { values, superworker } = call;
+	const report = await superworker.ledger.cleanTemp({
+		...values.node === void 0 ? {} : { node: values.node },
+		...values.yes === true ? { remove: true } : {},
+		...values.force === true ? { force: true } : {}
+	});
+	const lines = [];
+	if (report.targets.length === 0 && report.running.length === 0) return { stdout: "There is no temp directory to clear." };
+	for (const entry of report.running) lines.push(`${short(entry.name)}  held by a cycle right now; skipped`);
+	for (const entry of report.targets) lines.push(`${short(entry.name)}  ${String(entry.files).padStart(4)} files  ${(entry.bytes / 1024).toFixed(1).padStart(8)} KB`);
+	lines.push(`${report.targets.length} temp directories can be cleared` + (report.running.length > 0 ? `; another ${report.running.length} are working right now and skipped.` : "."));
+	if (values.yes !== true) lines.push("Add --yes to delete (no per-file judgement: the whole directory goes).");
+	else lines.push(`Removed ${report.removed.length} temp directories.`);
+	return { stdout: lines.join("\n") };
+});
+const handoffVerb = run("handoff", async (call) => {
+	const { values, positionals, superworker } = call;
+	const [cycle, node, status] = positionals.map((words) => words[0]);
+	if (values.form === true) {
+		if (cycle === void 0) return refuse("the form needs <cycle>: `handoff --form <cycle>`", EXIT.refused);
+		const form = await superworker.conductor.handoffForm({
+			cycle,
+			...node === void 0 ? {} : { node }
+		});
+		const lines = [
+			`the ticket this line (${form.cycle}) asks for:`,
+			"",
+			`handoff ${form.cycle} ${node ?? "<node id>"} completed -s "<one-line summary>" -o '{${handoffFieldSheet(form.readings)}}'`
+		];
+		if (form.readings.length > 0) lines.push("", "drop the key of any reading you did not measure: a missing number reads as \"this run does not know\", a 0 reads as \"measured zero\".");
+		return { stdout: lines.join("\n") };
+	}
+	if (node === void 0 || status === void 0 || values.summary === void 0) return refuse("a ticket needs <node> <status> -s \"<one-line summary>\"; `--form <cycle>` prints the shape", EXIT.refused);
+	const outputs = await readOutputs(values.outputs, call.io);
+	if (outputs.error !== void 0) return refuse(outputs.error, EXIT.failed);
+	const ticket = await superworker.conductor.handoff({
+		cycle,
+		node,
+		status,
+		summary: values.summary,
+		outputs: outputs.value
+	});
+	return { stdout: `handoff: ${ticket.node} ticket written; the node is not closed yet -- record it with \`settle ${ticket.node}\` (no session is opened by that)` };
+});
+async function readOutputs(raw, io) {
+	const text = raw === void 0 ? "{}" : String(raw);
+	let payload = text;
+	if (text === "-") {
+		if (io.readInput === void 0) return { error: "`-o -` takes the caller's input, and this call gave no input source; name a file with `-o @path` (or give the object inline)" };
+		try {
+			payload = await io.readInput();
+		} catch (error) {
+			return { error: `\`-o -\` could not read the caller's input (${messageOf(error)}); name a file with \`-o @path\`` };
+		}
+	} else if (text.startsWith("@")) payload = await readFile(text.slice(1), "utf8");
+	try {
+		const value = JSON.parse(payload);
+		if (!isJsonObject(value)) return { error: "-o must be a JSON object" };
+		return { value };
+	} catch (error) {
+		return { error: `-o is not valid JSON: ${messageOf(error)}` };
+	}
+}
+// src/words/verbs/cycle.ts
+/**
+* The cycle words: `hold` and the `cycle` group — the line of work, its claims and its path.
+*/
+function createdLine(record) {
+	return `CREATED: cycle "${record.id}"`;
+}
+function policyLine(policy) {
+	return Object.entries(policy).map(([name, held]) => `${name}=${pyScalar(held)}`).join(", ");
+}
+/**
+* Note the caller's session as one line's route-session anchor: the words that create or first bind
+* a line ask here with the line's id. The anchor is machine-local corroboration for the
+* acceptance-review rounds — a caller that hands no session identity in (the CLI) records nothing,
+* and a failed note changes no answer (the anchor is never part of a word's own work).
+*/
+async function noteRouteSession(call, cycleId) {
+	const session = call.io.callerSession;
+	if (session === void 0 || session === "") return;
+	try {
+		await recordRouteSession(call.root, cycleId, session);
+	} catch {}
+}
+const cycleCreateVerb = run("cycle create", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	const record = await superworker.ledger.cycles.create({
+		id,
+		...values.title === void 0 ? {} : { title: values.title }
+	});
+	await noteRouteSession(call, String(record.id));
+	return { stdout: createdLine(record) };
+});
+const cycleStartVerb = run("cycle start", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	const parallel = values.parallel === void 0 ? void 0 : readCount(values.parallel);
+	const record = await superworker.ledger.cycles.start({
+		id,
+		...values.title === void 0 ? {} : { title: values.title },
+		nodes: values.nodes === void 0 ? [] : splitWords(values.nodes),
+		...parallel === void 0 ? {} : { parallel }
+	});
+	await noteRouteSession(call, String(record.id));
+	const holding = Array.isArray(record.holding) ? record.holding : [];
+	const pin = holding[0];
+	const title = pin === void 0 ? "" : String((await superworker.ledger.dag.get(pin.id))?.title ?? "");
+	return { stdout: `${createdLine(record)}\nSTARTED: cycle "${record.id}" → ${title}` + (holding.length > 1 ? `  (${holding.length} node(s) pinned)` : "") };
+});
+/** `cycle add`: color nodes into one line's subgraph — the way an `unassigned` node is taken in. */
+const cycleAddVerb = run("cycle add", async (call) => {
+	const { positionals, superworker } = call;
+	const [id, nodeWords] = positionals;
+	const nodes = (nodeWords ?? []).filter((node) => node !== "");
+	if (nodes.length === 0) return refuse("cycle add names at least one node id. Nothing was changed.", EXIT.refused);
+	const record = await superworker.ledger.cycles.attach(String(id), nodes);
+	await noteRouteSession(call, record.id);
+	return { stdout: `COLORED: ${record.id} ← ${nodes.map(short).join(", ")}  (its subgraph now holds ${Array.isArray(record.nodes) ? record.nodes.length : 0} node(s))` };
+});
+const cyclePauseVerb = run("cycle pause", async (call) => {
+	const { superworker } = call;
+	const id = call.at(0);
+	await superworker.ledger.cycles.pause(id);
+	return { stdout: `PAUSED: ${id} (it claims and opens nothing new; what it holds keeps settling)` };
+});
+const cycleResumeVerb = run("cycle resume", async (call) => {
+	const { superworker } = call;
+	const id = call.at(0);
+	await superworker.ledger.cycles.resume(id);
+	return { stdout: `RESUMED: ${id}` };
+});
+const cycleRenameVerb = run("cycle rename", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	const record = await superworker.ledger.cycles.rename(id, values.title);
+	return { stdout: `RENAMED: "${record.id}" → "${record.title}"` };
+});
+const cycleRmVerb = run("cycle rm", async (call) => {
+	const { positionals, superworker } = call;
+	const ids = (positionals[0] ?? []).filter((id) => id !== "");
+	if (ids.length === 0) return refuse("cycle rm names at least one cycle id. Nothing was changed.", EXIT.refused);
+	return { stdout: (await superworker.ledger.cycles.remove(ids)).map((record) => `REMOVED: cycle "${record.id}"`).join("\n") };
+});
+const cycleListVerb = run("cycle list", async (call) => {
+	const { superworker, root, io } = call;
+	const cycles = await superworker.ledger.cycles.list();
+	if (cycles.length === 0) return { stdout: "No cycles found." };
+	const { nodes } = await readNodeTable(recordPaths(root));
+	const lines = [`${"ID".padEnd(22)} ${"Title".padEnd(34)} ${"State".padEnd(12)} ${"Steps".padEnd(6)} ${"Node".padEnd(10)}`, "-".repeat(88)];
+	for (const cycle of cycles) {
+		const holding = Array.isArray(cycle.holding) ? cycle.holding : [];
+		let node = holding.length === 0 ? "-" : short(holding[0].id);
+		if (holding.length > 1) node += `+${holding.length - 1}`;
+		const steps = String((cycle.path ?? []).length);
+		const state = cycleDerivedState(cycle, nodes, await cycleWhenShelved(root, {
+			homeDir: io.homeDir,
+			cycle: String(cycle.id)
+		}));
+		lines.push(`${String(cycle.id).padEnd(22)} ${String(cycle.title ?? "?").padEnd(34)} ${state.padEnd(12)} ${steps.padEnd(6)} ${node.padEnd(10)}`);
+	}
+	return { stdout: lines.join("\n") };
+});
+const cycleCurrentVerb = run("cycle current", async (call) => {
+	const { superworker, root, io } = call;
+	const cycles = await superworker.ledger.cycles.list();
+	const { nodes } = await readNodeTable(recordPaths(root));
+	const entries = [];
+	for (const cycle of cycles) {
+		const state = cycleDerivedState(cycle, nodes, await cycleWhenShelved(root, {
+			homeDir: io.homeDir,
+			cycle: String(cycle.id)
+		}));
+		if (state !== "idle" && state !== "archived") entries.push({
+			cycle,
+			state
+		});
+	}
+	if (entries.length === 0) return { stdout: "No running cycles." };
+	const out = [];
+	for (const { cycle, state } of entries) {
+		const mark = state === "running" ? "●" : "○";
+		const policy = await superworker.ledger.cycles.policies(String(cycle.id));
+		out.push(`${mark} ${cycle.id} — ${cycle.title ?? ""}  [${state}]`);
+		out.push(`  Policy: ${policyLine(policy)}  Steps walked: ${(cycle.path ?? []).length}`);
+		const holding = Array.isArray(cycle.holding) ? cycle.holding : [];
+		if (holding.length === 0) out.push("  Node: (none in hand)");
+		for (const item of holding) out.push(`  Node: ${item.id}  (since ${item.since ?? "?"})`);
+	}
+	return { stdout: out.join("\n") };
+});
+const cycleShowVerb = run("cycle show", async (call) => {
+	const { positionals, superworker } = call;
+	const [id, node] = positionals.map((words) => words[0]);
+	const standing = await superworker.ledger.cycles.standing(id, node);
+	const lines = [];
+	if (standing.standing === "holding") lines.push(`cycle ${standing.cycle}: holding ${standing.node} since ${standing.since ?? "?"}`);
+	else if (standing.standing === "walked" && standing.step !== void 0) lines.push(`cycle ${standing.cycle}: walked ${standing.node} → ${standing.step.result} (${standing.step.started_at} .. ${standing.step.ended_at})`);
+	else lines.push(`cycle ${standing.cycle}: nothing about ${standing.node} (not in hand, not in the path)`);
+	if (standing.signal === null) lines.push("  signal: (none)");
+	else {
+		lines.push(`  signal: ${standing.signal.status}  ${standing.signal.summary}`);
+		if (standing.signal.outputs !== null && Object.keys(standing.signal.outputs).length > 0) lines.push(`  outputs: ${pyCompact(standing.signal.outputs)}`);
+	}
+	return { stdout: lines.join("\n") };
+});
+/**
+* `hold`: the claim step. The nodes are the operand and the line is where they are held — without
+* `--cycle` the single active line is taken. The words are written in one record, so a batch lands
+* whole or not at all, and the answer is the line's hand after the write: the head as `CURRENT_NODE`
+* (the cell a dispatch would send first) and the rest as `HOLDING`.
+*/
+const holdVerb = run("hold", async (call) => {
+	const { values, positionals, superworker } = call;
+	const nodes = (positionals[0] ?? []).filter((node) => node !== "");
+	if (nodes.length === 0) return refuse("hold names at least one node. Nothing was changed.", EXIT.refused);
+	let cycleId = values.cycle;
+	if (cycleId === void 0) {
+		const line = await superworker.ledger.cycles.current();
+		if (line === null) return refuse(`hold needs the line to put ${nodes.map(short).join(", ")} in hand, and no cycle is currently running. Name one with \`--cycle <id>\`, or read them with \`cycle list\`.`, EXIT.refused);
+		cycleId = String(line.id);
+	}
+	const record = await superworker.ledger.cycles.hold(cycleId, nodes);
+	await noteRouteSession(call, cycleId);
+	return { stdout: (Array.isArray(record.holding) ? record.holding : []).map((item, index) => `${index === 0 ? "CURRENT_NODE" : "HOLDING   "}: ${cycleId} → ${item.id}`).join("\n") };
+});
+const cycleCloseVerb = run("cycle close", async (call) => {
+	const { values, positionals, superworker } = call;
+	const [id, node] = positionals.map((words) => words[0]);
+	const record = await superworker.ledger.cycles.close(id, {
+		node,
+		result: values.result
+	});
+	return { stdout: `NODE_CLOSED: ${id} → ${node} ${values.result} (path is now ${(record.path ?? []).length} step(s))` };
+});
+/** `cycle retry`: the old ticket is taken down; with `--drop`, the claim too. */
+const cycleRetryVerb = run("cycle retry", async (call) => {
+	const { values, positionals, superworker } = call;
+	const [id, node] = positionals.map((words) => words[0]);
+	await superworker.ledger.cycles.retry(id, node, {
+		...values.drop === true ? { drop: true } : {},
+		...values.summary === void 0 ? {} : { summary: values.summary }
+	});
+	const ticket = superworker.locations.signal(String(id), String(node));
+	return { stdout: values.drop === true ? `Signal dropped (no ticket left): ${ticket}` : `Signal cleared and rewritten as pending: ${ticket}` };
+});
+/** `cycle preflight [id] [--json]`: read-only check of unfinished nodes by effective host. */
+const cyclePreflightVerb = run("cycle preflight", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	const report = await superworker.conductor.preflight({ ...id === void 0 || id === "" ? {} : { cycle: id } });
+	if (values.json === true) return {
+		...report.ok ? {} : { code: EXIT.refused },
+		stdout: pyIndented(report)
+	};
+	const lines = [`PREFLIGHT: ${report.cycle} [${report.status}]`];
+	if (report.hosts.length === 0) lines.push("  (no unfinished nodes in this cycle)");
+	for (const host of report.hosts) {
+		lines.push(`  host ${host.host} (${host.nodes.length} unfinished node(s)):`);
+		for (const check of host.checks) {
+			lines.push(`    [${check.severity}] ${check.check}: ${check.summary}`);
+			if (check.remediation !== void 0 && check.remediation !== "") lines.push(`      -> ${check.remediation}`);
+		}
+	}
+	return {
+		...report.ok ? {} : { code: EXIT.refused },
+		stdout: lines.join("\n")
+	};
+});
+// src/words/verbs/dag.ts
+/**
+* The graph words: the `dag` group, from adding nodes to reading, validating and searching the graph.
+*/
+/**
+* The one reading of a row file: the file resolved by the caller (against the project root), its bytes
+* parsed as the JSON array of rows a batch takes. The two batch words (`dag add --from-file` and
+* `dag split --from-file`) both come through here, so the three refusals — unreadable, invalid JSON,
+* not an array — are one set of sentences, and a row's own shape is judged once, by the engine.
+*/
+async function batchRowsFrom(file) {
+	let text;
+	try {
+		text = await readFile(file, "utf8");
+	} catch (error) {
+		return { refusal: refuse(`--from-file ${file} could not be read (${messageOf(error)})`) };
+	}
+	let parsed;
+	try {
+		parsed = JSON.parse(text);
+	} catch (error) {
+		return { refusal: refuse(`--from-file ${file} is not valid JSON (${messageOf(error)})`) };
+	}
+	if (!Array.isArray(parsed)) return { refusal: refuse(`--from-file ${file} must hold a JSON array of rows (one object per node)`) };
+	return { rows: parsed };
+}
+/**
+* The receipt one freshly created node prints: its id (and the row's `ref`, when it carried one), then
+* the directory its requirements go in. `dag add` and `dag split` both spell their batch this way, so
+* the two lines live here and each word adds only its own.
+*/
+async function nodeReceiptLines(superworker, node) {
+	const specPath = await superworker.ledger.dag.specPath(node.id);
+	return [node.ref === void 0 ? `Node created: ${node.id}` : `Node created: ${node.id}  (ref ${node.ref})`, `Node dir: ${posix(dirname(specPath))}`];
+}
+/**
+* `dag add`: one node from a title, or a whole batch from a file. The file form is the same graph
+* write for every row: each row prints its id (and its `ref`, when it carried one) and the node
+* directory the requirements go in. `--cycle` colors into a line: a single node at birth (two serial
+* writes, a refused coloring leaving the node on the graph), or the whole batch (one lock, the graph
+* first; a line that is not on the account refuses the batch with not one byte written).
+*/
+const dagAddVerb = run("dag add", async (call) => {
+	const { values, positionals, superworker, root } = call;
+	const titleWords = positionals[0] ?? [];
+	const title = titleWords[0] ?? "";
+	if (values.from_file === void 0 && titleWords.length === 0) return {
+		code: 2,
+		stderr: usageError(call.spec, "the following arguments are required: title")
+	};
+	if (values.from_file !== void 0) {
+		if (titleWords.length > 0) return refuse("give either a title or --from-file", 2);
+		const alongside = [
+			"mode",
+			"weight",
+			"depends_on"
+		].filter((cell) => values[cell] !== void 0).map((cell) => `--${cell.replace(/_/gu, "-")}`);
+		if (alongside.length > 0) return refuse(`--from-file takes the rows' own fields; drop ${alongside.join(", ")} (the rows carry them)`, 2);
+		const read = await batchRowsFrom(resolve(root, String(values.from_file)));
+		if ("refusal" in read) return read.refusal;
+		const cycle = values.cycle === void 0 || values.cycle === "" ? void 0 : String(values.cycle);
+		const added = await superworker.ledger.dag.addMany(read.rows, cycle === void 0 ? {} : { cycle });
+		const lines = [];
+		if (cycle !== void 0) lines.push(`Colored into cycle: ${cycle}  (${added.length} node(s))`);
+		for (const node of added) lines.push(...await nodeReceiptLines(superworker, node));
+		return { stdout: lines.join("\n") };
+	}
+	const node = await superworker.ledger.dag.add({
+		title,
+		...values.mode === void 0 ? {} : { mode: values.mode },
+		...values.weight === void 0 ? {} : { weight: values.weight },
+		...values.depends_on === void 0 ? {} : { depends_on: splitWords(values.depends_on) }
+	});
+	let colored;
+	if (values.cycle !== void 0 && values.cycle !== "") {
+		const line = await superworker.ledger.cycles.attach(String(values.cycle), node.id);
+		colored = String(line.id);
+	}
+	const specPath = await superworker.ledger.dag.specPath(node.id);
+	return { stdout: `Node created: ${node.id}${colored !== void 0 ? `  (cycle ${colored})` : ""}\nNode dir: ${posix(dirname(specPath))}` };
+});
+/**
+* `dag split`: replace one not-yet-started node with a subgraph read from a row file — the same rows
+* `dag add --from-file` takes. A refused target (delivered, held, or already walked) is the engine's
+* own sentence, and not one byte moves.
+*/
+const dagSplitVerb = run("dag split", async (call) => {
+	const { values, superworker, root } = call;
+	const id = call.at(0);
+	if (values.from_file === void 0) return refuse("dag split takes the replacement subgraph from a file: `dag split <node-id> --from-file <subgraph.json>` (a JSON array of rows, one object per node)", EXIT.refused);
+	const read = await batchRowsFrom(resolve(root, String(values.from_file)));
+	if ("refusal" in read) return read.refusal;
+	const split = await superworker.ledger.dag.split(id, read.rows);
+	const lines = [`Replaced: ${split.replaced}  (${split.replaced_title})  →  ${split.nodes.length} node(s)`];
+	for (const node of split.nodes) lines.push(...await nodeReceiptLines(superworker, node));
+	lines.push(split.upstream.length === 0 ? "Inherited upstream: none" : `Inherited upstream: ${split.upstream.length} node(s) → ${split.entries.length} entry node(s)`);
+	lines.push(split.downstream.length === 0 ? "Took over downstream: none" : `Took over downstream: ${split.downstream.length} node(s) → ${split.exits.length} exit node(s)`);
+	for (const cycle of split.cycles) lines.push(`Cycle ${cycle} colors the batch in instead`);
+	return { stdout: lines.join("\n") };
+});
+const dagRmVerb = run("dag rm", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	await superworker.ledger.dag.remove(id, { ...values.force === true ? { force: true } : {} });
+	return { stdout: `Removed ${id}` };
+});
+const dagUpdateVerb = run("dag update", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	const patch = {};
+	if (values.title !== void 0) patch.title = values.title;
+	if (values.mode !== void 0) patch.mode = values.mode;
+	if (values.weight !== void 0) patch.weight = values.weight;
+	if (Object.keys(patch).length === 0) return refuse("No changes: provide --title, --mode and/or --weight", EXIT.refused);
+	await superworker.ledger.dag.update(id, patch);
+	return { stdout: `Updated ${short(id)}` };
+});
+/**
+* `dag depend` / `dag undepend`: the edge edits. `--on` takes a comma-separated list: the whole list
+* is one batch and one graph write, so a missing id refuses every edge of it. A single edge stays
+* silent; a list answers with a receipt, since one write otherwise has nothing to confirm it landed.
+*/
+const dagDependVerb = run("dag depend", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	const deps = splitWords(values.on);
+	if (deps.length === 0) return refuse("dag depend needs --on with at least one dependency id: `--on a,b,c`", EXIT.refused);
+	await superworker.ledger.dag.link(id, deps);
+	if (deps.length === 1) return {};
+	return { stdout: `Linked ${short(id)} → ${deps.length} dependencies: ${deps.map(short).join(", ")}` };
+});
+const dagUndependVerb = run("dag undepend", async (call) => {
+	const { values, positionals, superworker } = call;
+	const id = call.at(0);
+	const [dep] = positionals[1] ?? [];
+	const dependency = dep ?? values.from;
+	if (dependency === void 0) return refuse("specify dependency to remove via positional arg or --from", EXIT.refused);
+	await superworker.ledger.dag.unlink(id, dependency);
+	return { stdout: `UNLINKED: ${short(id)} → ${short(dependency)}` };
+});
+const dagStatusVerb = run("dag status", async (call) => {
+	const { positionals, superworker } = call;
+	const [id, status] = positionals.map((words) => words[0]);
+	await superworker.ledger.dag.setStatus(id, status);
+	return { stdout: `STATUS: ${short(id)} → ${status}` };
+});
+const dagApproveVerb = run("dag approve", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	return { stdout: `APPROVED: ${id} at ${(await superworker.ledger.dag.approve(id, values.at)).approved_at ?? values.at}` };
+});
+const dagReviveVerb = run("dag revive", async (call) => {
+	const { superworker } = call;
+	const id = call.at(0);
+	return { stdout: `REVIVED: ${(await superworker.ledger.dag.revive(id)).title ?? ""} -> todo` };
+});
+/**
+* `dag list`: one line per node under a status heading, the shape `issue list` answers with too
+* (`src/listing.ts`). The default listing keeps `completed` rows back here rather than by the
+* engine's own status filter — completed nodes are history that would pour into the caller's
+* context, and filtering here lets `--limit` count the rows this line shows; the hidden count is one
+* sentence on stderr, never on stdout.
+*
+* A row is the eight-character id a verb takes, the title, and whatever changes what a reader would
+* do with it: `unassigned` (no line owns this work), `in flight` (a line holds it and its session is
+* out), `light` / `manual` / `checkpoint` (a non-default weight or mode). Those cells are the
+* exception and stay sparse, so the common row is two cells. `--verbose` is the other answer
+* entirely: the full structured rows, dependencies included, for a caller that means to compute.
+*/
+const dagListVerb = run("dag list", async (call) => {
+	const { values, superworker } = call;
+	const statuses = values.status === void 0 || values.status.length === 0 ? void 0 : values.status;
+	const unfinished = statuses === void 0 && values.all !== true;
+	const limit = values.limit === void 0 ? 0 : Number(values.limit);
+	const filter = {};
+	if (values.ready === true) filter.ready = true;
+	if (statuses !== void 0) filter.status = statuses;
+	if (!unfinished) filter.limit = limit;
+	const listed = await superworker.ledger.dag.list(filter);
+	const shown = unfinished ? listed.filter((row) => row.status !== "completed") : listed;
+	const rows = unfinished && limit > 0 ? shown.slice(0, limit) : shown;
+	const stdout = values.verbose === true ? pyCompact(await verboseList(superworker, rows)) : thinListing(rows, await heldNodeIds(superworker), unfinished);
+	const hidden = listed.length - shown.length;
+	return hidden > 0 ? {
+		stdout,
+		stderr: hiddenNote(hidden)
+	} : { stdout };
+});
+/**
+* The thin listing, or one sentence when it has no row to show: a caller that asked what is on the
+* graph must not be left with an empty answer it cannot tell from a command that said nothing at
+* all. The sentence names which view came back empty, because `--all` on a graph with nothing on it
+* and the default view on a graph whose work is all delivered are two different facts.
+*/
+function thinListing(rows, held, unfinished) {
+	const listing = renderListing(dagGroups(rows, held));
+	if (listing !== "") return listing;
+	return unfinished ? "No unfinished nodes." : "No nodes.";
+}
+/**
+* The graph as the thin listing: one block per status the rows carry, `todo` first (the state a
+* reader acts on), then `shelved`, then `completed` when `--all` put the history back. The order
+* inside a block is the one the engine answered with — urgency × importance, or whatever filter the
+* caller named — so the grouping never reorders the ranking, it only puts a heading over the rows
+* that already stood together.
+*/
+function dagGroups(rows, held) {
+	const groups = /* @__PURE__ */ new Map();
+	for (const row of rows) {
+		const bucket = groups.get(row.status) ?? [];
+		bucket.push([
+			short(row.id),
+			row.title,
+			...nodeMarks(row, held)
+		]);
+		groups.set(row.status, bucket);
+	}
+	return [
+		"todo",
+		"shelved",
+		"completed"
+	].map((status) => ({
+		header: status,
+		rows: groups.get(status) ?? []
+	}));
+}
+/**
+* The cells a thin row carries beside its id and title: the sparse marks, in one fixed order. Each
+* is its own cell — a mark is one word a reader scans for, not a sentence glued onto the row.
+*/
+function nodeMarks(row, held) {
+	const marks = [];
+	if (row.unassigned === true) marks.push("unassigned");
+	if (held.has(row.id)) marks.push("in flight");
+	if (row.weight === "light") marks.push("light");
+	if (row.mode !== "auto") marks.push(row.mode);
+	return marks;
+}
+/**
+* The nodes some line holds right now — the claim, read through the line layer's own reader. The
+* listing prints it because a node's persisted status cannot say it: a claimed node is still `todo`
+* on the graph, and "is somebody already on this" is the one thing a reader must not get wrong.
+*/
+async function heldNodeIds(superworker) {
+	return holdingIdsOfAll(await superworker.ledger.cycles.list());
+}
+function hiddenNote(hidden) {
+	return `(${hidden} completed node(s) hidden; pass --all or --status completed, or run dag search, to see them)`;
+}
+async function verboseList(superworker, rows) {
+	const out = [];
+	for (const row of rows) {
+		const one = row;
+		const info = await superworker.ledger.dag.info(one.id, { verbose: true });
+		out.push({
+			...one,
+			deps: info.depends_on.map((edge) => edge.id),
+			dependents: info.depended_by.map((edge) => edge.id)
+		});
+	}
+	return out;
+}
+const dagInfoVerb = run("dag info", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	return { stdout: pyCompact(await superworker.ledger.dag.info(id, { ...values.verbose === true ? { verbose: true } : {} })) };
+});
+const dagContextVerb = run("dag context", async (call) => {
+	const { superworker } = call;
+	const id = call.at(0);
+	return { stdout: pyCompact(await superworker.ledger.dag.context(id)) };
+});
+const dagSearchVerb = run("dag search", async (call) => {
+	const { values, superworker } = call;
+	const query = call.at(0);
+	return { stdout: pyCompact(await superworker.ledger.dag.search(query, {
+		...values.limit === void 0 ? {} : { limit: Number(values.limit) },
+		...values.active_only === true ? { activeOnly: true } : {},
+		...values.verbose === true ? { verbose: true } : {}
+	})) };
+});
+const dagOpenVerb = run("dag open", async (call) => {
+	const { superworker } = call;
+	const id = call.at(0);
+	return { stdout: posix(await superworker.ledger.dag.specPath(id)) };
+});
+const dagValidateVerb = run("dag validate", async (call) => {
+	const { superworker } = call;
+	const report = await superworker.ledger.dag.validate();
+	const lines = [];
+	const cycleLines = report.problems.filter((problem) => problem.kind === "no_cycles");
+	const danglingLines = report.problems.filter((problem) => problem.kind === "no_dangling");
+	const otherLines = report.problems.filter((problem) => problem.kind !== "no_cycles" && problem.kind !== "no_dangling");
+	if (cycleLines.length === 0) lines.push(`PASS  check=no_cycles  nodes=${report.total}`);
+	else lines.push(...cycleLines.map((problem) => problem.text));
+	if (danglingLines.length === 0) lines.push("PASS  check=no_dangling");
+	else lines.push(...danglingLines.map((problem) => problem.text));
+	lines.push(...otherLines.map((problem) => problem.text));
+	lines.push(`Total nodes: ${report.total}`);
+	for (const [status, count] of Object.entries(report.status_counts).sort(([a], [b]) => a < b ? -1 : 1)) lines.push(`  ${status}: ${count}`);
+	return {
+		stdout: lines.join("\n"),
+		...report.ok ? {} : { code: 1 }
+	};
+});
+const dagHelpVerb = run("dag help", async (call) => {
+	return { stdout: call.helpText(call.specOf(call.groupFor("dag"))) };
+});
+// src/words/verbs/config.ts
+/**
+* The settings words: the `config` group — one chain's readings, writes and the scope's description.
+*/
+function layerLabel(source, cycle, node) {
+	if (source === "cycle") return `cycle ${typeof cycle === "string" ? cycle : cycle?.id ?? "?"}`;
+	if (source === "node") return `node ${short(node ?? "?")}`;
+	if (source === "builtin") return "factory default";
+	if (source === "project") return "project .superworker/config.json";
+	if (source === "global") return "global ~/.superworker/config.json";
+	return String(source);
+}
+/**
+* Where a reading's value came from, as prose: one layer for a scalar, and **one layer per host** for a
+* host-keyed cell.
+*
+* A cell keyed by host is several statements that can come from several layers at once — a line stating
+* its own harness's route while the project keeps the other harness's — so one layer word cannot answer
+* for it. Printing the narrowest layer alone (what this used to do) is not a summary but a false claim:
+* it credited the line with a route the project wrote.
+*/
+function sourceText(reading, cycle, node) {
+	const sources = reading?.sources;
+	if (sources === void 0) return layerLabel(reading?.source ?? "builtin", cycle, node);
+	const hosts = Object.entries(sources);
+	if (hosts.length === 0) return layerLabel(reading?.source ?? "builtin", cycle, node);
+	return hosts.map(([host, source]) => `${host} from ${layerLabel(source, cycle, node)}`).join(", ");
+}
+/**
+* One reading as a printable word. A `routes` value is a host-keyed map, printed one host per line so
+* a reader can see whose word is whose: the map's meaning is exactly that the entries are not
+* interchangeable, and a one-line collapse would hide it.
+*/
+const shownValue = (value) => {
+	if (value === null || value === void 0) return "-";
+	if (typeof value === "object" && !Array.isArray(value)) return pyCompact(value);
+	return pyScalar(value);
+};
+/**
+* A whole route map spelled as JSON on the command line, moved into the map it stands for; `null`
+* when the word is not one.
+*
+* One host's route is also a legal word and may contain slashes and spaces, so the test is narrow on
+* purpose: only text that starts with `{` and parses to an object of non-empty string routes is a
+* map. Everything else is one host's route, which is what `--host` names. This is the road a caller
+* takes when it already holds a whole map — the shape `config get model` prints without `--host`.
+*/
+function routeMapText(raw) {
+	const text = raw.trim();
+	if (!text.startsWith("{")) return null;
+	let parsed;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return null;
+	}
+	if (!isJsonObject(parsed)) return null;
+	const out = {};
+	for (const [host, route] of Object.entries(parsed)) {
+		if (typeof route !== "string" || route.trim().length === 0) return null;
+		if (host.trim().length === 0) return null;
+		out[host] = route;
+	}
+	return Object.keys(out).length === 0 ? null : out;
+}
+function targetLayer(values) {
+	if (values.global === true) return {
+		layer: "global",
+		at: { global: true }
+	};
+	if (values.cycle !== void 0) return {
+		layer: "cycle",
+		at: { cycle: values.cycle }
+	};
+	if (values.node !== void 0) return {
+		layer: "node",
+		at: { node: values.node }
+	};
+	return {
+		layer: "project",
+		at: { project: true }
+	};
+}
+/** The layer cells a read names: `undefined` reads the two wide layers, `--global` the machine layer alone. */
+function readLayerOf(values) {
+	if (values.global === true) return { global: true };
+	const at = {
+		...values.cycle === void 0 ? {} : { cycle: values.cycle },
+		...values.node === void 0 ? {} : { node: values.node }
+	};
+	return Object.keys(at).length === 0 ? void 0 : at;
+}
+/**
+* One reading as the lines a `config describe` entry carries: the value and where it came from.
+*
+* A scalar is one line, spelled as it always was. A host-keyed cell is one line per host, because that
+* is how many statements it holds and each of them can come from a different layer — a single line
+* could only show one of them, and either choice would be a claim the record does not make. The hosts
+* are aligned so the reader compares the routes rather than hunting for where each one starts.
+*/
+function valueLines(reading, cycle, node) {
+	const value = reading?.value;
+	const sources = reading?.sources;
+	if (sources === void 0 || !isJsonObject(value)) return [`  value: ${shownValue(value ?? null)} (from ${layerLabel(reading?.source ?? "builtin", cycle, node)})`];
+	const hosts = Object.entries(value);
+	const width = hosts.reduce((wide, [host]) => Math.max(wide, host.length), 0);
+	return hosts.map(([host, route], index) => {
+		const lead = index === 0 ? "  value: " : "         ";
+		const layer = layerLabel(sources[host] ?? reading?.source ?? "builtin", cycle, node);
+		return `${lead}${host.padEnd(width)} = ${pyScalar(route)} (from ${layer})`;
+	});
+}
+/**
+* One reading as the table spells it: `{"value": …, "source": …}`.
+*
+* `source` is spelled in the value's own shape, which is the one rule this output follows — a scalar
+* cell is one statement and answers one layer word; a host-keyed cell is several statements that can
+* come from several layers at once, so it answers one layer word per host, keyed exactly like the value
+* beside it. Nothing here has a second spelling for a table: a knob added by a plugin, a value kind
+* added by the engine, both land in this shape without an edit.
+*
+* A layer is spelled as the layer's own name — `project`, `cycle`, `global`, `node`, `builtin` — never
+* as a path or a sentence: this output has readers that parse it, and a layer word a reader has to
+* un-spell is a second vocabulary between the two halves of the product.
+*/
+function readingCell(reading) {
+	return reading.sources === void 0 ? {
+		value: reading.value,
+		source: reading.source
+	} : {
+		value: reading.value,
+		source: reading.sources
+	};
+}
+const configListVerb = run("config list", async (call) => {
+	const { values, superworker } = call;
+	const at = readLayerOf(values);
+	const readings = await superworker.config.list(at);
+	const cells = Object.entries(readings).map(([key, reading]) => `  ${JSON.stringify(key)}: ${pyCompact(readingCell(reading))}`);
+	return { stdout: cells.length === 0 ? "{}" : `{\n${cells.join(",\n")}\n}` };
+});
+/**
+* Refuse `--host` on a knob that is not keyed by host.
+*
+* `--host` names one host's entry, and only a `routes` cell has entries to name. Left unrefused on
+* any other knob, the flag turns a true answer into a false one: `config get max_agents --host dsh`
+* printed the dash that means "nobody stated a value", a scalar `set` wrote as if the flag were not
+* there, and a scalar `unset` took the whole entry off while the caller asked for one host's. The
+* three verbs refuse it the way `config set model '<map>' --host x` refuses two spellings that would
+* fight: the flag has nothing to say here, and saying so is cheaper than answering a question the
+* record cannot answer.
+*/
+function refuseHostOnScalar(key, kind, values, verb) {
+	if (typeof values.host !== "string" || values.host === "") return;
+	if (kind === void 0 || kind === "routes") return;
+	throw new Error(`config ${verb} ${key} took --host ${values.host}, but ${key} is not keyed by host: only a routes cell is (the model knobs, the core's and the plugins' own). A scalar setting is one value, the same for every host. Drop --host.`);
+}
+const configGetVerb = run("config get", async (call) => {
+	const { values, io, superworker, root } = call;
+	const key = call.at(0);
+	const reading = await superworker.config.get(key, readLayerOf(values));
+	if (typeof values.host === "string" && values.host !== "") {
+		refuseHostOnScalar(key, await knobKindOf(root, io, key), values, "get");
+		const route = routeForHostOf(reading.value, values.host, io.drivingHost);
+		return { stdout: route === void 0 ? "-" : route };
+	}
+	return { stdout: shownValue(reading.value) };
+});
+/**
+* One knob's kind, read off the merged table the settings chain itself uses (the built-ins plus the
+* declarations of the plugins this project really loads — the same two halves `config describe`
+* folds). A name the table does not own answers `undefined`, and the write goes ahead to meet the
+* chain's own refusal: this reader tells the two *shapes* of write apart, it does not pre-judge a key.
+*/
+async function knobKindOf(root, io, key) {
+	const specs = knobSpecs(declaredKnobSpecs(await pluginAssemblyOf(root, io.pluginsDir, void 0, io.disabledPlugins).folders()));
+	return Object.hasOwn(specs, key) ? specs[key].kind : void 0;
+}
+const configSetVerb = run("config set", async (call) => {
+	const { values, positionals, io, superworker, root } = call;
+	const [key, raw] = positionals.map((words) => words[0]);
+	const target = targetLayer(values);
+	const host = typeof values.host === "string" && values.host !== "" ? values.host : io.drivingHost;
+	const kind = await knobKindOf(root, io, key);
+	refuseHostOnScalar(key, kind, values, "set");
+	if (kind === "routes") {
+		const whole = routeMapText(raw);
+		if (whole !== null) {
+			const namedHost = typeof values.host === "string" && values.host !== "" ? values.host : "";
+			if (namedHost !== "") throw new Error(`config set ${key} took a whole map and --host ${namedHost} together: a map already names its hosts, so the flag has nothing left to say. Drop one of the two.`);
+			await superworker.config.set(key, whole, target.at);
+			const reading = await superworker.config.get(key, target.at);
+			return { stdout: `CONFIG: ${key} = ${shownValue(whole)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
+		}
+		if (host === void 0 || host === "") throw new Error(`config set ${key} needs the host this route belongs to: pass --host <name> (a route is a word only the host that serves it can read, so one value cannot stand for every host)`);
+		const held = (await layerValuesOf(root, target.at, { homeDir: io.homeDir }))[key];
+		const map = {};
+		if (isJsonObject(held)) {
+			for (const [name, route] of Object.entries(held)) if (typeof route === "string") map[name] = route;
+		}
+		await superworker.config.set(key, {
+			...map,
+			[host]: raw
+		}, target.at);
+		const reading = await superworker.config.get(key, target.at);
+		return { stdout: `CONFIG: ${key}[${host}] = ${pyScalar(raw)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
+	}
+	await superworker.config.set(key, raw, target.at);
+	const reading = await superworker.config.get(key, target.at);
+	return { stdout: `CONFIG: ${key} = ${pyScalar(raw)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
+});
+const configUnsetVerb = run("config unset", async (call) => {
+	const { values, io, superworker, root } = call;
+	const key = call.at(0);
+	const target = targetLayer(values);
+	const namedHost = typeof values.host === "string" && values.host !== "" ? values.host : "";
+	const kind = namedHost === "" ? void 0 : await knobKindOf(root, io, key);
+	if (namedHost !== "") refuseHostOnScalar(key, kind, values, "unset");
+	if (namedHost !== "" && kind === "routes") {
+		const held = (await layerValuesOf(root, target.at, { homeDir: io.homeDir }))[key];
+		if (isJsonObject(held)) {
+			const kept = {};
+			for (const [name, route] of Object.entries(held)) if (name !== namedHost && typeof route === "string") kept[name] = route;
+			if (Object.keys(kept).length === 0) await superworker.config.unset(key, target.at);
+			else await superworker.config.set(key, kept, target.at);
+			const after = await superworker.config.get(key, target.at);
+			return { stdout: `CONFIG: ${key}[${namedHost}] dropped from ${layerLabel(target.layer, values.cycle, values.node)}\nCONFIG: effective ${key} = ${shownValue(after.value)} (from ${sourceText(after, values.cycle, values.node)})` };
+		}
+	}
+	await superworker.config.unset(key, target.at);
+	const reading = await superworker.config.get(key, target.at);
+	return { stdout: `CONFIG: ${key} override dropped from ${layerLabel(target.layer, values.cycle, values.node)}\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
+});
+/** One knob's kind and legal values, spelled the way the doctor's listing does (`switch: on / off`). */
+function kindText(spec) {
+	return spec.values !== void 0 && spec.values.length > 0 ? `${spec.kind}: ${spec.values.join(" / ")}` : spec.kind;
+}
+/**
+* One knob's factory default as the line spells it: a per-project default (the worktree mode) is
+* worked out at the root being read, because that is what the factory promise is — and `None` is
+* the plugin door's "no factory value at all".
+*/
+function defaultText(spec, root) {
+	return pyScalar(typeof spec.default === "function" ? spec.default(root) : spec.default);
+}
+/**
+* `config describe [key ...] [--cycle <id>] [--node <id>] [--global] [--all] [--verbose]`: one
+* scope's knobs in force, and the guides that hold here.
+*
+* The listing walks the same merged table and the same chain reading `config list` answers from. What
+* it adds is the zero-leak default: a knob whose declaring plugin is silently dormant this round stays
+* out of the default listing — a host-disabled plugin's knobs (the scan does not load the folder, so
+* they never reach the table), a plugin whose `requires` ancestor is missing, broken or off stays out
+* with its siblings, a plugin whose own switch reads off hides everything but the switch itself, and
+* the engine's `on_review_limit` reads as moot while `node_review_rounds = 0`. The top switch itself
+* (`code`, `node_review_rounds`, `worktree_mode`) stays listed whatever it reads: turning a kit off is
+* a fact a reader must still be able to see and name. Naming keys answers exactly those; a named key
+* that is dormant prints marked `(inactive: ...)`, and `--all` lists every known knob that way. A
+* host-disabled plugin's knobs are known but dormant: the default listing keeps them out entirely,
+* while naming one — or asking `--all` — answers its facts with the mark and a reason naming the
+* disabled plugin, visible only on purpose, never poured into a reader's context unasked.
+*
+* **Two depths.** A knob's own sentence — what the setting means — is the half a caller asking for a
+* value already has: the skill that dispatched the read carries the meaning of the settings it reads.
+* So the default answer prints the facts (kind, vocabulary, factory default, accepted layers, the value
+* in force and its source) and leaves the sentence out; `--verbose` adds it back, for a person reading
+* the page or an agent that really is exploring a setting for the first time. The cheap answer is the
+* default because the cheap answer is what a repeated read pays for, and a missing flag may never cost
+* a reader more than it saves.
+*
+* The `guides:` block at the end names the absolute paths of the documents the installed plugins
+* declare and that are in force in this scope — the plugin itself usable and switched on, every
+* `requires` ancestor holding, the guide's own `when_knob` in force, the guide's reader being this
+* caller (`reader: main`; a `reader: subagent` role card belongs to a session the close dispatches,
+* and is not poured into the conductor's context), and the file really on disk at the language the
+* caller serves (`io.language`, wanted first). No guide in force, no block at all.
+*/
+const configDescribeVerb = run("config describe", async (call) => {
+	const { values, positionals, io, root, superworker } = call;
+	const named = (positionals[0] ?? []).filter((key) => key !== "");
+	const showAll = named.length === 0 && values.all === true;
+	const verbose = values.verbose === true;
+	const at = readLayerOf(values);
+	const folders = await pluginAssemblyOf(root, io.pluginsDir, void 0, io.disabledPlugins).folders();
+	const disabledNames = new Set(io.disabledPlugins ?? []);
+	const disabledFolders = disabledNames.size === 0 ? [] : (await pluginAssemblyOf(root, io.pluginsDir, void 0, void 0).folders()).filter((folder) => disabledNames.has(folder.name));
+	const byName = new Map(folders.map((folder) => [folder.name, folder]));
+	const declared = {
+		...declaredKnobSpecs(disabledFolders),
+		...declaredKnobSpecs(folders)
+	};
+	const specs = knobSpecs(declared);
+	const owner = /* @__PURE__ */ new Map();
+	for (const key of Object.keys(declared)) {
+		if (Object.hasOwn(BUILTIN_KNOBS, key)) continue;
+		const holder = [...folders, ...disabledFolders].find((folder) => folder.decl !== null && Object.hasOwn(group(folder.decl, "knobs"), key));
+		if (holder !== void 0) owner.set(key, holder.name);
+	}
+	const effective = await superworker.config.list(at);
+	const requiresBreakReason = (broken) => {
+		if (broken.kind === "missing") return `requires ${broken.name} (not installed)`;
+		if (broken.kind === "broken") return `requires ${broken.name} (broken declaration)`;
+		if (broken.kind === "off") return `requires ${broken.name} = off`;
+		return `requires ${broken.name} is unreadable`;
+	};
+	const chainReasons = /* @__PURE__ */ new Map();
+	for (const folder of folders) {
+		if (folder.decl === null) continue;
+		const broken = await requiresBreakOf(folder, {
+			folders: byName,
+			knobOf: (key) => effective[key]?.value
+		});
+		chainReasons.set(folder.name, broken === void 0 ? void 0 : requiresBreakReason(broken));
+	}
+	const chainReasonOf = (folder) => chainReasons.get(folder.name);
+	const dormantOf = (key) => {
+		const holder = owner.get(key);
+		if (holder === void 0) return mootOf(key, effective);
+		if (disabledNames.has(holder)) return `plugin ${holder} disabled by the host`;
+		const folder = byName.get(holder);
+		if (folder === void 0 || folder.decl === null) return void 0;
+		const broken = chainReasonOf(folder);
+		if (broken !== void 0) return broken;
+		const own = enableKnobOf(folder.decl);
+		if (own !== void 0 && own !== key && !pluginGateOn(effective[own]?.value)) return `${own} = off`;
+	};
+	const wanted = at === void 0 || "global" in at ? ["project", "global"] : "cycle" in at ? ["cycle"] : ["node"];
+	const disabledKeys = named.length > 0 || showAll ? [...owner.entries()].filter(([key, holder]) => {
+		if (!disabledNames.has(holder)) return false;
+		const spec = specs[key];
+		return spec !== void 0 && acceptedLayers(spec).some((layer) => wanted.includes(layer));
+	}).map(([key]) => key) : [];
+	const disabledReadings = disabledKeys.length > 0 ? await createConfigNamespace(root, {
+		homeDir: io.homeDir,
+		declaredKnobs: declaredKnobSpecs(disabledFolders)
+	}).list(at) : void 0;
+	const lines = [];
+	for (const key of [...Object.keys(effective), ...disabledKeys]) {
+		const spec = specs[key];
+		if (spec === void 0) continue;
+		if (named.length > 0 && !named.includes(key)) continue;
+		const dormant = dormantOf(key);
+		if (named.length === 0 && !showAll && dormant !== void 0) continue;
+		if (lines.length > 0) lines.push("");
+		const nameLine = `${key}${dormant === void 0 ? "" : ` (inactive: ${dormant})`}`;
+		lines.push(!verbose || spec.summary === "" ? nameLine : `${nameLine} — ${spec.summary}`);
+		lines.push(`  ${kindText(spec)} — default: ${defaultText(spec, root)} — layers: ${acceptedLayers(spec).join(", ")}`);
+		const reading = effective[key] ?? disabledReadings?.[key];
+		lines.push(...valueLines(reading, values.cycle, values.node));
+	}
+	const guideLines = [];
+	for (const folder of folders) {
+		const decl = folder.decl;
+		if (decl === null || !usable(folder) || chainReasonOf(folder) !== void 0) continue;
+		const own = enableKnobOf(decl);
+		if (own !== void 0 && !knobInForce(effective[own]?.value)) continue;
+		for (const guide of guidesOf(folder)) {
+			if (guide.whenKnob !== "" && !knobInForce(effective[guide.whenKnob]?.value)) continue;
+			if (guide.reader !== "main") continue;
+			const path = resolveGuidePath(folder.folder, guide.path, io.language);
+			if (path === void 0) continue;
+			guideLines.push(`  ${posix(path)}${!verbose || guide.summary === "" ? "" : ` — ${guide.summary}`}`);
+		}
+	}
+	if (guideLines.length > 0) lines.push(...lines.length > 0 ? [""] : [], "guides:", ...guideLines);
+	if (at === void 0 || "project" in at) {
+		if ((await starterPresetStanding(root, { homeDir: io.homeDir })).hintApplies) lines.push(...lines.length > 0 ? [""] : [], `notice: ${MISSING_CODE_HINT} Confirm with the user whether this workspace is code-engineering (\`code = on\`) or general/office (\`code = off\`).`);
+	}
+	return { stdout: lines.join("\n") };
+});
+// src/words/verbs/session.ts
+/**
+* The session words: `session show` and `session list` — a node's own machine-local notes.
+*/
+const sessionShowVerb = run("session show", async (call) => {
+	const { values, superworker } = call;
+	const id = call.at(0);
+	const shown = await superworker.sessions.show(id);
+	if (values.json === true) return { stdout: pyIndented({
+		node: shown.node,
+		v: shown.v,
+		discussion: shown.discussion,
+		run: shown.run
+	}) };
+	const lines = [`${shown.node}  ${shown.title}`.trimEnd()];
+	const entries = [...shown.discussion.map((entry) => ["discussion", entry]), ...shown.run.map((entry) => ["run", entry])];
+	if (entries.length === 0) {
+		lines.push("  no session note: this machine did not record a discussion or a run for it");
+		return { stdout: lines.join("\n") };
+	}
+	for (const [role, entry] of entries) lines.push(`  ${String(role).padEnd(10)} ${entry.session}  ${entry.host ?? "?"}  ${entry.at ?? "time unknown"}`);
+	return { stdout: lines.join("\n") };
+});
+const sessionListVerb = run("session list", async (call) => {
+	const { values, superworker } = call;
+	const notes = await superworker.sessions.list();
+	if (values.json === true) {
+		const table = Object.create(null);
+		for (const row of notes) table[row.node] = {
+			v: 1,
+			discussion: row.note.discussion,
+			run: row.note.run
+		};
+		return { stdout: pyIndented(table) };
+	}
+	if (notes.length === 0) return { stdout: `no session notes under ${superworker.locations.paths.sessionsDir}` };
+	const lines = [];
+	for (const row of notes) {
+		const stamps = [...row.note.discussion, ...row.note.run].map((entry) => entry.at).filter((at) => typeof at === "string" && at !== "");
+		const latest = stamps.length === 0 ? "time unknown" : stamps.sort().at(-1);
+		lines.push(`${row.node}  discussion ${row.note.discussion.length}  run ${row.note.run.length}  ` + `latest ${latest}  ${row.title ?? ""}`.trimEnd());
+	}
+	return { stdout: lines.join("\n") };
+});
 // src/ledgermerge/entries.ts
 /**
 * The one rule that has no domain: a record the driver cannot name, merged by the shape it does have — one
@@ -13060,1134 +14610,10 @@ async function readSide(path, side, io) {
 		throw error;
 	}
 }
-// src/words/verbs.ts
+// src/words/verbs/standing.ts
 /**
-* The verbs: one handler per word, each a thin reading of engine answers into the line a person
-* reads. No record is ever written here — every write goes through the engine handle — and no word
-* has a second implementation elsewhere.
-*
-* The conventions the lines follow: the same field order in a JSON reading, the same two-space
-* indent, the same short id (the first eight characters) when a longer one would only make the line
-* longer.
+* The standing words: `version`, `doctor` and `merge-ledger` — answers about the process itself.
 */
-/**
-* `init`: put the record directory in place. The engine's report is the reading; the lines below
-* are that reading spelled out (what was written, what was skipped and why). There is one layout:
-* the records stay out of the project repository, and a tracked record directory is `init`'s own
-* refusal, thrown before a byte lands. A fresh `config.json` carries the starter preset's fields
-* (`--preset code|general`, else the machine's `starter_preset` setting); an existing one is never
-* overwritten, so the project stays decoupled from the global starter preset once set up.
-*/
-const initVerb = run("init", async (call) => {
-	const { values, io, superworker } = call;
-	const { recordDir, configJson } = superworker.locations.paths;
-	const ownRepoAsked = values.no_own_repo !== true;
-	const preset = typeof values.preset === "string" ? values.preset : void 0;
-	const report = await superworker.ledger.init({
-		ownRepo: ownRepoAsked,
-		git: io.git,
-		...preset === void 0 ? {} : { preset }
-	});
-	const lines = [];
-	lines.push(`Ledger: ${recordDir}`);
-	const configFile = configJson;
-	lines.push(report.written.includes("config.json") ? `Config file: ${configFile} (written with the ${report.preset.name} starter preset; \`config set\` is how to change one)` : `Config file: ${configFile} (already there, left alone; \`config set\` is how to change one)`);
-	lines.push(report.preset.applied === "written" ? `Starter preset: ${report.preset.name} (landed into config.json; later changes of the global starter preset never reach back)` : `Starter preset: not landed (config.json was already there — re-init and global starter-preset changes never overwrite it)`);
-	const exclude = {
-		written: "the ignore line is in place in this repository's info/exclude",
-		"skipped-not-a-checkout": "this project is not a git checkout: there is no ignore line to speak of",
-		failed: "the ignore line could not be written"
-	}[report.exclude];
-	if (exclude !== void 0) lines.push(exclude);
-	const ownRepo = ownRepoAsked ? {
-		created: `Gave ${recordDir} a repository of its own: local history starts here, and once a remote is attached to it, it can travel to another machine on its own.`,
-		present: `${recordDir} already has a repository of its own; it was left alone.`
-	}[report.ownRepo] : void 0;
-	if (ownRepo !== void 0) lines.push(ownRepo);
-	if (report.mergeDriverCommand !== null) lines.push(`Merge driver registered: merge.superworker.driver = ${report.mergeDriverCommand}`);
-	for (const warning of report.warnings) lines.push(`Warning: ${warning}`);
-	return { stdout: lines.join("\n") };
-});
-const registerVerb = run("register", async (call) => {
-	const { io, superworker } = call;
-	const command = await superworker.ledger.register({ git: io.git });
-	if (command === null) return { stdout: "The merge driver was not registered: there is no git config to write here (this project is not a git checkout)." };
-	return { stdout: command };
-});
-/**
-* `migrate`: move a 0.1.x workspace's records into `.superworker/`. The engine's report is the
-* reading, spelled out the way `init`'s is — what moved, what was skipped and why. A refused
-* migration arrives here as the engine's own thrown sentence (the word carries it as it is), and
-* the listing question — no generation named — is answered from the report's own list.
-*/
-const migrateVerb = run("migrate", async (call) => {
-	const { values, positionals, io, superworker, root } = call;
-	const generation = (positionals[0] ?? [])[0];
-	const poolPlanPaths = generation === void 0 ? void 0 : await poolPlanPathsOf(root, io);
-	const migrateOptions = {
-		git: io.git,
-		...io.homeDir === void 0 ? {} : { homeDir: io.homeDir },
-		...poolPlanPaths === void 0 ? {} : { poolPlanPaths }
-	};
-	const report = await superworker.ledger.migrate(generation, migrateOptions);
-	if (values.json === true) return { stdout: pyIndented(report) };
-	if (generation === void 0) return { stdout: [
-		"Known generations:",
-		...(report.known ?? []).map((entry) => `  ${entry.id} — ${entry.label}`),
-		"",
-		"Name one to move this workspace's records into `.superworker/`; with none named, nothing was done."
-	].join("\n") };
-	if (!report.moved) return { stdout: "Nothing to move: this workspace holds no old record directory (re-running a finished migration is empty work)." };
-	const lines = [];
-	lines.push(`Ledger: ${report.to} (moved from ${report.from})`);
-	const exclude = {
-		written: "the old ignore line is out of this repository's info/exclude and the new one is in place",
-		"skipped-not-a-checkout": "this project is not a git checkout: no ignore line was touched",
-		skipped: "no ignore line was touched",
-		failed: "the ignore line could not be rewritten (the warning below names why)"
-	}[report.exclude];
-	if (exclude !== void 0) lines.push(`Exclude: ${exclude}.`);
-	const gitattributes = {
-		rewritten: "the record directory's .gitattributes now names the current driver",
-		unchanged: "the record directory's .gitattributes already named the current driver",
-		skipped: "the record directory's .gitattributes was not touched",
-		failed: "the record directory's .gitattributes could not be rewritten (the warning below names why)"
-	}[report.gitattributes];
-	if (gitattributes !== void 0) lines.push(`Driver attribute: ${gitattributes}.`);
-	if (report.mergeDriverCommand !== null) lines.push(`Merge driver registered: merge.superworker.driver = ${report.mergeDriverCommand}`);
-	const machineLayer = {
-		copied: "the machine layer's settings were copied to the new home; the old machine layer was left as it was",
-		"skipped-target-present": "the machine layer already holds its settings; nothing was copied and the old copy was left alone",
-		"skipped-no-source": "the old machine layer held no settings file; nothing was copied",
-		skipped: "the machine layer was not looked at",
-		failed: "the machine layer's settings could not be copied (the warning below names why)"
-	}[report.machineLayer];
-	if (machineLayer !== void 0) lines.push(`Machine layer: ${machineLayer}.`);
-	if (report.planPathsPending > 0) lines.push(`Issue pool: ${report.planPathsPending} plan_path value(s) named the old record directory; its own writer repointed ${report.planPathsRewritten} of them under the pool's lock.`);
-	for (const warning of report.warnings) lines.push(`Warning: ${warning}`);
-	return { stdout: lines.join("\n") };
-});
-/**
-* The one cross-record step of `migrate`, asked of the plugin that owns that record: the issue pool's
-* `plan_path` values name paths inside the record directory, so a move has to carry them — but the
-* pool belongs to the issue plugin, who alone writes it under its own lock (`rules.md`). The engine
-* therefore hands the two directory names over instead of touching `issues.json`: a plugin folder that
-* carries the migration's door (`PLAN_PATHS_MOVED_DOOR`, `plugins/doors.ts`) is asked, its writer counts
-* the values still naming the old directory and repoints them, and the counts come back for the report.
-*
-* A folder without the door says nothing (an installed set that carries no pool owner leaves the step
-* undone, which the report names in one warning); a folder that throws is reported the same way by the
-* migration. Nothing here reads a record or writes one.
-*/
-async function poolPlanPathsOf(root, io) {
-	const folders = await pluginAssemblyOf(root, io.pluginsDir, void 0, io.disabledPlugins).folders();
-	const doors = [];
-	for (const folder of folders) {
-		if (!usable(folder)) continue;
-		const impl = await implOf(folder);
-		const door = impl === null ? void 0 : impl[PLAN_PATHS_MOVED_DOOR];
-		if (typeof door === "function") doors.push(door);
-	}
-	if (doors.length === 0) return void 0;
-	const ctx = createContext({
-		root,
-		folders,
-		warnings: [],
-		coreWords: CORE_COMMAND_WORDS,
-		...io.homeDir === void 0 ? {} : { homeDir: io.homeDir }
-	});
-	return async (change) => {
-		let pending = 0;
-		let rewritten = 0;
-		for (const door of doors) {
-			const reading = await door(change, ctx);
-			if (typeof reading?.pending === "number") pending += reading.pending;
-			if (typeof reading?.rewritten === "number") rewritten += reading.rewritten;
-		}
-		return {
-			pending,
-			rewritten
-		};
-	};
-}
-const cleanTempVerb = run("clean-temp", async (call) => {
-	const { values, superworker } = call;
-	const report = await superworker.ledger.cleanTemp({
-		...values.node === void 0 ? {} : { node: values.node },
-		...values.yes === true ? { remove: true } : {},
-		...values.force === true ? { force: true } : {}
-	});
-	const lines = [];
-	if (report.targets.length === 0 && report.running.length === 0) return { stdout: "There is no temp directory to clear." };
-	for (const entry of report.running) lines.push(`${short(entry.name)}  held by a cycle right now; skipped`);
-	for (const entry of report.targets) lines.push(`${short(entry.name)}  ${String(entry.files).padStart(4)} files  ${(entry.bytes / 1024).toFixed(1).padStart(8)} KB`);
-	lines.push(`${report.targets.length} temp directories can be cleared` + (report.running.length > 0 ? `; another ${report.running.length} are working right now and skipped.` : "."));
-	if (values.yes !== true) lines.push("Add --yes to delete (no per-file judgement: the whole directory goes).");
-	else lines.push(`Removed ${report.removed.length} temp directories.`);
-	return { stdout: lines.join("\n") };
-});
-const handoffVerb = run("handoff", async (call) => {
-	const { values, positionals, superworker } = call;
-	const [cycle, node, status] = positionals.map((words) => words[0]);
-	if (values.form === true) {
-		if (cycle === void 0) return refuse("the form needs <cycle>: `handoff --form <cycle>`", EXIT.refused);
-		const form = await superworker.conductor.handoffForm({
-			cycle,
-			...node === void 0 ? {} : { node }
-		});
-		const lines = [
-			`the ticket this line (${form.cycle}) asks for:`,
-			"",
-			`handoff ${form.cycle} ${node ?? "<node id>"} completed -s "<one-line summary>" -o '{${handoffFieldSheet(form.readings)}}'`
-		];
-		if (form.readings.length > 0) lines.push("", "drop the key of any reading you did not measure: a missing number reads as \"this run does not know\", a 0 reads as \"measured zero\".");
-		return { stdout: lines.join("\n") };
-	}
-	if (node === void 0 || status === void 0 || values.summary === void 0) return refuse("a ticket needs <node> <status> -s \"<one-line summary>\"; `--form <cycle>` prints the shape", EXIT.refused);
-	const outputs = await readOutputs(values.outputs, call.io);
-	if (outputs.error !== void 0) return refuse(outputs.error, EXIT.failed);
-	const ticket = await superworker.conductor.handoff({
-		cycle,
-		node,
-		status,
-		summary: values.summary,
-		outputs: outputs.value
-	});
-	return { stdout: `handoff: ${ticket.node} ticket written; the node is not closed yet -- record it with \`settle ${ticket.node}\` (no session is opened by that)` };
-});
-async function readOutputs(raw, io) {
-	const text = raw === void 0 ? "{}" : String(raw);
-	let payload = text;
-	if (text === "-") {
-		if (io.readInput === void 0) return { error: "`-o -` takes the caller's input, and this call gave no input source; name a file with `-o @path` (or give the object inline)" };
-		try {
-			payload = await io.readInput();
-		} catch (error) {
-			return { error: `\`-o -\` could not read the caller's input (${messageOf(error)}); name a file with \`-o @path\`` };
-		}
-	} else if (text.startsWith("@")) payload = await readFile(text.slice(1), "utf8");
-	try {
-		const value = JSON.parse(payload);
-		if (!isJsonObject(value)) return { error: "-o must be a JSON object" };
-		return { value };
-	} catch (error) {
-		return { error: `-o is not valid JSON: ${messageOf(error)}` };
-	}
-}
-function createdLine(record) {
-	return `CREATED: cycle "${record.id}"`;
-}
-function policyLine(policy) {
-	return Object.entries(policy).map(([name, held]) => `${name}=${pyScalar(held)}`).join(", ");
-}
-/**
-* Note the caller's session as one line's route-session anchor: the words that create or first bind
-* a line ask here with the line's id. The anchor is machine-local corroboration for the
-* acceptance-review rounds — a caller that hands no session identity in (the CLI) records nothing,
-* and a failed note changes no answer (the anchor is never part of a word's own work).
-*/
-async function noteRouteSession(call, cycleId) {
-	const session = call.io.callerSession;
-	if (session === void 0 || session === "") return;
-	try {
-		await recordRouteSession(call.root, cycleId, session);
-	} catch {}
-}
-const cycleCreateVerb = run("cycle create", async (call) => {
-	const { values, superworker } = call;
-	const id = call.at(0);
-	const record = await superworker.ledger.cycles.create({
-		id,
-		...values.title === void 0 ? {} : { title: values.title }
-	});
-	await noteRouteSession(call, String(record.id));
-	return { stdout: createdLine(record) };
-});
-const cycleStartVerb = run("cycle start", async (call) => {
-	const { values, superworker } = call;
-	const id = call.at(0);
-	const parallel = values.parallel === void 0 ? void 0 : readCount(values.parallel);
-	const record = await superworker.ledger.cycles.start({
-		id,
-		...values.title === void 0 ? {} : { title: values.title },
-		nodes: values.nodes === void 0 ? [] : splitWords(values.nodes),
-		...parallel === void 0 ? {} : { parallel }
-	});
-	await noteRouteSession(call, String(record.id));
-	const holding = Array.isArray(record.holding) ? record.holding : [];
-	const pin = holding[0];
-	const title = pin === void 0 ? "" : String((await superworker.ledger.dag.get(pin.id))?.title ?? "");
-	return { stdout: `${createdLine(record)}\nSTARTED: cycle "${record.id}" → ${title}` + (holding.length > 1 ? `  (${holding.length} node(s) pinned)` : "") };
-});
-/** `cycle add`: color nodes into one line's subgraph — the way an `unassigned` node is taken in. */
-const cycleAddVerb = run("cycle add", async (call) => {
-	const { positionals, superworker } = call;
-	const [id, nodeWords] = positionals;
-	const nodes = (nodeWords ?? []).filter((node) => node !== "");
-	if (nodes.length === 0) return refuse("cycle add names at least one node id. Nothing was changed.", EXIT.refused);
-	const record = await superworker.ledger.cycles.attach(String(id), nodes);
-	await noteRouteSession(call, record.id);
-	return { stdout: `COLORED: ${record.id} ← ${nodes.map(short).join(", ")}  (its subgraph now holds ${Array.isArray(record.nodes) ? record.nodes.length : 0} node(s))` };
-});
-const cyclePauseVerb = run("cycle pause", async (call) => {
-	const { superworker } = call;
-	const id = call.at(0);
-	await superworker.ledger.cycles.pause(id);
-	return { stdout: `PAUSED: ${id} (it claims and opens nothing new; what it holds keeps settling)` };
-});
-const cycleResumeVerb = run("cycle resume", async (call) => {
-	const { superworker } = call;
-	const id = call.at(0);
-	await superworker.ledger.cycles.resume(id);
-	return { stdout: `RESUMED: ${id}` };
-});
-const cycleRenameVerb = run("cycle rename", async (call) => {
-	const { values, superworker } = call;
-	const id = call.at(0);
-	const record = await superworker.ledger.cycles.rename(id, values.title);
-	return { stdout: `RENAMED: "${record.id}" → "${record.title}"` };
-});
-const cycleRmVerb = run("cycle rm", async (call) => {
-	const { positionals, superworker } = call;
-	const ids = (positionals[0] ?? []).filter((id) => id !== "");
-	if (ids.length === 0) return refuse("cycle rm names at least one cycle id. Nothing was changed.", EXIT.refused);
-	return { stdout: (await superworker.ledger.cycles.remove(ids)).map((record) => `REMOVED: cycle "${record.id}"`).join("\n") };
-});
-const cycleListVerb = run("cycle list", async (call) => {
-	const { superworker, root, io } = call;
-	const cycles = await superworker.ledger.cycles.list();
-	if (cycles.length === 0) return { stdout: "No cycles found." };
-	const { nodes } = await readNodeTable(recordPaths(root));
-	const lines = [`${"ID".padEnd(22)} ${"Title".padEnd(34)} ${"State".padEnd(12)} ${"Steps".padEnd(6)} ${"Node".padEnd(10)}`, "-".repeat(88)];
-	for (const cycle of cycles) {
-		const holding = Array.isArray(cycle.holding) ? cycle.holding : [];
-		let node = holding.length === 0 ? "-" : short(holding[0].id);
-		if (holding.length > 1) node += `+${holding.length - 1}`;
-		const steps = String((cycle.path ?? []).length);
-		const state = cycleDerivedState(cycle, nodes, await cycleWhenShelved(root, {
-			homeDir: io.homeDir,
-			cycle: String(cycle.id)
-		}));
-		lines.push(`${String(cycle.id).padEnd(22)} ${String(cycle.title ?? "?").padEnd(34)} ${state.padEnd(12)} ${steps.padEnd(6)} ${node.padEnd(10)}`);
-	}
-	return { stdout: lines.join("\n") };
-});
-const cycleCurrentVerb = run("cycle current", async (call) => {
-	const { superworker, root, io } = call;
-	const cycles = await superworker.ledger.cycles.list();
-	const { nodes } = await readNodeTable(recordPaths(root));
-	const entries = [];
-	for (const cycle of cycles) {
-		const state = cycleDerivedState(cycle, nodes, await cycleWhenShelved(root, {
-			homeDir: io.homeDir,
-			cycle: String(cycle.id)
-		}));
-		if (state !== "idle" && state !== "archived") entries.push({
-			cycle,
-			state
-		});
-	}
-	if (entries.length === 0) return { stdout: "No running cycles." };
-	const out = [];
-	for (const { cycle, state } of entries) {
-		const mark = state === "running" ? "●" : "○";
-		const policy = await superworker.ledger.cycles.policies(String(cycle.id));
-		out.push(`${mark} ${cycle.id} — ${cycle.title ?? ""}  [${state}]`);
-		out.push(`  Policy: ${policyLine(policy)}  Steps walked: ${(cycle.path ?? []).length}`);
-		const holding = Array.isArray(cycle.holding) ? cycle.holding : [];
-		if (holding.length === 0) out.push("  Node: (none in hand)");
-		for (const item of holding) out.push(`  Node: ${item.id}  (since ${item.since ?? "?"})`);
-	}
-	return { stdout: out.join("\n") };
-});
-const cycleShowVerb = run("cycle show", async (call) => {
-	const { positionals, superworker } = call;
-	const [id, node] = positionals.map((words) => words[0]);
-	const standing = await superworker.ledger.cycles.standing(id, node);
-	const lines = [];
-	if (standing.standing === "holding") lines.push(`cycle ${standing.cycle}: holding ${standing.node} since ${standing.since ?? "?"}`);
-	else if (standing.standing === "walked" && standing.step !== void 0) lines.push(`cycle ${standing.cycle}: walked ${standing.node} → ${standing.step.result} (${standing.step.started_at} .. ${standing.step.ended_at})`);
-	else lines.push(`cycle ${standing.cycle}: nothing about ${standing.node} (not in hand, not in the path)`);
-	if (standing.signal === null) lines.push("  signal: (none)");
-	else {
-		lines.push(`  signal: ${standing.signal.status}  ${standing.signal.summary}`);
-		if (standing.signal.outputs !== null && Object.keys(standing.signal.outputs).length > 0) lines.push(`  outputs: ${pyCompact(standing.signal.outputs)}`);
-	}
-	return { stdout: lines.join("\n") };
-});
-/**
-* `hold`: the claim step. The nodes are the operand and the line is where they are held — without
-* `--cycle` the single active line is taken. The words are written in one record, so a batch lands
-* whole or not at all, and the answer is the line's hand after the write: the head as `CURRENT_NODE`
-* (the cell a dispatch would send first) and the rest as `HOLDING`.
-*/
-const holdVerb = run("hold", async (call) => {
-	const { values, positionals, superworker } = call;
-	const nodes = (positionals[0] ?? []).filter((node) => node !== "");
-	if (nodes.length === 0) return refuse("hold names at least one node. Nothing was changed.", EXIT.refused);
-	let cycleId = values.cycle;
-	if (cycleId === void 0) {
-		const line = await superworker.ledger.cycles.current();
-		if (line === null) return refuse(`hold needs the line to put ${nodes.map(short).join(", ")} in hand, and no cycle is currently running. Name one with \`--cycle <id>\`, or read them with \`cycle list\`.`, EXIT.refused);
-		cycleId = String(line.id);
-	}
-	const record = await superworker.ledger.cycles.hold(cycleId, nodes);
-	await noteRouteSession(call, cycleId);
-	return { stdout: (Array.isArray(record.holding) ? record.holding : []).map((item, index) => `${index === 0 ? "CURRENT_NODE" : "HOLDING   "}: ${cycleId} → ${item.id}`).join("\n") };
-});
-const cycleCloseVerb = run("cycle close", async (call) => {
-	const { values, positionals, superworker } = call;
-	const [id, node] = positionals.map((words) => words[0]);
-	const record = await superworker.ledger.cycles.close(id, {
-		node,
-		result: values.result
-	});
-	return { stdout: `NODE_CLOSED: ${id} → ${node} ${values.result} (path is now ${(record.path ?? []).length} step(s))` };
-});
-/** `cycle retry`: the old ticket is taken down; with `--drop`, the claim too. */
-const cycleRetryVerb = run("cycle retry", async (call) => {
-	const { values, positionals, superworker } = call;
-	const [id, node] = positionals.map((words) => words[0]);
-	await superworker.ledger.cycles.retry(id, node, {
-		...values.drop === true ? { drop: true } : {},
-		...values.summary === void 0 ? {} : { summary: values.summary }
-	});
-	const ticket = superworker.locations.signal(String(id), String(node));
-	return { stdout: values.drop === true ? `Signal dropped (no ticket left): ${ticket}` : `Signal cleared and rewritten as pending: ${ticket}` };
-});
-/** `cycle preflight [id] [--json]`: read-only check of unfinished nodes by effective host. */
-const cyclePreflightVerb = run("cycle preflight", async (call) => {
-	const { values, superworker } = call;
-	const id = call.at(0);
-	const report = await superworker.conductor.preflight({ ...id === void 0 || id === "" ? {} : { cycle: id } });
-	if (values.json === true) return {
-		...report.ok ? {} : { code: EXIT.refused },
-		stdout: pyIndented(report)
-	};
-	const lines = [`PREFLIGHT: ${report.cycle} [${report.status}]`];
-	if (report.hosts.length === 0) lines.push("  (no unfinished nodes in this cycle)");
-	for (const host of report.hosts) {
-		lines.push(`  host ${host.host} (${host.nodes.length} unfinished node(s)):`);
-		for (const check of host.checks) {
-			lines.push(`    [${check.severity}] ${check.check}: ${check.summary}`);
-			if (check.remediation !== void 0 && check.remediation !== "") lines.push(`      -> ${check.remediation}`);
-		}
-	}
-	return {
-		...report.ok ? {} : { code: EXIT.refused },
-		stdout: lines.join("\n")
-	};
-});
-/**
-* The one reading of a row file: the file resolved by the caller (against the project root), its bytes
-* parsed as the JSON array of rows a batch takes. The two batch words (`dag add --from-file` and
-* `dag split --from-file`) both come through here, so the three refusals — unreadable, invalid JSON,
-* not an array — are one set of sentences, and a row's own shape is judged once, by the engine.
-*/
-async function batchRowsFrom(file) {
-	let text;
-	try {
-		text = await readFile(file, "utf8");
-	} catch (error) {
-		return { refusal: refuse(`--from-file ${file} could not be read (${messageOf(error)})`) };
-	}
-	let parsed;
-	try {
-		parsed = JSON.parse(text);
-	} catch (error) {
-		return { refusal: refuse(`--from-file ${file} is not valid JSON (${messageOf(error)})`) };
-	}
-	if (!Array.isArray(parsed)) return { refusal: refuse(`--from-file ${file} must hold a JSON array of rows (one object per node)`) };
-	return { rows: parsed };
-}
-/**
-* The receipt one freshly created node prints: its id (and the row's `ref`, when it carried one), then
-* the directory its requirements go in. `dag add` and `dag split` both spell their batch this way, so
-* the two lines live here and each word adds only its own.
-*/
-async function nodeReceiptLines(superworker, node) {
-	const specPath = await superworker.ledger.dag.specPath(node.id);
-	return [node.ref === void 0 ? `Node created: ${node.id}` : `Node created: ${node.id}  (ref ${node.ref})`, `Node dir: ${posix(dirname(specPath))}`];
-}
-/**
-* `dag add`: one node from a title, or a whole batch from a file. The file form is the same graph
-* write for every row: each row prints its id (and its `ref`, when it carried one) and the node
-* directory the requirements go in. `--cycle` colors into a line: a single node at birth (two serial
-* writes, a refused coloring leaving the node on the graph), or the whole batch (one lock, the graph
-* first; a line that is not on the account refuses the batch with not one byte written).
-*/
-const dagAddVerb = run("dag add", async (call) => {
-	const { values, positionals, superworker, root } = call;
-	const titleWords = positionals[0] ?? [];
-	const title = titleWords[0] ?? "";
-	if (values.from_file === void 0 && titleWords.length === 0) return {
-		code: 2,
-		stderr: usageError(call.spec, "the following arguments are required: title")
-	};
-	if (values.from_file !== void 0) {
-		if (titleWords.length > 0) return refuse("give either a title or --from-file", 2);
-		const alongside = [
-			"mode",
-			"weight",
-			"depends_on"
-		].filter((cell) => values[cell] !== void 0).map((cell) => `--${cell.replace(/_/gu, "-")}`);
-		if (alongside.length > 0) return refuse(`--from-file takes the rows' own fields; drop ${alongside.join(", ")} (the rows carry them)`, 2);
-		const read = await batchRowsFrom(resolve(root, String(values.from_file)));
-		if ("refusal" in read) return read.refusal;
-		const cycle = values.cycle === void 0 || values.cycle === "" ? void 0 : String(values.cycle);
-		const added = await superworker.ledger.dag.addMany(read.rows, cycle === void 0 ? {} : { cycle });
-		const lines = [];
-		if (cycle !== void 0) lines.push(`Colored into cycle: ${cycle}  (${added.length} node(s))`);
-		for (const node of added) lines.push(...await nodeReceiptLines(superworker, node));
-		return { stdout: lines.join("\n") };
-	}
-	const node = await superworker.ledger.dag.add({
-		title,
-		...values.mode === void 0 ? {} : { mode: values.mode },
-		...values.weight === void 0 ? {} : { weight: values.weight },
-		...values.depends_on === void 0 ? {} : { depends_on: splitWords(values.depends_on) }
-	});
-	let colored;
-	if (values.cycle !== void 0 && values.cycle !== "") {
-		const line = await superworker.ledger.cycles.attach(String(values.cycle), node.id);
-		colored = String(line.id);
-	}
-	const specPath = await superworker.ledger.dag.specPath(node.id);
-	return { stdout: `Node created: ${node.id}${colored !== void 0 ? `  (cycle ${colored})` : ""}\nNode dir: ${posix(dirname(specPath))}` };
-});
-/**
-* `dag split`: replace one not-yet-started node with a subgraph read from a row file — the same rows
-* `dag add --from-file` takes. A refused target (delivered, held, or already walked) is the engine's
-* own sentence, and not one byte moves.
-*/
-const dagSplitVerb = run("dag split", async (call) => {
-	const { values, superworker, root } = call;
-	const id = call.at(0);
-	if (values.from_file === void 0) return refuse("dag split takes the replacement subgraph from a file: `dag split <node-id> --from-file <subgraph.json>` (a JSON array of rows, one object per node)", EXIT.refused);
-	const read = await batchRowsFrom(resolve(root, String(values.from_file)));
-	if ("refusal" in read) return read.refusal;
-	const split = await superworker.ledger.dag.split(id, read.rows);
-	const lines = [`Replaced: ${split.replaced}  (${split.replaced_title})  →  ${split.nodes.length} node(s)`];
-	for (const node of split.nodes) lines.push(...await nodeReceiptLines(superworker, node));
-	lines.push(split.upstream.length === 0 ? "Inherited upstream: none" : `Inherited upstream: ${split.upstream.length} node(s) → ${split.entries.length} entry node(s)`);
-	lines.push(split.downstream.length === 0 ? "Took over downstream: none" : `Took over downstream: ${split.downstream.length} node(s) → ${split.exits.length} exit node(s)`);
-	for (const cycle of split.cycles) lines.push(`Cycle ${cycle} colors the batch in instead`);
-	return { stdout: lines.join("\n") };
-});
-const dagRmVerb = run("dag rm", async (call) => {
-	const { values, superworker } = call;
-	const id = call.at(0);
-	await superworker.ledger.dag.remove(id, { ...values.force === true ? { force: true } : {} });
-	return { stdout: `Removed ${id}` };
-});
-const dagUpdateVerb = run("dag update", async (call) => {
-	const { values, superworker } = call;
-	const id = call.at(0);
-	const patch = {};
-	if (values.title !== void 0) patch.title = values.title;
-	if (values.mode !== void 0) patch.mode = values.mode;
-	if (values.weight !== void 0) patch.weight = values.weight;
-	if (Object.keys(patch).length === 0) return refuse("No changes: provide --title, --mode and/or --weight", EXIT.refused);
-	await superworker.ledger.dag.update(id, patch);
-	return { stdout: `Updated ${short(id)}` };
-});
-/**
-* `dag depend` / `dag undepend`: the edge edits. `--on` takes a comma-separated list: the whole list
-* is one batch and one graph write, so a missing id refuses every edge of it. A single edge stays
-* silent; a list answers with a receipt, since one write otherwise has nothing to confirm it landed.
-*/
-const dagDependVerb = run("dag depend", async (call) => {
-	const { values, superworker } = call;
-	const id = call.at(0);
-	const deps = splitWords(values.on);
-	if (deps.length === 0) return refuse("dag depend needs --on with at least one dependency id: `--on a,b,c`", EXIT.refused);
-	await superworker.ledger.dag.link(id, deps);
-	if (deps.length === 1) return {};
-	return { stdout: `Linked ${short(id)} → ${deps.length} dependencies: ${deps.map(short).join(", ")}` };
-});
-const dagUndependVerb = run("dag undepend", async (call) => {
-	const { values, positionals, superworker } = call;
-	const id = call.at(0);
-	const [dep] = positionals[1] ?? [];
-	const dependency = dep ?? values.from;
-	if (dependency === void 0) return refuse("specify dependency to remove via positional arg or --from", EXIT.refused);
-	await superworker.ledger.dag.unlink(id, dependency);
-	return { stdout: `UNLINKED: ${short(id)} → ${short(dependency)}` };
-});
-const dagStatusVerb = run("dag status", async (call) => {
-	const { positionals, superworker } = call;
-	const [id, status] = positionals.map((words) => words[0]);
-	await superworker.ledger.dag.setStatus(id, status);
-	return { stdout: `STATUS: ${short(id)} → ${status}` };
-});
-const dagApproveVerb = run("dag approve", async (call) => {
-	const { values, superworker } = call;
-	const id = call.at(0);
-	return { stdout: `APPROVED: ${id} at ${(await superworker.ledger.dag.approve(id, values.at)).approved_at ?? values.at}` };
-});
-const dagReviveVerb = run("dag revive", async (call) => {
-	const { superworker } = call;
-	const id = call.at(0);
-	return { stdout: `REVIVED: ${(await superworker.ledger.dag.revive(id)).title ?? ""} -> todo` };
-});
-/**
-* `dag list`: one line per node under a status heading, the shape `issue list` answers with too
-* (`src/listing.ts`). The default listing keeps `completed` rows back here rather than by the
-* engine's own status filter — completed nodes are history that would pour into the caller's
-* context, and filtering here lets `--limit` count the rows this line shows; the hidden count is one
-* sentence on stderr, never on stdout.
-*
-* A row is the eight-character id a verb takes, the title, and whatever changes what a reader would
-* do with it: `unassigned` (no line owns this work), `in flight` (a line holds it and its session is
-* out), `light` / `manual` / `checkpoint` (a non-default weight or mode). Those cells are the
-* exception and stay sparse, so the common row is two cells. `--verbose` is the other answer
-* entirely: the full structured rows, dependencies included, for a caller that means to compute.
-*/
-const dagListVerb = run("dag list", async (call) => {
-	const { values, superworker } = call;
-	const statuses = values.status === void 0 || values.status.length === 0 ? void 0 : values.status;
-	const unfinished = statuses === void 0 && values.all !== true;
-	const limit = values.limit === void 0 ? 0 : Number(values.limit);
-	const filter = {};
-	if (values.ready === true) filter.ready = true;
-	if (statuses !== void 0) filter.status = statuses;
-	if (!unfinished) filter.limit = limit;
-	const listed = await superworker.ledger.dag.list(filter);
-	const shown = unfinished ? listed.filter((row) => row.status !== "completed") : listed;
-	const rows = unfinished && limit > 0 ? shown.slice(0, limit) : shown;
-	const stdout = values.verbose === true ? pyCompact(await verboseList(superworker, rows)) : thinListing(rows, await heldNodeIds(superworker), unfinished);
-	const hidden = listed.length - shown.length;
-	return hidden > 0 ? {
-		stdout,
-		stderr: hiddenNote(hidden)
-	} : { stdout };
-});
-/**
-* The thin listing, or one sentence when it has no row to show: a caller that asked what is on the
-* graph must not be left with an empty answer it cannot tell from a command that said nothing at
-* all. The sentence names which view came back empty, because `--all` on a graph with nothing on it
-* and the default view on a graph whose work is all delivered are two different facts.
-*/
-function thinListing(rows, held, unfinished) {
-	const listing = renderListing(dagGroups(rows, held));
-	if (listing !== "") return listing;
-	return unfinished ? "No unfinished nodes." : "No nodes.";
-}
-/**
-* The graph as the thin listing: one block per status the rows carry, `todo` first (the state a
-* reader acts on), then `shelved`, then `completed` when `--all` put the history back. The order
-* inside a block is the one the engine answered with — urgency × importance, or whatever filter the
-* caller named — so the grouping never reorders the ranking, it only puts a heading over the rows
-* that already stood together.
-*/
-function dagGroups(rows, held) {
-	const groups = /* @__PURE__ */ new Map();
-	for (const row of rows) {
-		const bucket = groups.get(row.status) ?? [];
-		bucket.push([
-			short(row.id),
-			row.title,
-			...nodeMarks(row, held)
-		]);
-		groups.set(row.status, bucket);
-	}
-	return [
-		"todo",
-		"shelved",
-		"completed"
-	].map((status) => ({
-		header: status,
-		rows: groups.get(status) ?? []
-	}));
-}
-/**
-* The cells a thin row carries beside its id and title: the sparse marks, in one fixed order. Each
-* is its own cell — a mark is one word a reader scans for, not a sentence glued onto the row.
-*/
-function nodeMarks(row, held) {
-	const marks = [];
-	if (row.unassigned === true) marks.push("unassigned");
-	if (held.has(row.id)) marks.push("in flight");
-	if (row.weight === "light") marks.push("light");
-	if (row.mode !== "auto") marks.push(row.mode);
-	return marks;
-}
-/**
-* The nodes some line holds right now — the claim, read through the line layer's own reader. The
-* listing prints it because a node's persisted status cannot say it: a claimed node is still `todo`
-* on the graph, and "is somebody already on this" is the one thing a reader must not get wrong.
-*/
-async function heldNodeIds(superworker) {
-	return holdingIdsOfAll(await superworker.ledger.cycles.list());
-}
-function hiddenNote(hidden) {
-	return `(${hidden} completed node(s) hidden; pass --all or --status completed, or run dag search, to see them)`;
-}
-async function verboseList(superworker, rows) {
-	const out = [];
-	for (const row of rows) {
-		const one = row;
-		const info = await superworker.ledger.dag.info(one.id, { verbose: true });
-		out.push({
-			...one,
-			deps: info.depends_on.map((edge) => edge.id),
-			dependents: info.depended_by.map((edge) => edge.id)
-		});
-	}
-	return out;
-}
-const dagInfoVerb = run("dag info", async (call) => {
-	const { values, superworker } = call;
-	const id = call.at(0);
-	return { stdout: pyCompact(await superworker.ledger.dag.info(id, { ...values.verbose === true ? { verbose: true } : {} })) };
-});
-const dagContextVerb = run("dag context", async (call) => {
-	const { superworker } = call;
-	const id = call.at(0);
-	return { stdout: pyCompact(await superworker.ledger.dag.context(id)) };
-});
-const dagSearchVerb = run("dag search", async (call) => {
-	const { values, superworker } = call;
-	const query = call.at(0);
-	return { stdout: pyCompact(await superworker.ledger.dag.search(query, {
-		...values.limit === void 0 ? {} : { limit: Number(values.limit) },
-		...values.active_only === true ? { activeOnly: true } : {},
-		...values.verbose === true ? { verbose: true } : {}
-	})) };
-});
-const dagOpenVerb = run("dag open", async (call) => {
-	const { superworker } = call;
-	const id = call.at(0);
-	return { stdout: posix(await superworker.ledger.dag.specPath(id)) };
-});
-const dagValidateVerb = run("dag validate", async (call) => {
-	const { superworker } = call;
-	const report = await superworker.ledger.dag.validate();
-	const lines = [];
-	const cycleLines = report.problems.filter((problem) => problem.kind === "no_cycles");
-	const danglingLines = report.problems.filter((problem) => problem.kind === "no_dangling");
-	const otherLines = report.problems.filter((problem) => problem.kind !== "no_cycles" && problem.kind !== "no_dangling");
-	if (cycleLines.length === 0) lines.push(`PASS  check=no_cycles  nodes=${report.total}`);
-	else lines.push(...cycleLines.map((problem) => problem.text));
-	if (danglingLines.length === 0) lines.push("PASS  check=no_dangling");
-	else lines.push(...danglingLines.map((problem) => problem.text));
-	lines.push(...otherLines.map((problem) => problem.text));
-	lines.push(`Total nodes: ${report.total}`);
-	for (const [status, count] of Object.entries(report.status_counts).sort(([a], [b]) => a < b ? -1 : 1)) lines.push(`  ${status}: ${count}`);
-	return {
-		stdout: lines.join("\n"),
-		...report.ok ? {} : { code: 1 }
-	};
-});
-const dagHelpVerb = run("dag help", async (call) => {
-	return { stdout: call.helpText(call.specOf(call.groupFor("dag"))) };
-});
-function layerLabel(source, cycle, node) {
-	if (source === "cycle") return `cycle ${typeof cycle === "string" ? cycle : cycle?.id ?? "?"}`;
-	if (source === "node") return `node ${short(node ?? "?")}`;
-	if (source === "builtin") return "factory default";
-	if (source === "project") return "project .superworker/config.json";
-	if (source === "global") return "global ~/.superworker/config.json";
-	return String(source);
-}
-/**
-* Where a reading's value came from, as prose: one layer for a scalar, and **one layer per host** for a
-* host-keyed cell.
-*
-* A cell keyed by host is several statements that can come from several layers at once — a line stating
-* its own harness's route while the project keeps the other harness's — so one layer word cannot answer
-* for it. Printing the narrowest layer alone (what this used to do) is not a summary but a false claim:
-* it credited the line with a route the project wrote.
-*/
-function sourceText(reading, cycle, node) {
-	const sources = reading?.sources;
-	if (sources === void 0) return layerLabel(reading?.source ?? "builtin", cycle, node);
-	const hosts = Object.entries(sources);
-	if (hosts.length === 0) return layerLabel(reading?.source ?? "builtin", cycle, node);
-	return hosts.map(([host, source]) => `${host} from ${layerLabel(source, cycle, node)}`).join(", ");
-}
-/**
-* One reading as a printable word. A `routes` value is a host-keyed map, printed one host per line so
-* a reader can see whose word is whose: the map's meaning is exactly that the entries are not
-* interchangeable, and a one-line collapse would hide it.
-*/
-const shownValue = (value) => {
-	if (value === null || value === void 0) return "-";
-	if (typeof value === "object" && !Array.isArray(value)) return pyCompact(value);
-	return pyScalar(value);
-};
-/**
-* A whole route map spelled as JSON on the command line, moved into the map it stands for; `null`
-* when the word is not one.
-*
-* One host's route is also a legal word and may contain slashes and spaces, so the test is narrow on
-* purpose: only text that starts with `{` and parses to an object of non-empty string routes is a
-* map. Everything else is one host's route, which is what `--host` names. This is the road a caller
-* takes when it already holds a whole map — the shape `config get model` prints without `--host`.
-*/
-function routeMapText(raw) {
-	const text = raw.trim();
-	if (!text.startsWith("{")) return null;
-	let parsed;
-	try {
-		parsed = JSON.parse(text);
-	} catch {
-		return null;
-	}
-	if (!isJsonObject(parsed)) return null;
-	const out = {};
-	for (const [host, route] of Object.entries(parsed)) {
-		if (typeof route !== "string" || route.trim().length === 0) return null;
-		if (host.trim().length === 0) return null;
-		out[host] = route;
-	}
-	return Object.keys(out).length === 0 ? null : out;
-}
-function targetLayer(values) {
-	if (values.global === true) return {
-		layer: "global",
-		at: { global: true }
-	};
-	if (values.cycle !== void 0) return {
-		layer: "cycle",
-		at: { cycle: values.cycle }
-	};
-	if (values.node !== void 0) return {
-		layer: "node",
-		at: { node: values.node }
-	};
-	return {
-		layer: "project",
-		at: { project: true }
-	};
-}
-/** The layer cells a read names: `undefined` reads the two wide layers, `--global` the machine layer alone. */
-function readLayerOf(values) {
-	if (values.global === true) return { global: true };
-	const at = {
-		...values.cycle === void 0 ? {} : { cycle: values.cycle },
-		...values.node === void 0 ? {} : { node: values.node }
-	};
-	return Object.keys(at).length === 0 ? void 0 : at;
-}
-/**
-* One reading as the lines a `config describe` entry carries: the value and where it came from.
-*
-* A scalar is one line, spelled as it always was. A host-keyed cell is one line per host, because that
-* is how many statements it holds and each of them can come from a different layer — a single line
-* could only show one of them, and either choice would be a claim the record does not make. The hosts
-* are aligned so the reader compares the routes rather than hunting for where each one starts.
-*/
-function valueLines(reading, cycle, node) {
-	const value = reading?.value;
-	const sources = reading?.sources;
-	if (sources === void 0 || !isJsonObject(value)) return [`  value: ${shownValue(value ?? null)} (from ${layerLabel(reading?.source ?? "builtin", cycle, node)})`];
-	const hosts = Object.entries(value);
-	const width = hosts.reduce((wide, [host]) => Math.max(wide, host.length), 0);
-	return hosts.map(([host, route], index) => {
-		const lead = index === 0 ? "  value: " : "         ";
-		const layer = layerLabel(sources[host] ?? reading?.source ?? "builtin", cycle, node);
-		return `${lead}${host.padEnd(width)} = ${pyScalar(route)} (from ${layer})`;
-	});
-}
-/**
-* One reading as the table spells it: `{"value": …, "source": …}`.
-*
-* `source` is spelled in the value's own shape, which is the one rule this output follows — a scalar
-* cell is one statement and answers one layer word; a host-keyed cell is several statements that can
-* come from several layers at once, so it answers one layer word per host, keyed exactly like the value
-* beside it. Nothing here has a second spelling for a table: a knob added by a plugin, a value kind
-* added by the engine, both land in this shape without an edit.
-*
-* A layer is spelled as the layer's own name — `project`, `cycle`, `global`, `node`, `builtin` — never
-* as a path or a sentence: this output has readers that parse it, and a layer word a reader has to
-* un-spell is a second vocabulary between the two halves of the product.
-*/
-function readingCell(reading) {
-	return reading.sources === void 0 ? {
-		value: reading.value,
-		source: reading.source
-	} : {
-		value: reading.value,
-		source: reading.sources
-	};
-}
-const configListVerb = run("config list", async (call) => {
-	const { values, superworker } = call;
-	const at = readLayerOf(values);
-	const readings = await superworker.config.list(at);
-	const cells = Object.entries(readings).map(([key, reading]) => `  ${JSON.stringify(key)}: ${pyCompact(readingCell(reading))}`);
-	return { stdout: cells.length === 0 ? "{}" : `{\n${cells.join(",\n")}\n}` };
-});
-/**
-* Refuse `--host` on a knob that is not keyed by host.
-*
-* `--host` names one host's entry, and only a `routes` cell has entries to name. Left unrefused on
-* any other knob, the flag turns a true answer into a false one: `config get max_agents --host dsh`
-* printed the dash that means "nobody stated a value", a scalar `set` wrote as if the flag were not
-* there, and a scalar `unset` took the whole entry off while the caller asked for one host's. The
-* three verbs refuse it the way `config set model '<map>' --host x` refuses two spellings that would
-* fight: the flag has nothing to say here, and saying so is cheaper than answering a question the
-* record cannot answer.
-*/
-function refuseHostOnScalar(key, kind, values, verb) {
-	if (typeof values.host !== "string" || values.host === "") return;
-	if (kind === void 0 || kind === "routes") return;
-	throw new Error(`config ${verb} ${key} took --host ${values.host}, but ${key} is not keyed by host: only \`model\` is. A scalar setting is one value, the same for every host. Drop --host.`);
-}
-const configGetVerb = run("config get", async (call) => {
-	const { values, io, superworker, root } = call;
-	const key = call.at(0);
-	const reading = await superworker.config.get(key, readLayerOf(values));
-	if (typeof values.host === "string" && values.host !== "") {
-		refuseHostOnScalar(key, await knobKindOf(root, io, key), values, "get");
-		const route = routeForHostOf(reading.value, values.host, io.drivingHost);
-		return { stdout: route === void 0 ? "-" : route };
-	}
-	return { stdout: shownValue(reading.value) };
-});
-/**
-* One knob's kind, read off the merged table the settings chain itself uses (the built-ins plus the
-* declarations of the plugins this project really loads — the same two halves `config describe`
-* folds). A name the table does not own answers `undefined`, and the write goes ahead to meet the
-* chain's own refusal: this reader tells the two *shapes* of write apart, it does not pre-judge a key.
-*/
-async function knobKindOf(root, io, key) {
-	const specs = knobSpecs(declaredKnobSpecs(await pluginAssemblyOf(root, io.pluginsDir, void 0, io.disabledPlugins).folders()));
-	return Object.hasOwn(specs, key) ? specs[key].kind : void 0;
-}
-const configSetVerb = run("config set", async (call) => {
-	const { values, positionals, io, superworker, root } = call;
-	const [key, raw] = positionals.map((words) => words[0]);
-	const target = targetLayer(values);
-	const host = typeof values.host === "string" && values.host !== "" ? values.host : io.drivingHost;
-	const kind = await knobKindOf(root, io, key);
-	refuseHostOnScalar(key, kind, values, "set");
-	if (kind === "routes") {
-		const whole = routeMapText(raw);
-		if (whole !== null) {
-			const namedHost = typeof values.host === "string" && values.host !== "" ? values.host : "";
-			if (namedHost !== "") throw new Error(`config set ${key} took a whole map and --host ${namedHost} together: a map already names its hosts, so the flag has nothing left to say. Drop one of the two.`);
-			await superworker.config.set(key, whole, target.at);
-			const reading = await superworker.config.get(key, target.at);
-			return { stdout: `CONFIG: ${key} = ${shownValue(whole)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
-		}
-		if (host === void 0 || host === "") throw new Error(`config set ${key} needs the host this route belongs to: pass --host <name> (a route is a word only the host that serves it can read, so one value cannot stand for every host)`);
-		const held = (await layerValuesOf(root, target.at, { homeDir: io.homeDir }))[key];
-		const map = {};
-		if (isJsonObject(held)) {
-			for (const [name, route] of Object.entries(held)) if (typeof route === "string") map[name] = route;
-		}
-		await superworker.config.set(key, {
-			...map,
-			[host]: raw
-		}, target.at);
-		const reading = await superworker.config.get(key, target.at);
-		return { stdout: `CONFIG: ${key}[${host}] = ${pyScalar(raw)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
-	}
-	await superworker.config.set(key, raw, target.at);
-	const reading = await superworker.config.get(key, target.at);
-	return { stdout: `CONFIG: ${key} = ${pyScalar(raw)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
-});
-const configUnsetVerb = run("config unset", async (call) => {
-	const { values, io, superworker, root } = call;
-	const key = call.at(0);
-	const target = targetLayer(values);
-	const namedHost = typeof values.host === "string" && values.host !== "" ? values.host : "";
-	const kind = namedHost === "" ? void 0 : await knobKindOf(root, io, key);
-	if (namedHost !== "") refuseHostOnScalar(key, kind, values, "unset");
-	if (namedHost !== "" && kind === "routes") {
-		const held = (await layerValuesOf(root, target.at, { homeDir: io.homeDir }))[key];
-		if (isJsonObject(held)) {
-			const kept = {};
-			for (const [name, route] of Object.entries(held)) if (name !== namedHost && typeof route === "string") kept[name] = route;
-			if (Object.keys(kept).length === 0) await superworker.config.unset(key, target.at);
-			else await superworker.config.set(key, kept, target.at);
-			const after = await superworker.config.get(key, target.at);
-			return { stdout: `CONFIG: ${key}[${namedHost}] dropped from ${layerLabel(target.layer, values.cycle, values.node)}\nCONFIG: effective ${key} = ${shownValue(after.value)} (from ${sourceText(after, values.cycle, values.node)})` };
-		}
-	}
-	await superworker.config.unset(key, target.at);
-	const reading = await superworker.config.get(key, target.at);
-	return { stdout: `CONFIG: ${key} override dropped from ${layerLabel(target.layer, values.cycle, values.node)}\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
-});
-/** One knob's kind and legal values, spelled the way the doctor's listing does (`switch: on / off`). */
-function kindText(spec) {
-	return spec.values !== void 0 && spec.values.length > 0 ? `${spec.kind}: ${spec.values.join(" / ")}` : spec.kind;
-}
-/**
-* One knob's factory default as the line spells it: a per-project default (the worktree mode) is
-* worked out at the root being read, because that is what the factory promise is — and `None` is
-* the plugin door's "no factory value at all".
-*/
-function defaultText(spec, root) {
-	return pyScalar(typeof spec.default === "function" ? spec.default(root) : spec.default);
-}
-/**
-* `config describe [key ...] [--cycle <id>] [--node <id>] [--global] [--all] [--verbose]`: one
-* scope's knobs in force, and the guides that hold here.
-*
-* The listing walks the same merged table and the same chain reading `config list` answers from. What
-* it adds is the zero-leak default: a knob whose declaring plugin is silently dormant this round stays
-* out of the default listing — a host-disabled plugin's knobs (the scan does not load the folder, so
-* they never reach the table), a plugin whose `requires` ancestor is missing, broken or off stays out
-* with its siblings, a plugin whose own switch reads off hides everything but the switch itself, and
-* the engine's `on_review_limit` reads as moot while `node_review_rounds = 0`. The top switch itself
-* (`code`, `node_review_rounds`, `worktree_mode`) stays listed whatever it reads: turning a kit off is
-* a fact a reader must still be able to see and name. Naming keys answers exactly those; a named key
-* that is dormant prints marked `(inactive: ...)`, and `--all` lists every known knob that way. A
-* host-disabled plugin's knobs are known but dormant: the default listing keeps them out entirely,
-* while naming one — or asking `--all` — answers its facts with the mark and a reason naming the
-* disabled plugin, visible only on purpose, never poured into a reader's context unasked.
-*
-* **Two depths.** A knob's own sentence — what the setting means — is the half a caller asking for a
-* value already has: the skill that dispatched the read carries the meaning of the settings it reads.
-* So the default answer prints the facts (kind, vocabulary, factory default, accepted layers, the value
-* in force and its source) and leaves the sentence out; `--verbose` adds it back, for a person reading
-* the page or an agent that really is exploring a setting for the first time. The cheap answer is the
-* default because the cheap answer is what a repeated read pays for, and a missing flag may never cost
-* a reader more than it saves.
-*
-* The `guides:` block at the end names the absolute paths of the documents the installed plugins
-* declare and that are in force in this scope — the plugin itself usable and switched on, every
-* `requires` ancestor holding, the guide's own `when_knob` in force, the guide's reader being this
-* caller (`reader: main`; a `reader: subagent` role card belongs to a session the close dispatches,
-* and is not poured into the conductor's context), and the file really on disk at the language the
-* caller serves (`io.language`, wanted first). No guide in force, no block at all.
-*/
-const configDescribeVerb = run("config describe", async (call) => {
-	const { values, positionals, io, root, superworker } = call;
-	const named = (positionals[0] ?? []).filter((key) => key !== "");
-	const showAll = named.length === 0 && values.all === true;
-	const verbose = values.verbose === true;
-	const at = readLayerOf(values);
-	const folders = await pluginAssemblyOf(root, io.pluginsDir, void 0, io.disabledPlugins).folders();
-	const disabledNames = new Set(io.disabledPlugins ?? []);
-	const disabledFolders = disabledNames.size === 0 ? [] : (await pluginAssemblyOf(root, io.pluginsDir, void 0, void 0).folders()).filter((folder) => disabledNames.has(folder.name));
-	const byName = new Map(folders.map((folder) => [folder.name, folder]));
-	const declared = {
-		...declaredKnobSpecs(disabledFolders),
-		...declaredKnobSpecs(folders)
-	};
-	const specs = knobSpecs(declared);
-	const owner = /* @__PURE__ */ new Map();
-	for (const key of Object.keys(declared)) {
-		if (Object.hasOwn(BUILTIN_KNOBS, key)) continue;
-		const holder = [...folders, ...disabledFolders].find((folder) => folder.decl !== null && Object.hasOwn(group(folder.decl, "knobs"), key));
-		if (holder !== void 0) owner.set(key, holder.name);
-	}
-	const effective = await superworker.config.list(at);
-	const requiresBreakReason = (broken) => {
-		if (broken.kind === "missing") return `requires ${broken.name} (not installed)`;
-		if (broken.kind === "broken") return `requires ${broken.name} (broken declaration)`;
-		if (broken.kind === "off") return `requires ${broken.name} = off`;
-		return `requires ${broken.name} is unreadable`;
-	};
-	const chainReasons = /* @__PURE__ */ new Map();
-	for (const folder of folders) {
-		if (folder.decl === null) continue;
-		const broken = await requiresBreakOf(folder, {
-			folders: byName,
-			knobOf: (key) => effective[key]?.value
-		});
-		chainReasons.set(folder.name, broken === void 0 ? void 0 : requiresBreakReason(broken));
-	}
-	const chainReasonOf = (folder) => chainReasons.get(folder.name);
-	const dormantOf = (key) => {
-		const holder = owner.get(key);
-		if (holder === void 0) return mootOf(key, effective);
-		if (disabledNames.has(holder)) return `plugin ${holder} disabled by the host`;
-		const folder = byName.get(holder);
-		if (folder === void 0 || folder.decl === null) return void 0;
-		const broken = chainReasonOf(folder);
-		if (broken !== void 0) return broken;
-		const own = enableKnobOf(folder.decl);
-		if (own !== void 0 && own !== key && !pluginGateOn(effective[own]?.value)) return `${own} = off`;
-	};
-	const wanted = at === void 0 || "global" in at ? ["project", "global"] : "cycle" in at ? ["cycle"] : ["node"];
-	const disabledKeys = named.length > 0 || showAll ? [...owner.entries()].filter(([key, holder]) => {
-		if (!disabledNames.has(holder)) return false;
-		const spec = specs[key];
-		return spec !== void 0 && acceptedLayers(spec).some((layer) => wanted.includes(layer));
-	}).map(([key]) => key) : [];
-	const disabledReadings = disabledKeys.length > 0 ? await createConfigNamespace(root, {
-		homeDir: io.homeDir,
-		declaredKnobs: declaredKnobSpecs(disabledFolders)
-	}).list(at) : void 0;
-	const lines = [];
-	for (const key of [...Object.keys(effective), ...disabledKeys]) {
-		const spec = specs[key];
-		if (spec === void 0) continue;
-		if (named.length > 0 && !named.includes(key)) continue;
-		const dormant = dormantOf(key);
-		if (named.length === 0 && !showAll && dormant !== void 0) continue;
-		if (lines.length > 0) lines.push("");
-		const nameLine = `${key}${dormant === void 0 ? "" : ` (inactive: ${dormant})`}`;
-		lines.push(!verbose || spec.summary === "" ? nameLine : `${nameLine} — ${spec.summary}`);
-		lines.push(`  ${kindText(spec)} — default: ${defaultText(spec, root)} — layers: ${acceptedLayers(spec).join(", ")}`);
-		const reading = effective[key] ?? disabledReadings?.[key];
-		lines.push(...valueLines(reading, values.cycle, values.node));
-	}
-	const guideLines = [];
-	for (const folder of folders) {
-		const decl = folder.decl;
-		if (decl === null || !usable(folder) || chainReasonOf(folder) !== void 0) continue;
-		const own = enableKnobOf(decl);
-		if (own !== void 0 && !knobInForce(effective[own]?.value)) continue;
-		for (const guide of guidesOf(folder)) {
-			if (guide.whenKnob !== "" && !knobInForce(effective[guide.whenKnob]?.value)) continue;
-			if (guide.reader !== "main") continue;
-			const path = resolveGuidePath(folder.folder, guide.path, io.language);
-			if (path === void 0) continue;
-			guideLines.push(`  ${posix(path)}${!verbose || guide.summary === "" ? "" : ` — ${guide.summary}`}`);
-		}
-	}
-	if (guideLines.length > 0) lines.push(...lines.length > 0 ? [""] : [], "guides:", ...guideLines);
-	if (at === void 0 || "project" in at) {
-		if ((await starterPresetStanding(root, { homeDir: io.homeDir })).hintApplies) lines.push(...lines.length > 0 ? [""] : [], `notice: ${MISSING_CODE_HINT} Confirm with the user whether this workspace is code-engineering (\`code = on\`) or general/office (\`code = off\`).`);
-	}
-	return { stdout: lines.join("\n") };
-});
-const sessionShowVerb = run("session show", async (call) => {
-	const { values, superworker } = call;
-	const id = call.at(0);
-	const shown = await superworker.sessions.show(id);
-	if (values.json === true) return { stdout: pyIndented({
-		node: shown.node,
-		v: shown.v,
-		discussion: shown.discussion,
-		run: shown.run
-	}) };
-	const lines = [`${shown.node}  ${shown.title}`.trimEnd()];
-	const entries = [...shown.discussion.map((entry) => ["discussion", entry]), ...shown.run.map((entry) => ["run", entry])];
-	if (entries.length === 0) {
-		lines.push("  no session note: this machine did not record a discussion or a run for it");
-		return { stdout: lines.join("\n") };
-	}
-	for (const [role, entry] of entries) lines.push(`  ${String(role).padEnd(10)} ${entry.session}  ${entry.host ?? "?"}  ${entry.at ?? "time unknown"}`);
-	return { stdout: lines.join("\n") };
-});
-const sessionListVerb = run("session list", async (call) => {
-	const { values, superworker } = call;
-	const notes = await superworker.sessions.list();
-	if (values.json === true) {
-		const table = Object.create(null);
-		for (const row of notes) table[row.node] = {
-			v: 1,
-			discussion: row.note.discussion,
-			run: row.note.run
-		};
-		return { stdout: pyIndented(table) };
-	}
-	if (notes.length === 0) return { stdout: `no session notes under ${superworker.locations.paths.sessionsDir}` };
-	const lines = [];
-	for (const row of notes) {
-		const stamps = [...row.note.discussion, ...row.note.run].map((entry) => entry.at).filter((at) => typeof at === "string" && at !== "");
-		const latest = stamps.length === 0 ? "time unknown" : stamps.sort().at(-1);
-		lines.push(`${row.node}  discussion ${row.note.discussion.length}  run ${row.note.run.length}  ` + `latest ${latest}  ${row.title ?? ""}`.trimEnd());
-	}
-	return { stdout: lines.join("\n") };
-});
 /**
 * The package root this module answers from, when the call handed in no seam of its own: the nearest
 * ancestor that carries a manifest. `WordsIO.packageRoot` is the seam; this is its documented default.
@@ -14962,4 +15388,4 @@ function normalize(answer) {
 		stderr: streamText(answer.stderr)
 	};
 }
-export { BUILTIN_KNOBS, everyRow as COMMANDS, CONSULT_PROMPT, DEFAULT_STARTER_PRESET, groupRows as GROUPS, LEGACY_DIR_NAME, LONG_RESULT_LIMIT, PLUGIN_SKILL_FILE, RECORD_DIR_NAME, SIGNALS_DIR_NAME, STARTER_PRESETS, STARTER_PRESET_KNOB, STARTER_PRESET_NAMES, SimulatedExecutor, UNASSIGNED_PROMPT, acceptedLayers, answer, clearRelayFault, declaredKnobSpecs, describe, effectiveGlobalStarterFields, globalDoorPath, globalDoorsDir, globalStarterPreset, hasLegacyRecord, helpText, isRecognizableLegacyRecord, knobSpecs, legacyDshDoorsDir, legacyRecordDir, loadPlugins, longResultPointerOf, migrationPreconditions, open, parse, projectRootOf, readRelayFaults, recordRelayFault, sidecarDiscoveryPaths, skillFolders, skillProblems, specOf, starterPresetStanding, topHelp, usageError };
+export { BUILTIN_KNOBS, everyRow as COMMANDS, CONSULT_PROMPT, DEFAULT_STARTER_PRESET, groupRows as GROUPS, LEGACY_DIR_NAME, LONG_RESULT_LIMIT, PLUGIN_SKILL_FILE, RECORD_DIR_NAME, RELAY_FAULT_DETAIL_LIMIT, SIGNALS_DIR_NAME, STARTER_PRESETS, STARTER_PRESET_KNOB, STARTER_PRESET_NAMES, SimulatedExecutor, UNASSIGNED_PROMPT, acceptedLayers, answer, clearRelayFault, declaredKnobSpecs, describe, dismissPluginEvent, effectiveGlobalStarterFields, flattenRelayFaultDetail, globalDoorPath, globalDoorsDir, globalStarterPreset, hasLegacyRecord, helpText, isRecognizableLegacyRecord, knobSpecs, legacyDshDoorsDir, legacyRecordDir, loadPlugins, longResultPointerOf, migrationPreconditions, open, parse, projectRootOf, readPluginEvents, readRelayFaults, recordPluginEvent, recordRelayFault, sidecarDiscoveryPaths, skillFolders, skillProblems, specOf, starterPresetStanding, topHelp, usageError };

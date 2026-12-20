@@ -14202,6 +14202,7 @@ var SuperworkerUI = (function(exports) {
 		"config.scope.global": "Global",
 		"config.scope.project": "Project defaults",
 		"config.scope.line": "One pipeline",
+		"config.scope.node": "One node",
 		"config.scope.disabled.no-nodes": "Superworker is not enabled in this workspace yet",
 		"config.scope.disabled.no-lines": "No pipeline lines in this workspace yet",
 		"config.section.common": "Runtime",
@@ -14215,6 +14216,13 @@ var SuperworkerUI = (function(exports) {
 		"config.section.line.common": "Pipeline common",
 		"config.section.line.modules": "Override project modules",
 		"config.section.line.overridden": "{count} overridden",
+		"config.line.overridden-nodes": "Overridden nodes",
+		"config.node.inspector.title": "Node settings",
+		"config.node.inspector.readonly": "Read-only",
+		"config.node.inspector.open": "Open node settings",
+		"config.node.inspector.collapse": "Collapse node settings",
+		"config.node.override.badge": "Node override",
+		"config.node.model.inherit": "Inherit parent setting",
 		"config.action.reset": "Reset",
 		"config.action.inherit": "Inherit from the project",
 		"config.dep.hint": "requires {knob}",
@@ -14239,6 +14247,9 @@ var SuperworkerUI = (function(exports) {
 		"config.option.when_shelved.continue": "Shelve & continue",
 		"config.option.test_audit_delete.conservative": "Conservative",
 		"config.option.test_audit_delete.strict": "Strict",
+		"config.option.on_offline.skip": "Skip",
+		"config.option.on_offline.fallback": "Fallback to local",
+		"config.option.on_offline.wait": "Wait",
 		"config.threshold.inherit": "Inherit the project",
 		"config.line.pick.aria": "Choose the pipeline to set",
 		"config.line.group.open": "In play",
@@ -14275,6 +14286,12 @@ var SuperworkerUI = (function(exports) {
 		"config.row.issue_pool.caption": "Insert a repair node at node close if the issue pool weight exceeds the limit",
 		"config.row.issue_pool_weight_limit.name": "Issue pool weight limit",
 		"config.row.issue_pool_weight_limit.caption": "Total severity weight threshold before triggering a repair node; clearing falls back to the factory value",
+		"config.row.issue_pool_host.name": "Dispatch host",
+		"config.row.issue_pool_host.caption": "Host for repair nodes; blank follows default",
+		"config.row.issue_pool_model.name": "Model",
+		"config.row.issue_pool_model.caption": "Model for repair nodes on the target host",
+		"config.row.issue_pool_on_offline.name": "When host offline",
+		"config.row.issue_pool_on_offline.caption": "Action when the target host is offline",
 		"config.row.test_audit.name": "Auto-insert test audit node",
 		"config.row.test_audit.caption": "Insert a test-audit node at node close if default single-round verification exceeds the limit",
 		"config.row.test_seconds_limit.name": "Test runtime limit (seconds)",
@@ -14283,6 +14300,12 @@ var SuperworkerUI = (function(exports) {
 		"config.row.test_audit_delete.caption": "For brittle UI/snapshot or duplicate cases: conservative keeps and reports them; strict deletes them",
 		"config.row.test_audit_split.name": "Allow fast/slow lane splitting",
 		"config.row.test_audit_split.caption": "Whether test-audit may split or demote valid slow tests into a slow lane when deletion and speedup are not enough",
+		"config.row.test_audit_host.name": "Dispatch host",
+		"config.row.test_audit_host.caption": "Host for test-audit nodes; blank follows default",
+		"config.row.test_audit_model.name": "Model",
+		"config.row.test_audit_model.caption": "Model for test-audit nodes on the target host",
+		"config.row.test_audit_on_offline.name": "When host offline",
+		"config.row.test_audit_on_offline.caption": "Action when the target host is offline",
 		"config.row.review_auto.name": "Auto acceptance",
 		"config.row.review_auto.caption": "Insert an acceptance-review node when a pipeline drains, judging the delivered work against the routing intent",
 		"config.row.max_review_rounds.name": "Auto acceptance round cap",
@@ -14291,6 +14314,12 @@ var SuperworkerUI = (function(exports) {
 		"config.row.file_split.caption": "Insert a split node at node close when a file the node changed crosses the line threshold",
 		"config.row.split_line_threshold.name": "File line threshold",
 		"config.row.split_line_threshold.caption": "A changed source file must reach this line count before a split evaluation is inserted",
+		"config.row.split_host.name": "Dispatch host",
+		"config.row.split_host.caption": "Host for split nodes; blank follows default",
+		"config.row.split_model.name": "Model",
+		"config.row.split_model.caption": "Model for split nodes on the target host",
+		"config.row.split_on_offline.name": "When host offline",
+		"config.row.split_on_offline.caption": "Action when the target host is offline",
 		"config.row.model.name": "Local model",
 		"config.row.model.caption": "Model this project’s pipelines run on the local DSH; applies to this host only, leaving other harnesses independent",
 		"config.row.model.caption.antigravity": "Model this project’s pipelines run on the local Antigravity; applies to this host only, leaving other harnesses independent",
@@ -14315,14 +14344,26 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.on_review_limit.caption": "What a capped review does on this pipeline; leave blank to inherit project setting",
 		"config.line.row.issue_pool.caption": "Whether to check issue pool weight at node close on this pipeline; overrides project setting",
 		"config.line.row.issue_pool_weight_limit.caption": "Pipeline-specific issue pool weight threshold; leave blank to inherit project setting",
+		"config.line.row.issue_pool_host.caption": "Dispatch host for repair nodes on this pipeline; blank inherits project",
+		"config.line.row.issue_pool_model.caption": "Model for repair nodes on the target host; blank inherits project",
+		"config.line.row.issue_pool_on_offline.caption": "Offline action for repair nodes on this pipeline; blank inherits project",
 		"config.line.row.test_audit.caption": "Whether to check test runtime at node close on this pipeline; overrides project setting",
 		"config.line.row.test_seconds_limit.caption": "Pipeline-specific test runtime threshold (seconds); leave blank to inherit project setting",
 		"config.line.row.test_audit_delete.caption": "Pipeline-specific gray-area deletion policy; leave blank to inherit project setting",
 		"config.line.row.test_audit_split.caption": "Whether this pipeline allows fast/slow lane splitting; leave blank to inherit project setting",
+		"config.line.row.test_audit_host.caption": "Dispatch host for test-audit nodes on this pipeline; blank inherits project",
+		"config.line.row.test_audit_model.caption": "Model for test-audit nodes on the target host; blank inherits project",
+		"config.line.row.test_audit_on_offline.caption": "Offline action for test-audit nodes on this pipeline; blank inherits project",
 		"config.line.row.review_auto.caption": "Whether to run auto acceptance when this pipeline drains; overrides project setting",
 		"config.line.row.max_review_rounds.caption": "Pipeline-specific cap on auto acceptance rounds; inherit the project setting by default",
 		"config.line.row.file_split.caption": "Whether to check for large files and insert split nodes at node close on this pipeline; overrides project setting",
 		"config.line.row.split_line_threshold.caption": "Pipeline-specific file line threshold; leave blank to inherit project setting",
+		"config.line.row.split_host.caption": "Dispatch host for split nodes on this pipeline; blank inherits project",
+		"config.line.row.split_model.caption": "Model for split nodes on the target host; blank inherits project",
+		"config.line.row.split_on_offline.caption": "Offline action for split nodes on this pipeline; blank inherits project",
+		"config.plugin-event.skipped": "skipped",
+		"config.plugin-event.fallback": "fallback",
+		"config.plugin-event.dismiss": "Dismiss notice",
 		"deps.owed.head": "",
 		"deps.owed.tail": " prerequisites owed",
 		"marks.running.elapsed": "Running · {elapsed}",
@@ -14788,6 +14829,7 @@ var SuperworkerUI = (function(exports) {
 		"config.scope.global": "全局设置",
 		"config.scope.project": "项目默认",
 		"config.scope.line": "单条管线",
+		"config.scope.node": "单节点",
 		"config.scope.disabled.no-nodes": "当前工作区尚未启用 Superworker",
 		"config.scope.disabled.no-lines": "当前工作区暂无管线记录",
 		"config.section.common": "运行参数",
@@ -14801,6 +14843,13 @@ var SuperworkerUI = (function(exports) {
 		"config.section.line.common": "管线常用",
 		"config.section.line.modules": "覆写项目模块",
 		"config.section.line.overridden": "已覆写 {count} 项",
+		"config.line.overridden-nodes": "已覆写节点",
+		"config.node.inspector.title": "节点配置",
+		"config.node.inspector.readonly": "只读",
+		"config.node.inspector.open": "打开节点配置",
+		"config.node.inspector.collapse": "收起节点配置",
+		"config.node.override.badge": "有节点覆写",
+		"config.node.model.inherit": "继承上级配置",
 		"config.action.reset": "重置",
 		"config.action.inherit": "恢复继承",
 		"config.dep.hint": "依赖 {knob}",
@@ -14825,6 +14874,9 @@ var SuperworkerUI = (function(exports) {
 		"config.option.when_shelved.continue": "搁置并继续",
 		"config.option.test_audit_delete.conservative": "保守",
 		"config.option.test_audit_delete.strict": "激进",
+		"config.option.on_offline.skip": "跳过本次",
+		"config.option.on_offline.fallback": "回落本机",
+		"config.option.on_offline.wait": "等待恢复",
 		"config.threshold.inherit": "继承项目",
 		"config.line.pick.aria": "选择要设置的管线",
 		"config.line.group.open": "在办",
@@ -14861,6 +14913,12 @@ var SuperworkerUI = (function(exports) {
 		"config.row.issue_pool.caption": "节点完成时若问题池总权重超限，自动插入修复节点",
 		"config.row.issue_pool_weight_limit.name": "问题池权重上限",
 		"config.row.issue_pool_weight_limit.caption": "触发修复节点的问题池总权重阈值，清空则回落到出厂值",
+		"config.row.issue_pool_host.name": "执行宿主",
+		"config.row.issue_pool_host.caption": "修复节点派发宿主，留空跟随通用设置",
+		"config.row.issue_pool_model.name": "执行模型",
+		"config.row.issue_pool_model.caption": "修复节点在目标宿主上的模型",
+		"config.row.issue_pool_on_offline.name": "宿主离线策略",
+		"config.row.issue_pool_on_offline.caption": "目标宿主离线时的处理方式",
 		"config.row.test_audit.name": "测试超时自动精简",
 		"config.row.test_audit.caption": "节点完成时若默认单轮验证耗时超限，自动插入精简节点",
 		"config.row.test_seconds_limit.name": "测试耗时上限（秒）",
@@ -14869,6 +14927,12 @@ var SuperworkerUI = (function(exports) {
 		"config.row.test_audit_delete.caption": "对脆弱 UI/快照或重复业务用例：保守只记报告不删（conservative），激进直接删除（strict）",
 		"config.row.test_audit_split.name": "允许建立快慢分档",
 		"config.row.test_audit_split.caption": "删减与提速仍超限时，是否允许将重用例拆分或移入慢档；关闭则禁止分档",
+		"config.row.test_audit_host.name": "执行宿主",
+		"config.row.test_audit_host.caption": "测试精简节点派发宿主，留空跟随通用设置",
+		"config.row.test_audit_model.name": "执行模型",
+		"config.row.test_audit_model.caption": "测试精简节点在目标宿主上的模型",
+		"config.row.test_audit_on_offline.name": "宿主离线策略",
+		"config.row.test_audit_on_offline.caption": "目标宿主离线时的处理方式",
 		"config.row.review_auto.name": "自动验收",
 		"config.row.review_auto.caption": "管线排空时自动插入验收节点，对照规划意图做自动验收后归档",
 		"config.row.max_review_rounds.name": "自动验收轮数上限",
@@ -14877,6 +14941,12 @@ var SuperworkerUI = (function(exports) {
 		"config.row.file_split.caption": "节点完成时若其改动过的源码文件超过行数阈值，自动插入拆分节点评估",
 		"config.row.split_line_threshold.name": "文件行数阈值",
 		"config.row.split_line_threshold.caption": "改动过的源码文件达到该行数才触发拆分评估",
+		"config.row.split_host.name": "执行宿主",
+		"config.row.split_host.caption": "拆分节点派发宿主，留空跟随通用设置",
+		"config.row.split_model.name": "执行模型",
+		"config.row.split_model.caption": "拆分节点在目标宿主上的模型",
+		"config.row.split_on_offline.name": "宿主离线策略",
+		"config.row.split_on_offline.caption": "目标宿主离线时的处理方式",
 		"config.row.model.name": "本机模型",
 		"config.row.model.caption": "本项目各管线在本机 DSH 上使用的模型，仅对本机生效，其余宿主各自独立配置",
 		"config.row.model.caption.antigravity": "本项目各管线在本机 Antigravity 上使用的模型，仅对本机生效，其余宿主各自独立配置",
@@ -14901,14 +14971,26 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.on_review_limit.caption": "该管线内复审到顶时的处理动作，留空则继承项目配置",
 		"config.line.row.issue_pool.caption": "该管线节点完成时是否检查问题池权重，设置后覆盖项目配置",
 		"config.line.row.issue_pool_weight_limit.caption": "该管线专属的问题池权重阈值，留空则继承项目配置",
+		"config.line.row.issue_pool_host.caption": "该管线修复节点的派发宿主，留空继承项目配置",
+		"config.line.row.issue_pool_model.caption": "该管线修复节点在目标宿主上的模型，留空继承项目配置",
+		"config.line.row.issue_pool_on_offline.caption": "该管线目标宿主离线时的处理方式，留空继承项目配置",
 		"config.line.row.test_audit.caption": "该管线节点完成时是否检查测试耗时，设置后覆盖项目配置",
 		"config.line.row.test_seconds_limit.caption": "该管线专属的测试耗时阈值（秒），留空则继承项目配置",
 		"config.line.row.test_audit_delete.caption": "该管线专属的灰区测试删除策略，留空则继承项目配置",
 		"config.line.row.test_audit_split.caption": "该管线是否允许建立或移入快慢分档，留空则继承项目配置",
+		"config.line.row.test_audit_host.caption": "该管线测试精简节点的派发宿主，留空继承项目配置",
+		"config.line.row.test_audit_model.caption": "该管线测试精简节点在目标宿主上的模型，留空继承项目配置",
+		"config.line.row.test_audit_on_offline.caption": "该管线目标宿主离线时的处理方式，留空继承项目配置",
 		"config.line.row.review_auto.caption": "该管线排空时是否自动验收，设置后覆盖项目配置",
 		"config.line.row.max_review_rounds.caption": "该管线专属的自动验收轮数上限，默认继承项目配置",
 		"config.line.row.file_split.caption": "该管线节点完成时是否检查大文件并插入拆分节点，设置后覆盖项目配置",
 		"config.line.row.split_line_threshold.caption": "该管线专属的文件行数阈值，留空则继承项目配置",
+		"config.line.row.split_host.caption": "该管线拆分节点的派发宿主，留空继承项目配置",
+		"config.line.row.split_model.caption": "该管线拆分节点在目标宿主上的模型，留空继承项目配置",
+		"config.line.row.split_on_offline.caption": "该管线目标宿主离线时的处理方式，留空继承项目配置",
+		"config.plugin-event.skipped": "已跳过",
+		"config.plugin-event.fallback": "已回落",
+		"config.plugin-event.dismiss": "关闭此提示",
 		"deps.owed.head": "前置节点 ",
 		"deps.owed.tail": " 个",
 		"marks.running.elapsed": "进行中 · {elapsed}",
@@ -15291,10 +15373,16 @@ var SuperworkerUI = (function(exports) {
 	//#region src/client/shared/config-rows.ts
 	const SCOPE_WORDS = {
 		project: "config.scope.project",
-		line: "config.scope.line"
+		line: "config.scope.line",
+		node: "config.scope.node"
 	};
 	const UNLIMITED_VALUE = "unlimited";
 	const PLAIN_NUM_KEYS = ["test_seconds_limit", "split_line_threshold"];
+	const ON_OFFLINE_OPTIONS = {
+		skip: "config.option.on_offline.skip",
+		fallback: "config.option.on_offline.fallback",
+		wait: "config.option.on_offline.wait"
+	};
 	const CONFIG_OPTION_WORDS = {
 		answer: {
 			plain: "config.option.answer.plain",
@@ -15320,7 +15408,10 @@ var SuperworkerUI = (function(exports) {
 		test_audit_delete: {
 			conservative: "config.option.test_audit_delete.conservative",
 			strict: "config.option.test_audit_delete.strict"
-		}
+		},
+		issue_pool_on_offline: ON_OFFLINE_OPTIONS,
+		test_audit_on_offline: ON_OFFLINE_OPTIONS,
+		split_on_offline: ON_OFFLINE_OPTIONS
 	};
 	function localizedConfigOption(t, knob, option) {
 		const key = CONFIG_OPTION_WORDS[knob]?.[option];
@@ -15349,6 +15440,11 @@ var SuperworkerUI = (function(exports) {
 			id: "issue",
 			switches: ["issue_pool", "issue_repair"],
 			limit: "issue_pool_weight_limit",
+			routing: {
+				host: "issue_pool_host",
+				model: "issue_pool_model",
+				onOffline: "issue_pool_on_offline"
+			},
 			parent: "code",
 			face: {
 				title: "settings.plugin.issue.name",
@@ -15372,6 +15468,11 @@ var SuperworkerUI = (function(exports) {
 			switches: ["test_audit"],
 			limit: "test_seconds_limit",
 			extras: ["test_audit_delete", "test_audit_split"],
+			routing: {
+				host: "test_audit_host",
+				model: "test_audit_model",
+				onOffline: "test_audit_on_offline"
+			},
 			parent: "code",
 			face: {
 				title: "settings.plugin.test-audit.name",
@@ -15403,6 +15504,11 @@ var SuperworkerUI = (function(exports) {
 			id: "file-split",
 			switches: ["file_split"],
 			limit: "split_line_threshold",
+			routing: {
+				host: "split_host",
+				model: "split_model",
+				onOffline: "split_on_offline"
+			},
 			parent: "code",
 			face: {
 				title: "settings.plugin.file-split.name",
@@ -15510,6 +15616,24 @@ var SuperworkerUI = (function(exports) {
 			caption: "config.row.issue_pool_weight_limit.caption",
 			kind: "num"
 		},
+		issue_pool_host: {
+			key: "issue_pool_host",
+			name: "config.row.issue_pool_host.name",
+			caption: "config.row.issue_pool_host.caption",
+			kind: "text"
+		},
+		issue_pool_model: {
+			key: "issue_pool_model",
+			name: "config.row.issue_pool_model.name",
+			caption: "config.row.issue_pool_model.caption",
+			kind: "model"
+		},
+		issue_pool_on_offline: {
+			key: "issue_pool_on_offline",
+			name: "config.row.issue_pool_on_offline.name",
+			caption: "config.row.issue_pool_on_offline.caption",
+			kind: "pick"
+		},
 		test_audit: {
 			key: "test_audit",
 			name: "config.row.test_audit.name",
@@ -15533,6 +15657,24 @@ var SuperworkerUI = (function(exports) {
 			name: "config.row.test_audit_split.name",
 			caption: "config.row.test_audit_split.caption",
 			kind: "toggle"
+		},
+		test_audit_host: {
+			key: "test_audit_host",
+			name: "config.row.test_audit_host.name",
+			caption: "config.row.test_audit_host.caption",
+			kind: "text"
+		},
+		test_audit_model: {
+			key: "test_audit_model",
+			name: "config.row.test_audit_model.name",
+			caption: "config.row.test_audit_model.caption",
+			kind: "model"
+		},
+		test_audit_on_offline: {
+			key: "test_audit_on_offline",
+			name: "config.row.test_audit_on_offline.name",
+			caption: "config.row.test_audit_on_offline.caption",
+			kind: "pick"
 		},
 		review_auto: {
 			key: "review_auto",
@@ -15560,6 +15702,24 @@ var SuperworkerUI = (function(exports) {
 			name: "config.row.split_line_threshold.name",
 			caption: "config.row.split_line_threshold.caption",
 			kind: "num"
+		},
+		split_host: {
+			key: "split_host",
+			name: "config.row.split_host.name",
+			caption: "config.row.split_host.caption",
+			kind: "text"
+		},
+		split_model: {
+			key: "split_model",
+			name: "config.row.split_model.name",
+			caption: "config.row.split_model.caption",
+			kind: "model"
+		},
+		split_on_offline: {
+			key: "split_on_offline",
+			name: "config.row.split_on_offline.name",
+			caption: "config.row.split_on_offline.caption",
+			kind: "pick"
 		}
 	};
 	const PROJECT_COMMON_KEYS = [
@@ -15650,17 +15810,29 @@ var SuperworkerUI = (function(exports) {
 		issue_repair: "config.line.row.issue_pool.caption",
 		issue_pool: "config.line.row.issue_pool.caption",
 		issue_pool_weight_limit: "config.line.row.issue_pool_weight_limit.caption",
+		issue_pool_host: "config.line.row.issue_pool_host.caption",
+		issue_pool_model: "config.line.row.issue_pool_model.caption",
+		issue_pool_on_offline: "config.line.row.issue_pool_on_offline.caption",
 		test_audit: "config.line.row.test_audit.caption",
 		test_seconds_limit: "config.line.row.test_seconds_limit.caption",
 		test_audit_delete: "config.line.row.test_audit_delete.caption",
 		test_audit_split: "config.line.row.test_audit_split.caption",
+		test_audit_host: "config.line.row.test_audit_host.caption",
+		test_audit_model: "config.line.row.test_audit_model.caption",
+		test_audit_on_offline: "config.line.row.test_audit_on_offline.caption",
 		review_auto: "config.line.row.review_auto.caption",
 		max_review_rounds: "config.line.row.max_review_rounds.caption",
 		file_split: "config.line.row.file_split.caption",
-		split_line_threshold: "config.line.row.split_line_threshold.caption"
+		split_line_threshold: "config.line.row.split_line_threshold.caption",
+		split_host: "config.line.row.split_host.caption",
+		split_model: "config.line.row.split_model.caption",
+		split_on_offline: "config.line.row.split_on_offline.caption"
 	};
 	function takesLineLayer(entry) {
 		return entry?.layers?.includes("cycle") ?? false;
+	}
+	function takesNodeLayer(entry) {
+		return entry?.layers?.includes("node") ?? false;
 	}
 	function takesProjectLayer(entry) {
 		return entry?.layers === void 0 || entry.layers.includes("project");
@@ -15690,6 +15862,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function overriddenOn(entry, scope, globalEntry) {
 		if (entry === void 0) return false;
+		if (scope === "node") return entry.layer === "node";
 		if (scope === "line") return entry.layer === "cycle";
 		if (entry.layer !== "project") return false;
 		if (globalEntry !== void 0 && sameValue(entry.value, globalEntry.value)) return false;
@@ -15743,7 +15916,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function pluginSwitchRowOf(reading, scope) {
 		const base = KNOWN_CONFIG_ROWS[reading.switchKey] ?? unregisteredRow(reading.switchKey);
-		const caption = scope === "line" ? KNOWN_LINE_CAPTIONS[reading.switchKey] ?? base.caption : base.caption;
+		const caption = scope !== "project" ? KNOWN_LINE_CAPTIONS[reading.switchKey] ?? base.caption : base.caption;
 		return rowFor({
 			...base,
 			caption,
@@ -15752,7 +15925,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function pluginLimitRowOf(reading, scope) {
 		const base = KNOWN_CONFIG_ROWS[reading.limitKey] ?? unregisteredRow(reading.limitKey);
-		const caption = scope === "line" ? KNOWN_LINE_CAPTIONS[reading.limitKey] ?? base.caption : base.caption;
+		const caption = scope !== "project" ? KNOWN_LINE_CAPTIONS[reading.limitKey] ?? base.caption : base.caption;
 		return rowFor({
 			...base,
 			caption,
@@ -15774,7 +15947,7 @@ var SuperworkerUI = (function(exports) {
 		const knobs = rowsOfKeys(KIT_KNOB_KEYS, entries, (key) => {
 			const known = KNOWN_CONFIG_ROWS[key];
 			if (known === void 0) return void 0;
-			const caption = scope === "line" ? KNOWN_LINE_CAPTIONS[key] ?? known.caption : known.caption;
+			const caption = scope !== "project" ? KNOWN_LINE_CAPTIONS[key] ?? known.caption : known.caption;
 			return {
 				...known,
 				caption
@@ -15797,7 +15970,7 @@ var SuperworkerUI = (function(exports) {
 		return rowsOfKeys(PROJECT_REVIEW_KEYS, entries, (key) => {
 			const known = KNOWN_CONFIG_ROWS[key];
 			if (known === void 0) return void 0;
-			const caption = scope === "line" ? KNOWN_LINE_CAPTIONS[key] ?? known.caption : known.caption;
+			const caption = scope !== "project" ? KNOWN_LINE_CAPTIONS[key] ?? known.caption : known.caption;
 			return {
 				...known,
 				caption
@@ -15805,7 +15978,7 @@ var SuperworkerUI = (function(exports) {
 		}).map((row) => withGate(row, entries[row.key], entries));
 	}
 	function leftoverRowOf(key, entry, scope) {
-		if (scope === "line") {
+		if (scope !== "project") {
 			const line = KNOWN_LINE_ROWS[key];
 			if (line !== void 0) return rowFor(line, entry);
 			const lineCaption = KNOWN_LINE_CAPTIONS[key];
@@ -15870,7 +16043,30 @@ var SuperworkerUI = (function(exports) {
 							thresholds.push(extraRow);
 						}
 					}
+					if (plugin.routing !== void 0) {
+						const { host, model, onOffline } = plugin.routing;
+						placed.add(host);
+						placed.add(model);
+						placed.add(onOffline);
+						const routeKeys = hasConfiguredHost(entries, host) ? [
+							host,
+							model,
+							onOffline
+						] : [host, model];
+						if (reading.plug.on) for (const routeKey of routeKeys) {
+							const routeEntry = entries[routeKey];
+							if (routeEntry === void 0) continue;
+							const rawRoute = leftoverRowOf(routeKey, routeEntry, scope);
+							const routeRow = reading.plug.gated ? {
+								...rawRoute,
+								gate: { knob: plugin.parent }
+							} : rawRoute;
+							extraRows.push(routeRow);
+							thresholds.push(routeRow);
+						}
+					}
 					kitPlugins.push({
+						pluginId: plugin.id,
 						switchRow,
 						limitRow,
 						...extraRows.length > 0 ? { extraRows } : {}
@@ -15891,6 +16087,7 @@ var SuperworkerUI = (function(exports) {
 				thresholds.push(limitRow);
 			}
 			if (reading.switchKey === "review_auto") acceptance = {
+				pluginId: plugin.id,
 				switchRow,
 				limitRow
 			};
@@ -15921,12 +16118,11 @@ var SuperworkerUI = (function(exports) {
 			}
 		};
 	}
-	function linePageOf(entries) {
-		const scope = "line";
+	function narrowPageOf(scope, entries, takesLayer) {
 		const placed = new Set(LINE_COMMON_KEYS);
-		const common = rowsOfKeys(LINE_COMMON_KEYS, entries, (key) => KNOWN_LINE_ROWS[key]);
-		const kit = kitRowsOf(entries, scope).filter((row) => takesLineLayer(entries[row.key]));
-		const review = reviewRowsOf(entries, scope).filter((row) => takesLineLayer(entries[row.key]));
+		const common = rowsOfKeys(LINE_COMMON_KEYS, entries, (key) => KNOWN_LINE_ROWS[key]).filter((row) => scope === "line" || takesLayer(entries[row.key]));
+		const kit = kitRowsOf(entries, scope).filter((row) => takesLayer(entries[row.key]));
+		const review = reviewRowsOf(entries, scope).filter((row) => takesLayer(entries[row.key]));
 		for (const row of [...kit, ...review]) placed.add(row.key);
 		const rows = [];
 		const thresholds = [];
@@ -15943,7 +16139,7 @@ var SuperworkerUI = (function(exports) {
 					...reading.plug.gated ? { gate: { knob: plugin.parent } } : {}
 				};
 				let limitRow = null;
-				if (!reading.plug.on || reading.limitEntry === void 0 || !takesLineLayer(reading.limitEntry)) placed.add(reading.limitKey);
+				if (!reading.plug.on || reading.limitEntry === void 0 || !takesLayer(reading.limitEntry)) placed.add(reading.limitKey);
 				else {
 					placed.add(reading.limitKey);
 					const rawLimit = pluginLimitRowOf(reading, scope);
@@ -15957,7 +16153,7 @@ var SuperworkerUI = (function(exports) {
 				for (const extraKey of plugin.extras ?? []) {
 					placed.add(extraKey);
 					const extraEntry = entries[extraKey];
-					if (reading.plug.on && extraEntry !== void 0 && takesLineLayer(extraEntry)) {
+					if (reading.plug.on && extraEntry !== void 0 && takesLayer(extraEntry)) {
 						const rawExtra = leftoverRowOf(extraKey, extraEntry, scope);
 						const extraRow = reading.plug.gated ? {
 							...rawExtra,
@@ -15967,7 +16163,30 @@ var SuperworkerUI = (function(exports) {
 						thresholds.push(extraRow);
 					}
 				}
-				if (takesLineLayer(entries[switchKey])) kitPlugins.push({
+				if (plugin.routing !== void 0) {
+					const { host, model, onOffline } = plugin.routing;
+					placed.add(host);
+					placed.add(model);
+					placed.add(onOffline);
+					const routeKeys = hasConfiguredHost(entries, host) ? [
+						host,
+						model,
+						onOffline
+					] : [host, model];
+					if (reading.plug.on) for (const routeKey of routeKeys) {
+						const routeEntry = entries[routeKey];
+						if (routeEntry === void 0 || !takesLayer(routeEntry)) continue;
+						const rawRoute = leftoverRowOf(routeKey, routeEntry, scope);
+						const routeRow = reading.plug.gated ? {
+							...rawRoute,
+							gate: { knob: plugin.parent }
+						} : rawRoute;
+						extraRows.push(routeRow);
+						thresholds.push(routeRow);
+					}
+				}
+				if (takesLayer(entries[switchKey])) kitPlugins.push({
+					pluginId: plugin.id,
 					switchRow,
 					limitRow,
 					...extraRows.length > 0 ? { extraRows } : {}
@@ -15975,7 +16194,7 @@ var SuperworkerUI = (function(exports) {
 				continue;
 			}
 			const switchKey = switchKeyOf(plugin, entries);
-			if (switchKey === null || !takesLineLayer(entries[switchKey])) continue;
+			if (switchKey === null || !takesLayer(entries[switchKey])) continue;
 			const reading = pluginReadingOf(plugin, entries);
 			if (reading === null) continue;
 			placed.add(reading.switchKey);
@@ -15983,18 +16202,19 @@ var SuperworkerUI = (function(exports) {
 			rows.push(switchRow);
 			placed.add(reading.limitKey);
 			let limitRow = null;
-			if (reading.plug.on && reading.limitEntry !== void 0 && takesLineLayer(reading.limitEntry)) {
+			if (reading.plug.on && reading.limitEntry !== void 0 && takesLayer(reading.limitEntry)) {
 				limitRow = pluginLimitRowOf(reading, scope);
 				thresholds.push(limitRow);
 			}
 			if (reading.switchKey === "review_auto") acceptance = {
+				pluginId: plugin.id,
 				switchRow,
 				limitRow
 			};
 		}
 		const leftovers = [];
 		for (const [key, entry] of Object.entries(entries)) {
-			if (placed.has(key) || !takesLineLayer(entry)) continue;
+			if (placed.has(key) || !takesLayer(entry)) continue;
 			placed.add(key);
 			const row = leftoverRowOf(key, entry, scope);
 			rows.push(row);
@@ -16011,7 +16231,13 @@ var SuperworkerUI = (function(exports) {
 			advanced: {
 				rows,
 				thresholds,
-				touched: anyOverridden([
+				touched: anyOverridden(scope === "line" ? [
+					...kit,
+					...review,
+					...rows,
+					...thresholds
+				] : [
+					...common,
 					...kit,
 					...review,
 					...rows,
@@ -16028,8 +16254,16 @@ var SuperworkerUI = (function(exports) {
 			}
 		};
 	}
+	function linePageOf(entries) {
+		return narrowPageOf("line", entries, takesLineLayer);
+	}
+	function nodePageOf(entries) {
+		return narrowPageOf("node", entries, takesNodeLayer);
+	}
 	function configPageOf(scope, entries) {
-		return scope === "line" ? linePageOf(entries) : projectPageOf(entries);
+		if (scope === "line") return linePageOf(entries);
+		if (scope === "node") return nodePageOf(entries);
+		return projectPageOf(entries);
 	}
 	const MODEL_ANTIGRAVITY_CAPTIONS = {
 		"config.row.model.caption": "config.row.model.caption.antigravity",
@@ -16083,9 +16317,21 @@ var SuperworkerUI = (function(exports) {
 		for (const [host, route] of Object.entries(held)) if (typeof route === "string" && route.length > 0) out[host] = route;
 		return out;
 	}
-	function modelHostOf(entries, scope, localHost = "dsh") {
-		if (scope !== "line") return localHost;
-		const held = configText(entries["host"]);
+	function hostKeyOfModelKey(modelKey) {
+		if (modelKey === "model") return "host";
+		if (modelKey.endsWith("_model")) return `${modelKey.slice(0, -6)}_host`;
+		return "host";
+	}
+	function hasConfiguredHost(entries, hostKey) {
+		const held = configText(entries[hostKey]);
+		return held.length > 0 && !unstated(held);
+	}
+	function pluginEventsFor(events, pluginId, scope, line) {
+		return events.filter((event) => event.plugin === pluginId && (scope === "project" || line !== null && event.cycle === line));
+	}
+	function modelHostOf(entries, scope, localHost = "dsh", modelKey = "model") {
+		if (modelKey === "model" && scope === "project") return localHost;
+		const held = configText(entries[hostKeyOfModelKey(modelKey)]);
 		return held.length === 0 || unstated(held) ? localHost : held;
 	}
 	function routeOfHost(entry, host, localHost = "dsh") {
@@ -16099,8 +16345,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function routeStatedOn(entry, scope, host, globalEntry, localHost = "dsh") {
 		if (entry === void 0) return false;
-		const stated = sourceOfHost(entry, host);
-		if (scope === "line" ? stated !== "cycle" : stated !== "project") return false;
+		if (sourceOfHost(entry, host) !== (scope === "node" ? "node" : scope === "line" ? "cycle" : "project")) return false;
 		const held = routeOfHost(entry, host, localHost);
 		if (held.length === 0) return false;
 		if (scope === "project" && globalEntry !== void 0 && routeOfHost(globalEntry, host, localHost) === held) return false;
@@ -19538,6 +19783,748 @@ var SuperworkerUI = (function(exports) {
 		return title ?? id;
 	}
 	//#endregion
+	//#region src/client/shared/config-form.tsx
+	function configLockPrefix(scope, target) {
+		if (scope === "line") return `line:${target ?? ""}:`;
+		if (scope === "node") return `node:${target ?? ""}:`;
+		return "project:";
+	}
+	function configLockKey(scope, target, key) {
+		return `${configLockPrefix(scope, target)}${key}`;
+	}
+	function Rows(props) {
+		const idPrefix = props.wiring.idPrefix ?? "cfg-note";
+		return import_react.createElement(import_react.Fragment, null, props.rows.map((row) => import_react.createElement(Row$1, {
+			key: row.key,
+			row,
+			entry: props.wiring.entries[row.key],
+			entries: props.wiring.entries,
+			globalEntry: props.wiring.globalEntries?.[row.key],
+			routes: props.wiring.routes,
+			host: props.wiring.host,
+			revision: props.wiring.revision,
+			idPrefix,
+			scope: props.wiring.scope,
+			dimmed: props.dimmedOf?.(row),
+			readOnly: props.wiring.readOnly === true,
+			pending: props.wiring.pendingKeys.has(row.key),
+			write: props.wiring.write
+		})));
+	}
+	function Section(props) {
+		return import_react.createElement("section", {
+			className: "superworker-cfgsec",
+			"data-block": props.block
+		}, import_react.createElement("header", { className: "superworker-cfgsechead" }, import_react.createElement("h2", { className: "superworker-cfgsecname" }, props.title), import_react.createElement("span", {
+			className: "superworker-cfgserule",
+			"aria-hidden": "true"
+		})), import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
+			rows: props.rows,
+			wiring: props.wiring
+		})));
+	}
+	function countOverriddenKeys(keys, entries, scope, globalEntries) {
+		let count = 0;
+		for (const key of keys) if (overriddenOn(entries[key], scope, globalEntries?.[key])) count += 1;
+		return count;
+	}
+	function ModuleCard(props) {
+		const t = useT();
+		return import_react.createElement(CollapseCard, {
+			cardClass: "superworker-cfgmod",
+			headClass: "superworker-cfgmod-head",
+			chevronClass: "superworker-cfgmod-chevbtn",
+			bodyClass: "superworker-cfgmod-body",
+			chevronFace: () => import_react.createElement(ChevronMark, { className: "superworker-cfgmod-chevron" }),
+			chevronLabel: props.title,
+			canExpand: props.canExpand,
+			hasBody: props.children !== void 0,
+			lockedClass: " is-collapsed-locked",
+			cardData: { "data-block": props.block },
+			title: import_react.createElement("div", { className: "superworker-cfgmod-title" }, import_react.createElement("span", { className: "superworker-cfgadvname" }, props.title), import_react.createElement("span", { className: "superworker-cfgadvcaption" }, props.desc)),
+			right: import_react.createElement("div", { className: "superworker-cfgmod-end" }, props.overrideCount !== void 0 && props.overrideCount > 0 ? import_react.createElement("span", { className: "superworker-cfgmod-override-pill" }, t("config.section.line.overridden", { count: String(props.overrideCount) })) : null, props.rightControl)
+		}, props.children);
+	}
+	function PluginEventChip(props) {
+		const t = useT();
+		const { event } = props;
+		const action = t(event.kind === "fallback" ? "config.plugin-event.fallback" : "config.plugin-event.skipped");
+		const route = event.kind === "fallback" && event.actualHost !== void 0 ? `${event.targetHost} → ${event.actualHost}` : event.targetHost;
+		return import_react.createElement("span", {
+			className: "superworker-cfgmod-event",
+			"data-kind": event.kind,
+			"data-plugin": event.plugin,
+			"data-cycle": event.cycle
+		}, import_react.createElement("span", { className: "superworker-cfgmod-event-action" }, action), import_react.createElement("span", { className: "superworker-cfgmod-event-host" }, route), event.count > 1 ? import_react.createElement("span", { className: "superworker-cfgmod-event-count" }, `×${String(event.count)}`) : null, props.showCycle ? import_react.createElement("span", { className: "superworker-cfgmod-event-cycle" }, event.cycle) : null, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-cfgmod-event-dismiss",
+			"aria-label": t("config.plugin-event.dismiss"),
+			title: t("config.plugin-event.dismiss"),
+			"aria-disabled": props.dismissing ? true : void 0,
+			"aria-busy": props.dismissing ? true : void 0,
+			onClick: () => {
+				if (props.dismissing) return;
+				props.onDismiss(event.cycle, event.plugin);
+			}
+		}, "×"));
+	}
+	function PluginPairRows(props) {
+		const { pluginId, switchRow, limitRow, extraRows } = props.pair;
+		const subRows = props.wiring.entries[switchRow.key]?.value === "on" ? [...limitRow === null ? [] : [limitRow], ...extraRows ?? []] : [];
+		const events = pluginId === void 0 || props.wiring.scope === "node" ? [] : pluginEventsFor(props.wiring.pluginEvents, pluginId, props.wiring.scope, props.wiring.line);
+		return import_react.createElement("div", { className: "superworker-cfgmod-pair" }, import_react.createElement(Rows, {
+			rows: [switchRow],
+			wiring: props.wiring
+		}), events.length > 0 ? import_react.createElement("div", { className: "superworker-cfgmod-events" }, events.map((event) => import_react.createElement(PluginEventChip, {
+			key: `${event.cycle}:${event.plugin}`,
+			event,
+			showCycle: props.wiring.scope === "project",
+			dismissing: props.wiring.dismissingEvents.has(`${event.cycle}\0${event.plugin}`),
+			onDismiss: props.wiring.onDismissPluginEvent
+		}))) : null, subRows.length > 0 ? import_react.createElement("div", { className: "superworker-cfgmod-inline-sub" }, import_react.createElement(Rows, {
+			rows: subRows,
+			wiring: props.wiring
+		})) : null);
+	}
+	function ModulesSection(props) {
+		const t = useT();
+		const { modules } = props.page;
+		const { entries, scope, globalEntries, pendingKeys, write } = props.wiring;
+		const readOnly = props.wiring.readOnly === true;
+		const hasKit = modules.kitSwitch !== null || modules.kitKnobs.length > 0 || modules.kitPlugins.length > 0;
+		const hasReview = modules.reviewRows.length > 0 || modules.acceptance !== null;
+		const hasGeneral = modules.generalRows.length > 0;
+		if (!hasKit && !hasReview && !hasGeneral) return null;
+		const kitSwitch = modules.kitSwitch;
+		const kitEntry = kitSwitch === null ? void 0 : entries[kitSwitch.key];
+		const kitOn = kitEntry === void 0 || kitEntry.value === "on";
+		const kitOverridden = kitSwitch !== null && overriddenOn(kitEntry, scope, globalEntries?.[kitSwitch.key]);
+		const kitBodyCount = modules.kitKnobs.length + modules.kitPlugins.length;
+		const kitKeys = [
+			...kitSwitch ? [kitSwitch.key] : [],
+			...modules.kitKnobs.map((row) => row.key),
+			...modules.kitPlugins.flatMap((pair) => [
+				pair.switchRow.key,
+				...pair.limitRow ? [pair.limitRow.key] : [],
+				...(pair.extraRows ?? []).map((row) => row.key)
+			])
+		];
+		const kitOverrideCount = scope !== "project" ? countOverriddenKeys(kitKeys, entries, scope, globalEntries) : 0;
+		const reviewKeys = [...modules.reviewRows.map((row) => row.key), ...modules.acceptance ? modules.acceptance.limitRow ? [modules.acceptance.switchRow.key, modules.acceptance.limitRow.key] : [modules.acceptance.switchRow.key] : []];
+		const reviewOverrideCount = scope !== "project" ? countOverriddenKeys(reviewKeys, entries, scope, globalEntries) : 0;
+		const roundsZero = entries["node_review_rounds"]?.value === "0";
+		const noteIdPrefix = props.wiring.idPrefix ?? "cfg-note";
+		return import_react.createElement("section", {
+			className: "superworker-cfgsec",
+			"data-block": "modules"
+		}, import_react.createElement("header", { className: "superworker-cfgsechead" }, import_react.createElement("h2", { className: "superworker-cfgsecname" }, t(scope === "line" ? "config.section.line.modules" : "config.section.modules")), import_react.createElement("span", {
+			className: "superworker-cfgserule",
+			"aria-hidden": "true"
+		})), import_react.createElement("div", { className: "superworker-cfgmods" }, hasKit ? import_react.createElement(ModuleCard, {
+			block: "kit",
+			title: t("config.section.kit"),
+			desc: t("config.section.kit.desc"),
+			canExpand: kitOn && kitBodyCount > 0,
+			overrideCount: kitOverrideCount,
+			rightControl: kitSwitch === null ? void 0 : import_react.createElement("div", { className: "superworker-cfgmod-kitctrl" }, kitOverridden && !readOnly ? import_react.createElement("button", {
+				type: "button",
+				className: "superworker-cfgreset",
+				"aria-disabled": pendingKeys.has(kitSwitch.key) ? true : void 0,
+				"aria-busy": pendingKeys.has(kitSwitch.key) ? true : void 0,
+				onClick: () => write(kitSwitch.key, null)
+			}, t(scope === "project" ? "config.action.reset" : "config.action.inherit")) : null, readOnly ? import_react.createElement("fieldset", {
+				className: "superworker-cfggate",
+				disabled: true
+			}, import_react.createElement(Toggle, {
+				row: kitSwitch,
+				entry: kitEntry,
+				noteId: `${noteIdPrefix}-${kitSwitch.key}`,
+				pending: false,
+				write
+			})) : import_react.createElement(Toggle, {
+				row: kitSwitch,
+				entry: kitEntry,
+				noteId: `${noteIdPrefix}-${kitSwitch.key}`,
+				pending: pendingKeys.has(kitSwitch.key),
+				write
+			}))
+		}, modules.kitKnobs.length > 0 ? import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
+			rows: modules.kitKnobs,
+			wiring: props.wiring
+		})) : null, modules.kitPlugins.map((pair) => import_react.createElement(PluginPairRows, {
+			key: pair.switchRow.key,
+			pair,
+			wiring: props.wiring
+		}))) : null, hasReview ? import_react.createElement(ModuleCard, {
+			block: "review",
+			title: t("config.section.node-review"),
+			desc: t("config.section.node-review.desc"),
+			canExpand: true,
+			overrideCount: reviewOverrideCount
+		}, modules.reviewRows.length > 0 ? import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
+			rows: modules.reviewRows,
+			wiring: props.wiring,
+			dimmedOf: (row) => row.key === "on_review_limit" && roundsZero
+		})) : null, modules.acceptance === null ? null : import_react.createElement(PluginPairRows, {
+			pair: modules.acceptance,
+			wiring: props.wiring
+		})) : null, hasGeneral ? import_react.createElement(ModuleCard, {
+			block: "general",
+			title: t("config.section.general"),
+			desc: t("config.section.general.desc"),
+			canExpand: true
+		}, import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
+			rows: modules.generalRows,
+			wiring: props.wiring
+		}))) : null));
+	}
+	function Row$1(props) {
+		const t = useT();
+		const { row, entry, scope, readOnly } = props;
+		const localHost = props.host;
+		const noteId = `${props.idPrefix}-${row.key}`;
+		const words = rowWords(t, row, localHost);
+		const modelHost = row.kind === "model" ? modelHostOf(props.entries, scope, localHost, row.key) : localHost;
+		const overridden = row.kind === "model" ? routeStatedOn(entry, scope, modelHost, props.globalEntry, localHost) : overriddenOn(entry, scope, props.globalEntry);
+		const gate = row.gate;
+		const disabled = readOnly || gate !== void 0 || props.dimmed === true;
+		const nameClass = overridden ? " is-override" : "";
+		const pending = readOnly ? false : props.pending;
+		const offerRoutes = row.kind === "model" && routesOfferableFor(modelHost, localHost) && props.routes.length > 0;
+		const write = readOnly ? () => void 0 : props.write;
+		const control = import_react.createElement(import_react.Fragment, null, row.kind === "pick" ? import_react.createElement(Pick, {
+			row,
+			entry,
+			noteId,
+			pending,
+			write
+		}) : row.kind === "num" ? import_react.createElement(NumberBox, {
+			row,
+			entry,
+			noteId,
+			revision: props.revision,
+			scope,
+			overridden,
+			pending,
+			write
+		}) : row.kind === "toggle" ? import_react.createElement(Toggle, {
+			row,
+			entry,
+			noteId,
+			pending,
+			write
+		}) : offerRoutes ? import_react.createElement(ModelPick, {
+			row,
+			entry,
+			host: modelHost,
+			localHost,
+			routes: props.routes,
+			noteId,
+			scope,
+			overridden,
+			pending,
+			write
+		}) : row.kind === "model" ? import_react.createElement(ModelText, {
+			row,
+			entry,
+			host: modelHost,
+			localHost,
+			noteId,
+			overridden,
+			pending,
+			write
+		}) : import_react.createElement(TextBox, {
+			row,
+			entry,
+			noteId,
+			revision: props.revision,
+			overridden,
+			pending,
+			write
+		}));
+		return import_react.createElement("div", {
+			className: `superworker-cfgrow${disabled ? " is-gated" : ""}${pending ? " is-pending" : ""}`,
+			"data-key": row.key,
+			"data-override": overridden ? "" : void 0,
+			"aria-busy": pending ? true : void 0
+		}, import_react.createElement("div", { className: "superworker-cfgrowname" }, import_react.createElement("span", { className: "superworker-cfgrowlabel" }, import_react.createElement("span", {
+			className: `superworker-setlabel${nameClass}`,
+			title: row.name === null ? void 0 : row.key
+		}, words.name), gate === void 0 ? null : import_react.createElement("span", { className: "superworker-cfgrownote" }, t("config.dep.hint", { knob: gate.knob }))), import_react.createElement("span", {
+			className: "superworker-setcaption",
+			id: noteId
+		}, words.caption)), import_react.createElement("div", { className: "superworker-cfgrowvalue" }, overridden && !readOnly ? import_react.createElement("button", {
+			type: "button",
+			className: "superworker-cfgreset",
+			"aria-disabled": pending ? true : void 0,
+			"aria-busy": pending ? true : void 0,
+			onClick: () => write(row.key, null, row.kind === "model" ? modelHost : void 0)
+		}, t(scope === "project" ? "config.action.reset" : "config.action.inherit")) : null, !disabled ? control : import_react.createElement("fieldset", {
+			className: "superworker-cfggate",
+			disabled: true
+		}, control)));
+	}
+	function Pick(props) {
+		const t = useT();
+		const pick = pickState(props.entry, props.row.options ?? []);
+		return import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("select", {
+			"aria-label": rowWords(t, props.row).name,
+			"aria-describedby": props.noteId,
+			"aria-disabled": props.pending ? true : void 0,
+			"aria-busy": props.pending ? true : void 0,
+			value: pick.value,
+			onChange: (event) => {
+				if (props.pending) return;
+				if (event.target.value === pick.value) return;
+				props.write(props.row.key, event.target.value);
+			}
+		}, pick.value === "" ? import_react.createElement("option", {
+			value: "",
+			hidden: true
+		}) : null, (props.row.options ?? []).map((option) => import_react.createElement("option", {
+			key: option,
+			value: option
+		}, localizedConfigOption(t, props.row.key, option))), pick.extra === null ? null : import_react.createElement("option", { value: pick.extra }, pick.extra)));
+	}
+	function ModelPick(props) {
+		const t = useT();
+		const held = routeState(props.entry, props.routes, props.host, props.localHost);
+		const groups = routeGroupsOf(props.routes);
+		const emptyWord = props.scope === "node" ? "config.node.model.inherit" : props.scope === "line" ? "config.model.inherit" : "config.model.host-default";
+		return import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("select", {
+			"aria-label": rowWords(t, props.row).name,
+			"aria-describedby": props.noteId,
+			"aria-disabled": props.pending ? true : void 0,
+			"aria-busy": props.pending ? true : void 0,
+			value: held.value,
+			onChange: (event) => {
+				if (props.pending) return;
+				const next = event.target.value;
+				if (next === "") {
+					if (props.overridden) props.write(props.row.key, null, props.host);
+					return;
+				}
+				if (next === held.value) return;
+				props.write(props.row.key, withRouteOfHost(props.host, next));
+			}
+		}, import_react.createElement("option", { value: "" }, t(emptyWord)), held.extra === null ? null : import_react.createElement("option", { value: held.extra }, held.extra), groups.map((group) => import_react.createElement("optgroup", {
+			key: group.provider,
+			label: group.name
+		}, group.models.map((model) => import_react.createElement("option", {
+			key: model.value,
+			value: model.value
+		}, model.name))))));
+	}
+	function ModelText(props) {
+		const t = useT();
+		const held = routeOfHost(props.entry, props.host, props.localHost);
+		const [draft, setDraft] = import_react.useState(null);
+		import_react.useEffect(() => setDraft(null), [held]);
+		const value = draft ?? held;
+		const commit = () => {
+			if (props.pending) return;
+			if (draft === null) return;
+			setDraft(null);
+			if (draft === held) return;
+			props.write(props.row.key, draft.length === 0 ? null : withRouteOfHost(props.host, draft), draft.length === 0 ? props.host : void 0);
+		};
+		return import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("input", {
+			type: "text",
+			className: "superworker-textbox",
+			"aria-label": rowWords(t, props.row).name,
+			"aria-describedby": props.noteId,
+			"aria-disabled": props.pending ? true : void 0,
+			"aria-busy": props.pending ? true : void 0,
+			value,
+			placeholder: props.host,
+			onChange: (event) => setDraft(event.target.value),
+			onBlur: commit,
+			onKeyDown: (event) => {
+				if (event.key === "Enter") commit();
+			}
+		}));
+	}
+	function NumberBox(props) {
+		const t = useT();
+		const held = configText(props.entry);
+		const numeric = held.length > 0 && Number.isFinite(Number(held));
+		const floor = props.row.min ?? 1;
+		if (props.row.modeCount === true) return import_react.createElement(CountModeInput, {
+			held,
+			floor,
+			fixedWord: t(props.row.fixedWord ?? "config.count.fixed"),
+			lineInherit: props.scope !== "project",
+			label: rowWords(t, props.row).name,
+			describedBy: props.noteId,
+			revision: props.revision,
+			pending: props.pending,
+			write: (value) => {
+				if (value === null) {
+					if (props.overridden) props.write(props.row.key, null);
+					return;
+				}
+				props.write(props.row.key, value);
+			}
+		});
+		const inherits = props.scope !== "project" && props.row.plug !== void 0;
+		return import_react.createElement(CommitNumberInput, {
+			held,
+			unset: !numeric,
+			min: floor,
+			stepper: !PLAIN_NUM_KEYS.includes(props.row.key),
+			placeholder: inherits ? t("config.threshold.inherit") : void 0,
+			label: rowWords(t, props.row).name,
+			describedBy: props.noteId,
+			revision: props.revision,
+			pending: props.pending,
+			onCommit: (typed) => {
+				if (props.pending) return true;
+				return wholeCountCommit({
+					typed,
+					held,
+					floor,
+					empty: () => {
+						if (!props.overridden) return false;
+						props.write(props.row.key, null);
+						return true;
+					},
+					write: (value) => props.write(props.row.key, value)
+				});
+			}
+		});
+	}
+	function TextBox(props) {
+		const t = useT();
+		const held = configText(props.entry);
+		const unset = held.length === 0 || held === "-";
+		return import_react.createElement(CommitNumberInput, {
+			type: "text",
+			spellCheck: false,
+			className: "superworker-cfgtext",
+			held: unset ? "" : held,
+			unset,
+			label: rowWords(t, props.row).name,
+			describedBy: props.noteId,
+			revision: props.revision,
+			pending: props.pending,
+			onCommit: (typed) => {
+				if (props.pending) return true;
+				if (typed.length === 0) {
+					if (unset || !props.overridden) return false;
+					props.write(props.row.key, null);
+					return true;
+				}
+				if (typed === held) return true;
+				props.write(props.row.key, typed);
+				return true;
+			}
+		});
+	}
+	function Toggle(props) {
+		const t = useT();
+		const on = configText(props.entry) === "on";
+		return import_react.createElement("button", {
+			type: "button",
+			className: "superworker-cfgswitch",
+			role: "switch",
+			"aria-checked": on,
+			"aria-label": rowWords(t, props.row).name,
+			"aria-describedby": props.noteId,
+			"aria-disabled": props.pending ? true : void 0,
+			"aria-busy": props.pending ? true : void 0,
+			onClick: () => {
+				if (props.pending) return;
+				props.write(props.row.key, on ? "off" : "on");
+			}
+		}, import_react.createElement("span", { className: "superworker-cfgswthumb" }));
+	}
+	//#endregion
+	//#region src/client/shared/write-locks.ts
+	function useWriteReadback(locks) {
+		const epoch = import_react.useRef(0);
+		const waiting = import_react.useRef(new Map());
+		const matching = import_react.useRef(new Map());
+		const arm = import_react.useCallback((token, prefix) => {
+			epoch.current += 1;
+			if (locks.active(token)) waiting.current.set(token, {
+				prefix,
+				epoch: epoch.current
+			});
+		}, [locks.active]);
+		const armMatch = import_react.useCallback((token, matches) => {
+			if (locks.active(token)) matching.current.set(token, matches);
+		}, [locks.active]);
+		const startedAt = import_react.useCallback(() => epoch.current, []);
+		const settle = import_react.useCallback((prefix, started) => {
+			for (const [token, wait] of [...waiting.current]) {
+				if (wait.prefix !== prefix || wait.epoch > started) continue;
+				waiting.current.delete(token);
+				locks.release(token);
+			}
+		}, [locks.release]);
+		const settleMatches = import_react.useCallback(() => {
+			for (const [token, matches] of [...matching.current]) {
+				if (!locks.active(token) || !matches()) continue;
+				matching.current.delete(token);
+				locks.release(token);
+			}
+		}, [locks.active, locks.release]);
+		const forget = import_react.useCallback((token) => {
+			waiting.current.delete(token);
+			matching.current.delete(token);
+		}, []);
+		return import_react.useMemo(() => ({
+			arm,
+			armMatch,
+			startedAt,
+			settle,
+			settleMatches,
+			forget
+		}), [
+			arm,
+			armMatch,
+			startedAt,
+			settle,
+			settleMatches,
+			forget
+		]);
+	}
+	function useWriteLocks() {
+		const records = import_react.useRef(new Map());
+		const nextToken = import_react.useRef(0);
+		const alive = import_react.useRef(true);
+		const [pending, setPending] = import_react.useState(() => new Set());
+		const publish = import_react.useCallback(() => {
+			if (!alive.current) return;
+			const keys = new Set();
+			for (const record of records.current.values()) for (const key of record.keys) keys.add(key);
+			setPending(keys);
+		}, []);
+		const release = import_react.useCallback((token) => {
+			const record = records.current.get(token);
+			if (record === void 0) return;
+			records.current.delete(token);
+			clearTimeout(record.timer);
+			publish();
+		}, [publish]);
+		const start = import_react.useCallback((keys, onTimeout) => {
+			const wanted = [...new Set(keys)];
+			if (wanted.length === 0) return null;
+			for (const record of records.current.values()) for (const key of wanted) if (record.keys.has(key)) return null;
+			const token = nextToken.current + 1;
+			nextToken.current = token;
+			const timer = setTimeout(() => {
+				if (!records.current.has(token)) return;
+				release(token);
+				onTimeout();
+			}, WRITE_SETTLE_TIMEOUT_MS);
+			records.current.set(token, {
+				keys: new Set(wanted),
+				timer
+			});
+			publish();
+			return token;
+		}, [publish, release]);
+		import_react.useEffect(() => {
+			alive.current = true;
+			return () => {
+				alive.current = false;
+				for (const record of records.current.values()) clearTimeout(record.timer);
+				records.current.clear();
+			};
+		}, []);
+		return {
+			pending,
+			start,
+			release,
+			active: import_react.useCallback((token) => records.current.has(token), []),
+			has: import_react.useCallback((key) => {
+				for (const record of records.current.values()) if (record.keys.has(key)) return true;
+				return false;
+			}, [])
+		};
+	}
+	//#endregion
+	//#region src/client/views/node-inspector.tsx
+	const EMPTY_DISMISS = () => void 0;
+	const EMPTY_EVENTS$1 = [];
+	const EMPTY_DISMISSING = new Set();
+	function NodeInspector(props) {
+		const { port, sessionId, workspaceRoot, node, open, onToggle, onRefresh, onNote } = props;
+		const panelHost = props.host ?? "dsh";
+		const t = useT();
+		const readOnly = node.state === "completed";
+		const locks = useWriteLocks();
+		const readback = useWriteReadback(locks);
+		const [nodeLoad, setNodeLoad] = import_react.useState(null);
+		const [revision, setRevision] = import_react.useState(0);
+		const prefix = configLockPrefix("node", node.id);
+		const pendingKeys = import_react.useMemo(() => {
+			const out = new Set();
+			for (const key of locks.pending) if (key.startsWith(prefix)) out.add(key.slice(prefix.length));
+			return out;
+		}, [locks.pending, prefix]);
+		const speak = import_react.useRef(onNote);
+		import_react.useEffect(() => {
+			speak.current = onNote;
+		}, [onNote]);
+		const note = import_react.useCallback((next) => {
+			speak.current(next);
+		}, []);
+		const said = import_react.useRef(null);
+		import_react.useEffect(() => {
+			if (!open || sessionId.length === 0) return void 0;
+			let live = true;
+			const startedAt = readback.startedAt();
+			port.readNodeConfig(sessionId, workspaceRoot, node.id).then((reading) => {
+				if (!live) return;
+				setNodeLoad({
+					nodeId: node.id,
+					load: {
+						phase: "ok",
+						reading
+					}
+				});
+				if (reading.ok) {
+					readback.settle(prefix, startedAt);
+					const held = said.current;
+					if (held !== null && held.who === "read") {
+						said.current = null;
+						note((onLine) => onLine === held.note ? null : onLine);
+					}
+				} else {
+					said.current = {
+						who: "read",
+						note: {
+							kind: "failure",
+							failure: reading.refusal ?? { code: "config-unreadable" }
+						}
+					};
+					note(said.current.note);
+				}
+			}, (error) => {
+				if (!live) return;
+				setNodeLoad({
+					nodeId: node.id,
+					load: {
+						phase: "failed",
+						failure: failureOf(error)
+					}
+				});
+			});
+			return () => {
+				live = false;
+			};
+		}, [
+			open,
+			sessionId,
+			workspaceRoot,
+			node.id,
+			port,
+			revision,
+			prefix,
+			readback,
+			note
+		]);
+		const afterWrite = import_react.useCallback((left) => {
+			if (left === null) {
+				const held = said.current;
+				said.current = null;
+				if (held !== null) note((onLine) => onLine === held.note ? null : onLine);
+				return;
+			}
+			said.current = left.kind === "failure" ? {
+				who: "write",
+				note: left
+			} : null;
+			note(left);
+		}, [note]);
+		const send = import_react.useCallback((write, lockKeys) => {
+			let token = null;
+			token = locks.start(lockKeys, () => {
+				if (token !== null) readback.forget(token);
+				afterWrite({
+					kind: "failure",
+					failure: { code: "config-write-failed" }
+				});
+			});
+			if (token === null) return;
+			writeToNote(write, {
+				note: afterWrite,
+				after: (landed) => {
+					if (landed) {
+						readback.arm(token, prefix);
+						onRefresh();
+					} else locks.release(token);
+					setRevision((round) => round + 1);
+				}
+			});
+		}, [
+			afterWrite,
+			locks.release,
+			locks.start,
+			onRefresh,
+			prefix,
+			readback
+		]);
+		const writeNode = import_react.useCallback((key, value, host) => {
+			if (readOnly) return;
+			send(() => value === null ? port.unsetNodeConfig(sessionId, workspaceRoot, node.id, key, host ?? "") : port.setNodeConfig(sessionId, workspaceRoot, node.id, key, value), [configLockKey("node", node.id, key)]);
+		}, [
+			readOnly,
+			send,
+			port,
+			sessionId,
+			workspaceRoot,
+			node.id
+		]);
+		const reading = nodeLoad !== null && nodeLoad.nodeId === node.id && nodeLoad.load.phase === "ok" && nodeLoad.load.reading.ok ? nodeLoad.load.reading : null;
+		const page = reading === null ? null : configPageOf("node", reading.entries);
+		const wiring = reading === null ? null : {
+			entries: reading.entries,
+			routes: reading.routes ?? [],
+			host: panelHost,
+			revision,
+			scope: "node",
+			line: null,
+			pendingKeys,
+			write: writeNode,
+			pluginEvents: EMPTY_EVENTS$1,
+			dismissingEvents: EMPTY_DISMISSING,
+			onDismissPluginEvent: EMPTY_DISMISS,
+			idPrefix: `node-cfg-${node.id}`,
+			readOnly
+		};
+		return import_react.createElement("aside", {
+			className: `superworker-inspector${open ? " is-open" : ""}${readOnly ? " is-readonly" : ""}`,
+			"data-node-id": node.id,
+			"aria-label": t("config.node.inspector.title")
+		}, import_react.createElement("div", { className: "superworker-inspector-head" }, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-inspector-toggle",
+			"aria-expanded": open,
+			"aria-label": t(open ? "config.node.inspector.collapse" : "config.node.inspector.open"),
+			title: nodeHover(node),
+			onClick: onToggle
+		}, import_react.createElement(ChevronMark, { className: "superworker-inspector-chevron" }), import_react.createElement("span", { className: "superworker-inspector-name" }, nodeName(node)), props.hasOverride ? import_react.createElement("span", {
+			className: "superworker-mnode-override",
+			title: t("config.node.override.badge"),
+			"aria-label": t("config.node.override.badge")
+		}) : null, readOnly ? import_react.createElement("span", { className: "superworker-inspector-ro" }, t("config.node.inspector.readonly")) : null)), open ? import_react.createElement("div", {
+			className: "superworker-inspector-body",
+			role: "region",
+			"aria-label": t("config.node.inspector.title")
+		}, page === null || wiring === null ? null : import_react.createElement(import_react.Fragment, null, page.common.length > 0 ? import_react.createElement(Section, {
+			block: "common",
+			title: t("config.section.common"),
+			rows: page.common,
+			wiring
+		}) : null, import_react.createElement(ModulesSection, {
+			page,
+			wiring
+		}))) : null);
+	}
+	//#endregion
 	//#region src/client/views/map.tsx
 	const FALLBACK = {
 		w: 1280,
@@ -19571,7 +20558,7 @@ var SuperworkerUI = (function(exports) {
 	const HOLD_SLOP = 8;
 	const PRESS_MS = 400;
 	const PAIR_SLOP = 8;
-	const OWN_LAYER = ".superworker-tools, .superworker-lens, .superworker-readout";
+	const OWN_LAYER = ".superworker-tools, .superworker-lens, .superworker-readout, .superworker-inspector";
 	function onOwnLayer(target) {
 		const element = target;
 		return element !== null && typeof element.closest === "function" && element.closest(OWN_LAYER) !== null;
@@ -19600,6 +20587,7 @@ var SuperworkerUI = (function(exports) {
 		const [grabbing, setGrabbing] = import_react.useState(false);
 		const [focusId, setFocusId] = import_react.useState(null);
 		const [setDown, setSetDown] = import_react.useState(false);
+		const [inspectorOpen, setInspectorOpen] = import_react.useState(false);
 		const [lensOpen, setLensOpen] = import_react.useState(false);
 		const holding = import_react.useRef(null);
 		const [holdId, setHoldId] = import_react.useState(null);
@@ -19648,6 +20636,7 @@ var SuperworkerUI = (function(exports) {
 			setSetDown(false);
 			setFocusId(asked.id);
 			setMode("focus");
+			if (asked.inspect === true) setInspectorOpen(true);
 			if (drawn.some((node) => node.id === asked.id)) return;
 			if (props.project === null || props.project.nodeById[asked.id] === void 0) return;
 			props.onLens("all");
@@ -20125,7 +21114,8 @@ var SuperworkerUI = (function(exports) {
 		};
 		const lod = lodOf(camera.s);
 		const focusNode = focusId === null || props.project === null ? null : props.project.nodeById[focusId] ?? null;
-		const readoutShown = focusNode !== null && lod !== "dot";
+		const canInspect = focusNode !== null && props.port !== void 0 && props.sessionId !== void 0 && props.sessionId.length > 0 && props.onNote !== void 0;
+		const readoutShown = focusNode !== null && lod !== "dot" && !(canInspect && inspectorOpen);
 		const wires = edges.filter((edge) => placement.pos[edge.from] !== void 0 && placement.pos[edge.to] !== void 0).map((edge) => {
 			const target = readingById.get(edge.to);
 			const state = target === void 0 ? null : wireStateOf(target, props.relayFaults?.[edge.to] !== void 0);
@@ -20243,6 +21233,7 @@ var SuperworkerUI = (function(exports) {
 				focused: node.id === focusId,
 				held: node.id === holdId,
 				launched: node.id === launchId,
+				hasOverride: props.nodeConfigs?.has(node.id) ?? false,
 				go: props.go,
 				at: project.at,
 				t,
@@ -20317,7 +21308,18 @@ var SuperworkerUI = (function(exports) {
 		}, import_react.createElement("svg", {
 			viewBox: "0 0 15 15",
 			"aria-hidden": "true"
-		}, import_react.createElement("path", { d: "M2.8 7.6a4.8 4.8 0 1 1 1.5 3.4" }), import_react.createElement("path", { d: "M2.8 3.6v4h4" })))), import_react.createElement("div", {
+		}, import_react.createElement("path", { d: "M2.8 7.6a4.8 4.8 0 1 1 1.5 3.4" }), import_react.createElement("path", { d: "M2.8 3.6v4h4" })))), canInspect && focusNode !== null ? import_react.createElement(NodeInspector, {
+			port: props.port,
+			sessionId: props.sessionId,
+			workspaceRoot: props.workspaceRoot ?? "",
+			host: props.host,
+			node: focusNode,
+			hasOverride: props.nodeConfigs?.has(focusNode.id) ?? false,
+			open: inspectorOpen,
+			onToggle: () => setInspectorOpen((value) => !value),
+			onRefresh: props.onRefresh,
+			onNote: props.onNote
+		}) : null, import_react.createElement("div", {
 			className: "superworker-readout",
 			hidden: !readoutShown,
 			"aria-live": "polite"
@@ -20374,7 +21376,11 @@ var SuperworkerUI = (function(exports) {
 			node,
 			at: props.at,
 			dead: props.dead
-		})), import_react.createElement("span", { className: "superworker-mtitle" }, nodeName(node)), import_react.createElement("span", { className: "superworker-mmeta" }, hand ? import_react.createElement(OwnerTag, {
+		})), import_react.createElement("span", { className: "superworker-mtitle" }, nodeName(node)), props.hasOverride ? import_react.createElement("span", {
+			className: "superworker-mnode-override",
+			title: t("config.node.override.badge"),
+			"aria-label": t("config.node.override.badge")
+		}) : null, import_react.createElement("span", { className: "superworker-mmeta" }, hand ? import_react.createElement(OwnerTag, {
 			owners,
 			onSpot: (cycle) => props.onSpotCycle(cycle),
 			onPick: (cycle) => props.onPickCycle(cycle)
@@ -20491,7 +21497,9 @@ var SuperworkerUI = (function(exports) {
 			relayFaults: props.relayFaults,
 			openingNode: props.openingNode,
 			onOpenNode: props.onOpenNode,
-			onTopology: props.onTopology
+			onTopology: props.onTopology,
+			nodeConfigs: props.nodeConfigs,
+			onInspectNode: props.onInspectNode
 		})));
 	}
 	function DetailSection(props) {
@@ -20514,7 +21522,7 @@ var SuperworkerUI = (function(exports) {
 				title: t("detail.map"),
 				onClick: () => props.onTopology(cycle.id)
 			}, t("detail.map"))
-		}, group.nodes.map((node) => import_react.createElement(Row$1, {
+		}, group.nodes.map((node) => import_react.createElement(Row, {
 			key: node.id,
 			node,
 			at: props.at,
@@ -20522,10 +21530,12 @@ var SuperworkerUI = (function(exports) {
 			stranded: props.stranded,
 			relayFaults: props.relayFaults,
 			openingNode: props.openingNode,
-			onOpenNode: props.onOpenNode
+			onOpenNode: props.onOpenNode,
+			hasOverride: props.nodeConfigs?.has(node.id) ?? false,
+			onInspectNode: props.onInspectNode
 		})));
 	}
-	function Row$1(props) {
+	function Row(props) {
 		const t = useT();
 		const { node, at } = props;
 		const target = props.go === null ? null : props.go.targetOf(node);
@@ -20564,7 +21574,25 @@ var SuperworkerUI = (function(exports) {
 		}), import_react.createElement(FaultChip, {
 			fault,
 			at
-		}), import_react.createElement(DepsChip, { node }), node.ready && cycle !== null ? import_react.createElement("button", {
+		}), import_react.createElement(DepsChip, { node }), props.hasOverride ? import_react.createElement("button", {
+			type: "button",
+			className: "superworker-detail-override",
+			title: t("config.node.override.badge"),
+			"aria-label": t("config.node.override.badge"),
+			onClick: (event) => {
+				event.stopPropagation();
+				props.onInspectNode?.(node.id);
+			}
+		}) : props.onInspectNode !== void 0 ? import_react.createElement("button", {
+			type: "button",
+			className: "superworker-mini superworker-detail-inspect",
+			"aria-label": `${t("config.node.inspector.open")} ${nodeName(node)}`,
+			title: t("config.node.inspector.open"),
+			onClick: (event) => {
+				event.stopPropagation();
+				props.onInspectNode?.(node.id);
+			}
+		}, t("config.node.inspector.title")) : null, node.ready && cycle !== null ? import_react.createElement("button", {
 			type: "button",
 			className: "superworker-mini",
 			disabled: props.openingNode === node.id,
@@ -20769,7 +21797,13 @@ var SuperworkerUI = (function(exports) {
 			onFocusCycle: pickCycle,
 			spotlight,
 			onSpotlight: setSpotlight,
-			focusJump: props.jump
+			focusJump: props.jump,
+			nodeConfigs: props.nodeConfigs,
+			port: props.port,
+			sessionId: props.sessionId,
+			workspaceRoot: props.workspaceRoot,
+			host: props.host,
+			onNote: props.onNote
 		}), project === null ? null : import_react.createElement(MilestonesBody, {
 			project,
 			go: props.go,
@@ -20783,7 +21817,9 @@ var SuperworkerUI = (function(exports) {
 			relayFaults: props.relayFaults,
 			openingNode: props.openingNode,
 			onOpenNode: props.onOpenNode,
-			onTopology: props.onTopology
+			onTopology: props.onTopology,
+			nodeConfigs: props.nodeConfigs,
+			onInspectNode: props.onInspectNode
 		}));
 	}
 	//#endregion
@@ -21104,112 +22140,6 @@ var SuperworkerUI = (function(exports) {
 				"aria-hidden": "true"
 			}, import_react.createElement(PresetBadgeIcon, { option })), import_react.createElement("span", { className: "superworker-settings-preset-name" }, titleOf(option))), import_react.createElement("span", { className: "superworker-settings-preset-desc" }, t(`settings.preset.option.${option}.desc`)));
 		})), confirmBar);
-	}
-	//#endregion
-	//#region src/client/shared/write-locks.ts
-	function useWriteReadback(locks) {
-		const epoch = import_react.useRef(0);
-		const waiting = import_react.useRef(new Map());
-		const matching = import_react.useRef(new Map());
-		const arm = import_react.useCallback((token, prefix) => {
-			epoch.current += 1;
-			if (locks.active(token)) waiting.current.set(token, {
-				prefix,
-				epoch: epoch.current
-			});
-		}, [locks.active]);
-		const armMatch = import_react.useCallback((token, matches) => {
-			if (locks.active(token)) matching.current.set(token, matches);
-		}, [locks.active]);
-		const startedAt = import_react.useCallback(() => epoch.current, []);
-		const settle = import_react.useCallback((prefix, started) => {
-			for (const [token, wait] of [...waiting.current]) {
-				if (wait.prefix !== prefix || wait.epoch > started) continue;
-				waiting.current.delete(token);
-				locks.release(token);
-			}
-		}, [locks.release]);
-		const settleMatches = import_react.useCallback(() => {
-			for (const [token, matches] of [...matching.current]) {
-				if (!locks.active(token) || !matches()) continue;
-				matching.current.delete(token);
-				locks.release(token);
-			}
-		}, [locks.active, locks.release]);
-		const forget = import_react.useCallback((token) => {
-			waiting.current.delete(token);
-			matching.current.delete(token);
-		}, []);
-		return import_react.useMemo(() => ({
-			arm,
-			armMatch,
-			startedAt,
-			settle,
-			settleMatches,
-			forget
-		}), [
-			arm,
-			armMatch,
-			startedAt,
-			settle,
-			settleMatches,
-			forget
-		]);
-	}
-	function useWriteLocks() {
-		const records = import_react.useRef(new Map());
-		const nextToken = import_react.useRef(0);
-		const alive = import_react.useRef(true);
-		const [pending, setPending] = import_react.useState(() => new Set());
-		const publish = import_react.useCallback(() => {
-			if (!alive.current) return;
-			const keys = new Set();
-			for (const record of records.current.values()) for (const key of record.keys) keys.add(key);
-			setPending(keys);
-		}, []);
-		const release = import_react.useCallback((token) => {
-			const record = records.current.get(token);
-			if (record === void 0) return;
-			records.current.delete(token);
-			clearTimeout(record.timer);
-			publish();
-		}, [publish]);
-		const start = import_react.useCallback((keys, onTimeout) => {
-			const wanted = [...new Set(keys)];
-			if (wanted.length === 0) return null;
-			for (const record of records.current.values()) for (const key of wanted) if (record.keys.has(key)) return null;
-			const token = nextToken.current + 1;
-			nextToken.current = token;
-			const timer = setTimeout(() => {
-				if (!records.current.has(token)) return;
-				release(token);
-				onTimeout();
-			}, WRITE_SETTLE_TIMEOUT_MS);
-			records.current.set(token, {
-				keys: new Set(wanted),
-				timer
-			});
-			publish();
-			return token;
-		}, [publish, release]);
-		import_react.useEffect(() => {
-			alive.current = true;
-			return () => {
-				alive.current = false;
-				for (const record of records.current.values()) clearTimeout(record.timer);
-				records.current.clear();
-			};
-		}, []);
-		return {
-			pending,
-			start,
-			release,
-			active: import_react.useCallback((token) => records.current.has(token), []),
-			has: import_react.useCallback((key) => {
-				for (const record of records.current.values()) if (record.keys.has(key)) return true;
-				return false;
-			}, [])
-		};
 	}
 	//#endregion
 	//#region src/client/views/settings.tsx
@@ -21816,12 +22746,6 @@ var SuperworkerUI = (function(exports) {
 	const PROJECT_SCOPES = ["project", "line"];
 	const CFG_WIDTH_STEP = 24;
 	const CFG_WIDTH_BIG = 48;
-	function configLockPrefix(scope, line) {
-		return scope === "line" ? `line:${line ?? ""}:` : "project:";
-	}
-	function configLockKey(scope, line, key) {
-		return `${configLockPrefix(scope, line)}${key}`;
-	}
 	function ConfigPane(props) {
 		const { port, sessionId, workspaceRoot, initialized, active, cycles, disabledPlugins = [], width, onWidth, onWidthCommit, includeGlobal = false } = props;
 		const panelHost = props.host ?? "dsh";
@@ -21847,17 +22771,126 @@ var SuperworkerUI = (function(exports) {
 		const lineReading = lineLoad !== null && lineLoad.line === line && lineLoad.load.phase === "ok" && lineLoad.load.reading.ok ? lineLoad.load.reading : null;
 		const page = scopeNow === "line" ? lineReading === null ? null : configPageOf("line", lineReading.entries) : reading === null ? null : configPageOf("project", reading.entries);
 		const entries = scopeNow === "line" ? lineReading?.entries ?? {} : reading?.entries ?? {};
+		const globalEntries = scopeNow === "project" ? reading?.globalEntries : void 0;
+		const routes = scopeNow === "line" ? lineReading?.routes ?? [] : reading?.routes ?? [];
+		const write = scopeNow === "line" ? writeLine : writeProject;
+		const pluginEventsTarget = initialized && sessionId.length > 0 && scopeNow !== "global" ? `${sessionId}\0${workspaceRoot}` : null;
+		const [pluginEventsState, setPluginEventsState] = import_react.useState({
+			key: null,
+			events: []
+		});
+		const pluginEvents = pluginEventsState.key === pluginEventsTarget ? pluginEventsState.events : [];
+		const [pluginEventsRevision, setPluginEventsRevision] = import_react.useState(0);
+		const [dismissingEvents, setDismissingEvents] = import_react.useState(() => new Set());
+		import_react.useEffect(() => {
+			if (pluginEventsTarget === null) {
+				setPluginEventsState((prev) => prev.key === null && prev.events.length === 0 ? prev : {
+					key: null,
+					events: []
+				});
+				return;
+			}
+			if (!active) return void 0;
+			let live = true;
+			setPluginEventsState((prev) => prev.key === pluginEventsTarget ? prev : {
+				key: pluginEventsTarget,
+				events: []
+			});
+			port.readPluginEvents(sessionId, workspaceRoot).then((events) => {
+				if (!live) return;
+				setPluginEventsState({
+					key: pluginEventsTarget,
+					events
+				});
+			}, () => {
+				if (!live) return;
+				setPluginEventsState({
+					key: pluginEventsTarget,
+					events: []
+				});
+			});
+			return () => {
+				live = false;
+			};
+		}, [
+			pluginEventsTarget,
+			active,
+			sessionId,
+			workspaceRoot,
+			port,
+			revision,
+			pluginEventsRevision
+		]);
 		const wiring = {
 			entries,
-			globalEntries: scopeNow === "project" ? reading?.globalEntries : void 0,
-			routes: scopeNow === "line" ? lineReading?.routes ?? [] : reading?.routes ?? [],
+			globalEntries,
+			routes,
 			host: panelHost,
 			revision,
 			scope: projectScope,
+			line,
 			pendingKeys,
-			write: scopeNow === "line" ? writeLine : writeProject
+			write,
+			pluginEvents,
+			dismissingEvents,
+			onDismissPluginEvent: import_react.useCallback((cycle, plugin) => {
+				const slotKey = `${cycle}\0${plugin}`;
+				const targetKey = `${sessionId}\0${workspaceRoot}`;
+				setDismissingEvents((prev) => {
+					if (prev.has(slotKey)) return prev;
+					const next = new Set(prev);
+					next.add(slotKey);
+					return next;
+				});
+				port.dismissPluginEvent(sessionId, workspaceRoot, cycle, plugin).then((outcome) => {
+					setDismissingEvents((prev) => {
+						const next = new Set(prev);
+						next.delete(slotKey);
+						return next;
+					});
+					if (outcome.ok) {
+						setPluginEventsState((prev) => prev.key === targetKey ? {
+							key: prev.key,
+							events: prev.events.filter((item) => !(item.cycle === cycle && item.plugin === plugin))
+						} : prev);
+						setPluginEventsRevision((round) => round + 1);
+					} else props.onNote({
+						kind: "failure",
+						failure: {
+							code: outcome.code,
+							...outcome.detail !== void 0 ? { detail: outcome.detail } : {}
+						}
+					});
+				}, (error) => {
+					setDismissingEvents((prev) => {
+						const next = new Set(prev);
+						next.delete(slotKey);
+						return next;
+					});
+					props.onNote({
+						kind: "failure",
+						failure: failureOf(error)
+					});
+				});
+			}, [
+				port,
+				sessionId,
+				workspaceRoot,
+				props.onNote
+			])
 		};
 		const held = cycles.find((one) => one.id === line) ?? null;
+		const overriddenNodes = import_react.useMemo(() => {
+			if (scopeNow !== "line" || line === null) return [];
+			const cfgSet = props.nodeConfigs;
+			if (cfgSet === void 0 || cfgSet.size === 0) return [];
+			return (props.nodes ?? []).filter((node) => cfgSet.has(node.id) && node.owners.includes(line));
+		}, [
+			scopeNow,
+			line,
+			props.nodeConfigs,
+			props.nodes
+		]);
 		const standing = scopeNow === "project" && reading !== null && reading.ok ? reading.preset ?? null : null;
 		const notice = standing === null ? null : presetStandingWords(t, standing);
 		const canComplete = standing !== null && !standing.configUnreadable && standing.missingCode;
@@ -21938,7 +22971,10 @@ var SuperworkerUI = (function(exports) {
 		}) : null, import_react.createElement(ModulesSection, {
 			page,
 			wiring
-		})))), import_react.createElement(ConfigGrip, {
+		}), overriddenNodes.length > 0 ? import_react.createElement(OverriddenNodesCard, {
+			nodes: overriddenNodes,
+			onInspect: props.onInspectNode
+		}) : null))), import_react.createElement(ConfigGrip, {
 			side: "right",
 			width,
 			onWidth,
@@ -22129,403 +23165,31 @@ var SuperworkerUI = (function(exports) {
 			resetTo: 920
 		});
 	}
-	function Rows(props) {
-		return import_react.createElement(import_react.Fragment, null, props.rows.map((row) => import_react.createElement(Row, {
-			key: row.key,
-			row,
-			entry: props.wiring.entries[row.key],
-			entries: props.wiring.entries,
-			globalEntry: props.wiring.globalEntries?.[row.key],
-			routes: props.wiring.routes,
-			host: props.wiring.host,
-			revision: props.wiring.revision,
-			idPrefix: "cfg-note",
-			scope: props.wiring.scope,
-			dimmed: props.dimmedOf?.(row),
-			pending: props.wiring.pendingKeys.has(row.key),
-			write: props.wiring.write
-		})));
-	}
-	function Section(props) {
+	function OverriddenNodesCard(props) {
+		const t = useT();
 		return import_react.createElement("section", {
 			className: "superworker-cfgsec",
-			"data-block": props.block
-		}, import_react.createElement("header", { className: "superworker-cfgsechead" }, import_react.createElement("h2", { className: "superworker-cfgsecname" }, props.title), import_react.createElement("span", {
-			className: "superworker-cfgserule",
-			"aria-hidden": "true"
-		})), import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
-			rows: props.rows,
-			wiring: props.wiring
-		})));
-	}
-	function countOverriddenKeys(keys, entries, scope, globalEntries) {
-		let count = 0;
-		for (const key of keys) if (overriddenOn(entries[key], scope, globalEntries?.[key])) count += 1;
-		return count;
-	}
-	function ModuleCard(props) {
-		const t = useT();
-		return import_react.createElement(CollapseCard, {
+			"data-block": "overridden-nodes"
+		}, import_react.createElement(CollapseCard, {
 			cardClass: "superworker-cfgmod",
 			headClass: "superworker-cfgmod-head",
 			chevronClass: "superworker-cfgmod-chevbtn",
 			bodyClass: "superworker-cfgmod-body",
 			chevronFace: () => import_react.createElement(ChevronMark, { className: "superworker-cfgmod-chevron" }),
-			chevronLabel: props.title,
-			canExpand: props.canExpand,
-			hasBody: props.children !== void 0,
-			lockedClass: " is-collapsed-locked",
-			cardData: { "data-block": props.block },
-			title: import_react.createElement("div", { className: "superworker-cfgmod-title" }, import_react.createElement("span", { className: "superworker-cfgadvname" }, props.title), import_react.createElement("span", { className: "superworker-cfgadvcaption" }, props.desc)),
-			right: import_react.createElement("div", { className: "superworker-cfgmod-end" }, props.overrideCount !== void 0 && props.overrideCount > 0 ? import_react.createElement("span", { className: "superworker-cfgmod-override-pill" }, t("config.section.line.overridden", { count: String(props.overrideCount) })) : null, props.rightControl)
-		}, props.children);
-	}
-	function PluginPairRows(props) {
-		const { switchRow, limitRow } = props.pair;
-		const switchEntry = props.wiring.entries[switchRow.key];
-		const showInlineLimit = limitRow !== null && switchEntry?.value === "on";
-		return import_react.createElement("div", { className: "superworker-cfgmod-pair" }, import_react.createElement(Rows, {
-			rows: [switchRow],
-			wiring: props.wiring
-		}), showInlineLimit ? import_react.createElement("div", { className: "superworker-cfgmod-inline-sub" }, import_react.createElement(Rows, {
-			rows: [limitRow],
-			wiring: props.wiring
-		})) : null);
-	}
-	function ModulesSection(props) {
-		const t = useT();
-		const { modules } = props.page;
-		const { entries, scope, globalEntries, pendingKeys, write } = props.wiring;
-		const hasKit = modules.kitSwitch !== null || modules.kitKnobs.length > 0 || modules.kitPlugins.length > 0;
-		const hasReview = modules.reviewRows.length > 0 || modules.acceptance !== null;
-		const hasGeneral = modules.generalRows.length > 0;
-		if (!hasKit && !hasReview && !hasGeneral) return null;
-		const kitSwitch = modules.kitSwitch;
-		const kitEntry = kitSwitch === null ? void 0 : entries[kitSwitch.key];
-		const kitOn = kitEntry === void 0 || kitEntry.value === "on";
-		const kitOverridden = kitSwitch !== null && overriddenOn(kitEntry, scope, globalEntries?.[kitSwitch.key]);
-		const kitBodyCount = modules.kitKnobs.length + modules.kitPlugins.length;
-		const kitKeys = [
-			...kitSwitch ? [kitSwitch.key] : [],
-			...modules.kitKnobs.map((row) => row.key),
-			...modules.kitPlugins.flatMap((pair) => pair.limitRow ? [pair.switchRow.key, pair.limitRow.key] : [pair.switchRow.key])
-		];
-		const kitOverrideCount = scope === "line" ? countOverriddenKeys(kitKeys, entries, scope, globalEntries) : 0;
-		const reviewKeys = [...modules.reviewRows.map((row) => row.key), ...modules.acceptance ? modules.acceptance.limitRow ? [modules.acceptance.switchRow.key, modules.acceptance.limitRow.key] : [modules.acceptance.switchRow.key] : []];
-		const reviewOverrideCount = scope === "line" ? countOverriddenKeys(reviewKeys, entries, scope, globalEntries) : 0;
-		const roundsZero = entries["node_review_rounds"]?.value === "0";
-		return import_react.createElement("section", {
-			className: "superworker-cfgsec",
-			"data-block": "modules"
-		}, import_react.createElement("header", { className: "superworker-cfgsechead" }, import_react.createElement("h2", { className: "superworker-cfgsecname" }, t(scope === "line" ? "config.section.line.modules" : "config.section.modules")), import_react.createElement("span", {
-			className: "superworker-cfgserule",
-			"aria-hidden": "true"
-		})), import_react.createElement("div", { className: "superworker-cfgmods" }, hasKit ? import_react.createElement(ModuleCard, {
-			block: "kit",
-			title: t("config.section.kit"),
-			desc: t("config.section.kit.desc"),
-			canExpand: kitOn && kitBodyCount > 0,
-			overrideCount: kitOverrideCount,
-			rightControl: kitSwitch === null ? void 0 : import_react.createElement("div", { className: "superworker-cfgmod-kitctrl" }, kitOverridden ? import_react.createElement("button", {
-				type: "button",
-				className: "superworker-cfgreset",
-				"aria-disabled": pendingKeys.has(kitSwitch.key) ? true : void 0,
-				"aria-busy": pendingKeys.has(kitSwitch.key) ? true : void 0,
-				onClick: () => write(kitSwitch.key, null)
-			}, t(scope === "project" ? "config.action.reset" : "config.action.inherit")) : null, import_react.createElement(Toggle, {
-				row: kitSwitch,
-				entry: kitEntry,
-				noteId: `cfg-note-${kitSwitch.key}`,
-				pending: pendingKeys.has(kitSwitch.key),
-				write
-			}))
-		}, modules.kitKnobs.length > 0 ? import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
-			rows: modules.kitKnobs,
-			wiring: props.wiring
-		})) : null, modules.kitPlugins.map((pair) => import_react.createElement(PluginPairRows, {
-			key: pair.switchRow.key,
-			pair,
-			wiring: props.wiring
-		}))) : null, hasReview ? import_react.createElement(ModuleCard, {
-			block: "review",
-			title: t("config.section.node-review"),
-			desc: t("config.section.node-review.desc"),
+			chevronLabel: t("config.line.overridden-nodes"),
 			canExpand: true,
-			overrideCount: reviewOverrideCount
-		}, modules.reviewRows.length > 0 ? import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
-			rows: modules.reviewRows,
-			wiring: props.wiring,
-			dimmedOf: (row) => row.key === "on_review_limit" && roundsZero
-		})) : null, modules.acceptance === null ? null : import_react.createElement(PluginPairRows, {
-			pair: modules.acceptance,
-			wiring: props.wiring
-		})) : null, hasGeneral ? import_react.createElement(ModuleCard, {
-			block: "general",
-			title: t("config.section.general"),
-			desc: t("config.section.general.desc"),
-			canExpand: true
-		}, import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
-			rows: modules.generalRows,
-			wiring: props.wiring
-		}))) : null));
-	}
-	function Row(props) {
-		const t = useT();
-		const { row, entry, scope } = props;
-		const localHost = props.host;
-		const noteId = `${props.idPrefix}-${row.key}`;
-		const words = rowWords(t, row, localHost);
-		const modelHost = row.kind === "model" ? modelHostOf(props.entries, scope, localHost) : localHost;
-		const overridden = row.kind === "model" ? routeStatedOn(entry, scope, modelHost, props.globalEntry, localHost) : overriddenOn(entry, scope, props.globalEntry);
-		const gate = row.gate;
-		const disabled = gate !== void 0 || props.dimmed === true;
-		const nameClass = overridden ? " is-override" : "";
-		const pending = props.pending;
-		const offerRoutes = row.kind === "model" && routesOfferableFor(modelHost, localHost) && props.routes.length > 0;
-		const control = import_react.createElement(import_react.Fragment, null, row.kind === "pick" ? import_react.createElement(Pick, {
-			row,
-			entry,
-			noteId,
-			pending,
-			write: props.write
-		}) : row.kind === "num" ? import_react.createElement(NumberBox, {
-			row,
-			entry,
-			noteId,
-			revision: props.revision,
-			scope,
-			overridden,
-			pending,
-			write: props.write
-		}) : row.kind === "toggle" ? import_react.createElement(Toggle, {
-			row,
-			entry,
-			noteId,
-			pending,
-			write: props.write
-		}) : offerRoutes ? import_react.createElement(ModelPick, {
-			row,
-			entry,
-			host: modelHost,
-			localHost,
-			routes: props.routes,
-			noteId,
-			scope,
-			overridden,
-			pending,
-			write: props.write
-		}) : row.kind === "model" ? import_react.createElement(ModelText, {
-			row,
-			entry,
-			host: modelHost,
-			localHost,
-			noteId,
-			overridden,
-			pending,
-			write: props.write
-		}) : import_react.createElement(TextBox, {
-			row,
-			entry,
-			noteId,
-			revision: props.revision,
-			overridden,
-			pending,
-			write: props.write
-		}));
-		return import_react.createElement("div", {
-			className: `superworker-cfgrow${disabled ? " is-gated" : ""}${pending ? " is-pending" : ""}`,
-			"data-key": row.key,
-			"data-override": overridden ? "" : void 0,
-			"aria-busy": pending ? true : void 0
-		}, import_react.createElement("div", { className: "superworker-cfgrowname" }, import_react.createElement("span", { className: "superworker-cfgrowlabel" }, import_react.createElement("span", {
-			className: `superworker-setlabel${nameClass}`,
-			title: row.name === null ? void 0 : row.key
-		}, words.name), gate === void 0 ? null : import_react.createElement("span", { className: "superworker-cfgrownote" }, t("config.dep.hint", { knob: gate.knob }))), import_react.createElement("span", {
-			className: "superworker-setcaption",
-			id: noteId
-		}, words.caption)), import_react.createElement("div", { className: "superworker-cfgrowvalue" }, overridden ? import_react.createElement("button", {
+			hasBody: true,
+			cardData: { "data-block": "overridden-nodes" },
+			title: import_react.createElement("div", { className: "superworker-cfgmod-title" }, import_react.createElement("span", { className: "superworker-cfgadvname" }, t("config.line.overridden-nodes"))),
+			right: import_react.createElement("div", { className: "superworker-cfgmod-end" }, import_react.createElement("span", { className: "superworker-cfgmod-override-pill superworker-num" }, t("config.section.line.overridden", { count: String(props.nodes.length) })))
+		}, import_react.createElement("div", { className: "superworker-cfgnodes" }, props.nodes.map((node) => import_react.createElement("button", {
+			key: node.id,
 			type: "button",
-			className: "superworker-cfgreset",
-			"aria-disabled": pending ? true : void 0,
-			"aria-busy": pending ? true : void 0,
-			onClick: () => props.write(row.key, null, row.kind === "model" ? modelHost : void 0)
-		}, t(scope === "project" ? "config.action.reset" : "config.action.inherit")) : null, !disabled ? control : import_react.createElement("fieldset", {
-			className: "superworker-cfggate",
-			disabled: true
-		}, control)));
-	}
-	function Pick(props) {
-		const t = useT();
-		const pick = pickState(props.entry, props.row.options ?? []);
-		return import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("select", {
-			"aria-label": rowWords(t, props.row).name,
-			"aria-describedby": props.noteId,
-			"aria-disabled": props.pending ? true : void 0,
-			"aria-busy": props.pending ? true : void 0,
-			value: pick.value,
-			onChange: (event) => {
-				if (props.pending) return;
-				if (event.target.value === pick.value) return;
-				props.write(props.row.key, event.target.value);
-			}
-		}, pick.value === "" ? import_react.createElement("option", {
-			value: "",
-			hidden: true
-		}) : null, (props.row.options ?? []).map((option) => import_react.createElement("option", {
-			key: option,
-			value: option
-		}, localizedConfigOption(t, props.row.key, option))), pick.extra === null ? null : import_react.createElement("option", { value: pick.extra }, pick.extra)));
-	}
-	function ModelPick(props) {
-		const t = useT();
-		const held = routeState(props.entry, props.routes, props.host, props.localHost);
-		const groups = routeGroupsOf(props.routes);
-		return import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("select", {
-			"aria-label": rowWords(t, props.row).name,
-			"aria-describedby": props.noteId,
-			"aria-disabled": props.pending ? true : void 0,
-			"aria-busy": props.pending ? true : void 0,
-			value: held.value,
-			onChange: (event) => {
-				if (props.pending) return;
-				const next = event.target.value;
-				if (next === "") {
-					if (props.overridden) props.write(props.row.key, null, props.host);
-					return;
-				}
-				if (next === held.value) return;
-				props.write(props.row.key, withRouteOfHost(props.host, next));
-			}
-		}, import_react.createElement("option", { value: "" }, t(props.scope === "line" ? "config.model.inherit" : "config.model.host-default")), held.extra === null ? null : import_react.createElement("option", { value: held.extra }, held.extra), groups.map((group) => import_react.createElement("optgroup", {
-			key: group.provider,
-			label: group.name
-		}, group.models.map((model) => import_react.createElement("option", {
-			key: model.value,
-			value: model.value
-		}, model.name))))));
-	}
-	function ModelText(props) {
-		const t = useT();
-		const held = routeOfHost(props.entry, props.host, props.localHost);
-		const [draft, setDraft] = import_react.useState(null);
-		import_react.useEffect(() => setDraft(null), [held]);
-		const value = draft ?? held;
-		const commit = () => {
-			if (props.pending) return;
-			if (draft === null) return;
-			setDraft(null);
-			if (draft === held) return;
-			props.write(props.row.key, draft.length === 0 ? null : withRouteOfHost(props.host, draft), draft.length === 0 ? props.host : void 0);
-		};
-		return import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("input", {
-			type: "text",
-			className: "superworker-textbox",
-			"aria-label": rowWords(t, props.row).name,
-			"aria-describedby": props.noteId,
-			"aria-disabled": props.pending ? true : void 0,
-			"aria-busy": props.pending ? true : void 0,
-			value,
-			placeholder: props.host,
-			onChange: (event) => setDraft(event.target.value),
-			onBlur: commit,
-			onKeyDown: (event) => {
-				if (event.key === "Enter") commit();
-			}
-		}));
-	}
-	function NumberBox(props) {
-		const t = useT();
-		const held = configText(props.entry);
-		const numeric = held.length > 0 && Number.isFinite(Number(held));
-		const floor = props.row.min ?? 1;
-		if (props.row.modeCount === true) return import_react.createElement(CountModeInput, {
-			held,
-			floor,
-			fixedWord: t(props.row.fixedWord ?? "config.count.fixed"),
-			lineInherit: props.scope === "line",
-			label: rowWords(t, props.row).name,
-			describedBy: props.noteId,
-			revision: props.revision,
-			pending: props.pending,
-			write: (value) => {
-				if (value === null) {
-					if (props.overridden) props.write(props.row.key, null);
-					return;
-				}
-				props.write(props.row.key, value);
-			}
-		});
-		const inherits = props.scope === "line" && props.row.plug !== void 0;
-		return import_react.createElement(CommitNumberInput, {
-			held,
-			unset: !numeric,
-			min: floor,
-			stepper: !PLAIN_NUM_KEYS.includes(props.row.key),
-			placeholder: inherits ? t("config.threshold.inherit") : void 0,
-			label: rowWords(t, props.row).name,
-			describedBy: props.noteId,
-			revision: props.revision,
-			pending: props.pending,
-			onCommit: (typed) => {
-				if (props.pending) return true;
-				return wholeCountCommit({
-					typed,
-					held,
-					floor,
-					empty: () => {
-						if (!props.overridden) return false;
-						props.write(props.row.key, null);
-						return true;
-					},
-					write: (value) => props.write(props.row.key, value)
-				});
-			}
-		});
-	}
-	function TextBox(props) {
-		const t = useT();
-		const held = configText(props.entry);
-		const unset = held.length === 0 || held === "-";
-		return import_react.createElement(CommitNumberInput, {
-			type: "text",
-			spellCheck: false,
-			className: "superworker-cfgtext",
-			held: unset ? "" : held,
-			unset,
-			label: rowWords(t, props.row).name,
-			describedBy: props.noteId,
-			revision: props.revision,
-			pending: props.pending,
-			onCommit: (typed) => {
-				if (props.pending) return true;
-				if (typed.length === 0) {
-					if (unset || !props.overridden) return false;
-					props.write(props.row.key, null);
-					return true;
-				}
-				if (typed === held) return true;
-				props.write(props.row.key, typed);
-				return true;
-			}
-		});
-	}
-	function Toggle(props) {
-		const t = useT();
-		const on = configText(props.entry) === "on";
-		return import_react.createElement("button", {
-			type: "button",
-			className: "superworker-cfgswitch",
-			role: "switch",
-			"aria-checked": on,
-			"aria-label": rowWords(t, props.row).name,
-			"aria-describedby": props.noteId,
-			"aria-disabled": props.pending ? true : void 0,
-			"aria-busy": props.pending ? true : void 0,
-			onClick: () => {
-				if (props.pending) return;
-				props.write(props.row.key, on ? "off" : "on");
-			}
-		}, import_react.createElement("span", { className: "superworker-cfgswthumb" }));
+			className: "superworker-cfgnode-item",
+			"data-node-id": node.id,
+			title: lineHover(node.title, node.id),
+			onClick: () => props.onInspect?.(node.id)
+		}, import_react.createElement("span", { className: "superworker-cfgnode-title" }, lineName(node.title, node.id)), node.title !== void 0 && node.title !== node.id ? import_react.createElement("span", { className: "superworker-cfgnode-id" }, node.id) : null)))));
 	}
 	function LinePicker(props) {
 		const t = useT();
@@ -23468,6 +24132,7 @@ var SuperworkerUI = (function(exports) {
 	const NO_NOTES = Object.freeze({});
 	const NO_CLAIMS = Object.freeze({});
 	const NO_TICKETS = Object.freeze({});
+	const NO_NODE_CONFIGS = new Set();
 	function useFrameChannel(options) {
 		const { port, sessionId, workspaceRoot, pickedNone, tab } = options;
 		const [load, setLoad] = import_react.useState({ phase: "loading" });
@@ -23476,6 +24141,7 @@ var SuperworkerUI = (function(exports) {
 		const [claims, setClaims] = import_react.useState(NO_CLAIMS);
 		const [tickets, setTickets] = import_react.useState(NO_TICKETS);
 		const [relayFaultsRaw, setRelayFaultsRaw] = import_react.useState(void 0);
+		const [nodeConfigs, setNodeConfigs] = import_react.useState(NO_NODE_CONFIGS);
 		const [alive, setAlive] = import_react.useState(null);
 		const [sessionsRead, setSessionsRead] = import_react.useState(false);
 		const windows = options.windows ?? NO_WINDOWS;
@@ -23514,6 +24180,7 @@ var SuperworkerUI = (function(exports) {
 					setClaims(NO_CLAIMS);
 					setTickets(NO_TICKETS);
 					setRelayFaultsRaw(void 0);
+					setNodeConfigs(NO_NODE_CONFIGS);
 					setAlive(null);
 					setSessionsRead(false);
 					return;
@@ -23523,6 +24190,7 @@ var SuperworkerUI = (function(exports) {
 				setClaims(frame.sessions.claims);
 				setTickets(frame.sessions.tickets ?? NO_TICKETS);
 				setRelayFaultsRaw(frame.sessions.relayFaults ?? {});
+				setNodeConfigs(frame.sessions.nodeConfigs === void 0 || frame.sessions.nodeConfigs.length === 0 ? NO_NODE_CONFIGS : new Set(frame.sessions.nodeConfigs));
 				setAlive(frame.sessions.alive === null ? null : new Set(frame.sessions.alive));
 				setSessionsRead(true);
 			});
@@ -23668,6 +24336,7 @@ var SuperworkerUI = (function(exports) {
 			stage,
 			stranded,
 			relayFaults,
+			nodeConfigs,
 			notes,
 			birthplaces,
 			setPickedLeg,
@@ -24533,7 +25202,7 @@ var SuperworkerUI = (function(exports) {
 		const [closedSparks, pickClosedSparks] = useRememberedView("closedSparks", viewMemory.closedSparks);
 		const [archived, pickArchived] = useRememberedView("archived", viewMemory.archived);
 		const [cfgWidth, setCfgWidth] = import_react.useState(viewMemory.configWidth);
-		const { load, reading, pageSpace, project, overview, stage, stranded, relayFaults, notes, birthplaces, setPickedLeg, now, refresh } = useFrameChannel({
+		const { load, reading, pageSpace, project, overview, stage, stranded, relayFaults, nodeConfigs, notes, birthplaces, setPickedLeg, now, refresh } = useFrameChannel({
 			port,
 			sessionId,
 			workspaceRoot,
@@ -24705,6 +25374,18 @@ var SuperworkerUI = (function(exports) {
 				id: cycleId
 			});
 		}, [openOnMap]);
+		const openInspectorNode = import_react.useCallback((nodeId) => {
+			openOnMap({
+				kind: "node",
+				id: nodeId,
+				inspect: true
+			});
+		}, [openOnMap]);
+		const configNodes = import_react.useMemo(() => project === null ? [] : project.nodes.map((node) => ({
+			id: node.id,
+			...node.title !== void 0 ? { title: node.title } : {},
+			owners: ownersOf(node)
+		})), [project]);
 		const noRecord = reading !== null && reading.state === "uninitialized";
 		const nothing = pickedNone ? t("panel.ungrouped-empty") : load.phase === "no-session" ? t("panel.no-session") : load.phase === "failed" ? failureWord(t, load.failure) : noRecord ? t("panel.no-record") : reading !== null && everySourceIs(reading, "unusable") ? t("panel.unreadable") : null;
 		const legacy = reading !== null ? legacyNoticeWords(t, reading) : null;
@@ -24723,7 +25404,10 @@ var SuperworkerUI = (function(exports) {
 			onWidthCommit: (px) => rememberView("configWidth", px),
 			includeGlobal: props.includeGlobalSettings === true,
 			prefs: props.prefs,
-			host
+			host,
+			nodeConfigs: configAlone ? void 0 : nodeConfigs,
+			nodes: configAlone ? [] : configNodes,
+			onInspectNode: openInspectorNode
 		});
 		const pageBox = import_react.useRef(null);
 		import_react.useLayoutEffect(() => {
@@ -24827,7 +25511,14 @@ var SuperworkerUI = (function(exports) {
 			consulting,
 			onConsultUnassigned: consultUnassigned,
 			onTopology: openTopology,
-			jump
+			jump,
+			nodeConfigs,
+			onInspectNode: openInspectorNode,
+			port,
+			sessionId: sessionId ?? "",
+			workspaceRoot,
+			host,
+			onNote: setNote
 		}), import_react.createElement(NotesPane, {
 			active: effectiveTab === "notes",
 			noNodes,

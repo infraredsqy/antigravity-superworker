@@ -4,18 +4,18 @@
   "files": [
     {
       "path": "dist/index.d.mts",
-      "bytes": 162550,
-      "sha256": "0aed509013dbd6b0a36705a0056a009374240cdc35d572580335378e83d3dd04"
+      "bytes": 166285,
+      "sha256": "908e67d2550c376d8daf0aa60faa7c15470947e83b0706db3ee40f614f88079f"
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 703683,
-      "sha256": "9150e860fd9c7c8b3de3468e1b604201372133503abda7001c9307827b4aaefa"
+      "bytes": 720859,
+      "sha256": "0b915cb4e4d3df32fa3e272861cee3037ab169076cca6836fe5c1280e8299880"
     },
     {
       "path": "dist/merge-ledger.mjs",
-      "bytes": 89228,
-      "sha256": "86f50cd8ac6526765e9fc6124c9d46b6bdf804942ed6534b481ccfef9edea794"
+      "bytes": 89289,
+      "sha256": "3bc917138bcdd1df963b1b02ed16666f81a0a8862f83d7b6f4381d9a1754646b"
     },
     {
       "path": "package.json",
@@ -79,8 +79,8 @@
     },
     {
       "path": "plugins/file-split/plugin.json",
-      "bytes": 615,
-      "sha256": "559461602518c783406bc4e2823e6ebf1b8e959355f0edb5c2ef311bbd735247"
+      "bytes": 1582,
+      "sha256": "cfa69c66a6906cb0894f0942d998866e65cfe57cfda50e537642af0ceadcb385"
     },
     {
       "path": "plugins/file-split/skills/en/sw-split/SKILL.md",
@@ -149,8 +149,8 @@
     },
     {
       "path": "plugins/issue/plugin.json",
-      "bytes": 970,
-      "sha256": "5f6ee8f5dcae885515cbfd36aa3cbd089821a7601f63a497d3a3297bb7e70ff2"
+      "bytes": 1964,
+      "sha256": "681e669e6d934d8ef3b4d2955116dc342d97e48f7970589160fa17bd00f450ed"
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-discuss/SKILL.md",
@@ -164,8 +164,8 @@
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-repair/SKILL.md",
-      "bytes": 6315,
-      "sha256": "679cffaf192e7a3ce860fe7f7217ef372311ae94aa1f7f60c690dda4dd21b29a"
+      "bytes": 6466,
+      "sha256": "abc416b121c40971236007b1273c0a1d14d7276b8fa7e4b65fb8cca5813706da"
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-repair/anti-patterns.md",
@@ -204,8 +204,8 @@
     },
     {
       "path": "plugins/issue/skills/zh/sw-issue-repair/SKILL.md",
-      "bytes": 5820,
-      "sha256": "e8dd5b685d2eb74e09c3ca21b7758953e73eba0800ee091f7844a0a62ab0ece5"
+      "bytes": 5952,
+      "sha256": "c91a6b46ff1b558ef8749e04ce1eb903fef5eaad8d568e8a53bbaa5c93a6aefd"
     },
     {
       "path": "plugins/issue/skills/zh/sw-issue-repair/anti-patterns.md",
@@ -309,8 +309,8 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/conduct-state.md",
-      "bytes": 24014,
-      "sha256": "14ef26feb95289abee19eb13f942ab9e2641938b991dafc4cbb7b429718184e0"
+      "bytes": 25223,
+      "sha256": "0fc7aefa2ba8f1d26efbb65e9affadc291a91535907fe988fb919ce49b805374"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/git-and-worktree.md",
@@ -419,8 +419,8 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/conduct-state.md",
-      "bytes": 22907,
-      "sha256": "8a689da287ffec8096fa14ceb2442f2f78590c065da05242941fa6608664ee9d"
+      "bytes": 23954,
+      "sha256": "683b67293da8c7989b8af8e777837b780661449bf4317e759644bc7405c81ae0"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/git-and-worktree.md",
@@ -514,13 +514,13 @@
     },
     {
       "path": "plugins/review/skills/en/sw-review/SKILL.md",
-      "bytes": 4333,
-      "sha256": "86cf80c759346814809967692a7b7e4c7951ef6be762c90d70f30fcaf6fb6142"
+      "bytes": 4478,
+      "sha256": "2619defb0171c512e004ee5e04f4def42d7d44ce8e341b657d9767228b453c6f"
     },
     {
       "path": "plugins/review/skills/zh/sw-review/SKILL.md",
-      "bytes": 3895,
-      "sha256": "a11a01dede3fce996e24140e4d9eba7a6670197566fafa22b11e4a6886dfcead"
+      "bytes": 4008,
+      "sha256": "daf800470500996fa0ffc73be7471c44185090b8ba829acdda04a2436df6769d"
     },
     {
       "path": "plugins/review/tools/round.mjs",
@@ -569,8 +569,8 @@
     },
     {
       "path": "plugins/test-audit/plugin.json",
-      "bytes": 1525,
-      "sha256": "da2ffe3e55e7dfa3b2f2634e392fc7e5ac68597f1a6c324791566eac53ecb9a1"
+      "bytes": 2507,
+      "sha256": "20213c8e9f60fffe9ab89625d2aaa313bd641b3c2062af9710324d24f6babd5e"
     },
     {
       "path": "plugins/test-audit/skills/en/sw-test-audit/SKILL.md",

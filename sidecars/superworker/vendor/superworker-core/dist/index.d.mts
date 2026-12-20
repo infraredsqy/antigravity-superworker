@@ -674,6 +674,7 @@ interface RecordPaths {
   readonly metaDir: string;
   readonly sessionsDir: string;
   readonly relayFaultsDir: string;
+  readonly pluginEventsDir: string;
 }
 /**
  * The unified local host-door directory: `<home>/.superworker/doors/`. Every host writes its own
@@ -1395,10 +1396,22 @@ interface RelayFaultInput {
   readonly node: string;
   readonly cycle: string;
   readonly code: string;
+  /**
+   * The failure's account, as the caller has it. The writer flattens this to one line (every
+   * newline and control/whitespace run becomes one space) and hard-truncates it, so a stack or
+   * a page of prose can never ride into the slot — whoever calls, one shape lands.
+   */
   readonly detail?: string;
   readonly source: string;
   readonly host?: string;
 }
+/** The hard ceiling of one relay-fault `detail` line: beyond this the account is cut, not kept. */
+export declare const RELAY_FAULT_DETAIL_LIMIT = 240;
+/**
+ * The one shape a `detail` lands in: flattened to a single line — every newline, control
+ * character or whitespace run collapsed to one space — then hard-truncated to the limit.
+ */
+export declare function flattenRelayFaultDetail(detail: string): string;
 /**
  * Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
  */
@@ -1858,11 +1871,13 @@ interface PluginBase {
  * sets of declaration keys, the shape of an offer / gate / command, and the context the host hands to an
  * implementation. The closed sets and vocabularies are fixed cell by cell:
  *
- * - **five kinds and no others** (number / integer / count / word / switch): a declared kind cell may only use these
- *   five, and a sixth would be a change to the core that must not come in with a plugin. `count` is the
+ * - **six kinds and no others** (number / integer / count / word / switch / routes): a declared kind cell may only use these
+ *   six, and a seventh would be a change to the core that must not come in with a plugin. `count` is the
  *   grammar of a ceiling a plugin can lift: a whole number 0 and up (0 = "never", a value in force) or
  *   the exact word `unlimited` (no bound), with `unset` — the key off the layer — left as the way a
- *   layer says nothing and the factory default answers.
+ *   layer says nothing and the factory default answers. `routes` is the host-keyed route table: a plugin
+ *   that names a model carries one map of host to that host's own route, and a factory value of `null`
+ *   is its spelling for "no route anywhere" (the chain's hosts are the deployment's answer).
  * - **three timings** (close / dispatch / cycle_drain) and **two actions** (insert / block), the two axes making
  *   one cell: the cells the core really serves are (close, insert), (cycle_drain, insert) and (dispatch, block).
  *   A declaration outside that table is refused as a declaration problem, so every cell the vocabulary accepts
@@ -2880,4 +2895,59 @@ export declare const CONSULT_PROMPT = "/sw-route 本工作区的记录目录已�
  * session's own conversation with its reader.
  */
 export declare const UNASSIGNED_PROMPT: string;
-export { type AddedNode, type AdvanceFailure, type AdvanceReceipt, everyRow as COMMANDS, type CleanTempEntry, type CleanTempOptions, type CleanTempReport, type ConductorAdvanceInput, type ConductorDispatchInput, type ConductorDoctorOptions, type ConductorHandoffInput, type ConductorNamespace, type ConductorNamespaceOptions, type ConductorPluginCommandInput, type ConductorTarget, type ConfigDefault, type ConfigLayer, type ConfigLayerName, type ConfigNamespace, type ConfigReading, type ConfigSource, type ConfigValue, type CycleCloseInput, type CycleCreateInput, type CycleHolder, type CycleHolding, type CyclePathStep, type CyclePolicies, type CyclePolicySet, type CyclePolicyValue, type CyclePreflightHostReport, type CyclePreflightOptions, type CyclePreflightReport, type CycleRecord, type CycleStanding, type CycleStandingSignal, type CycleStandingStep, type CycleStartInput, type CyclesNamespace, type DagAddInput, type DagAddManyOptions, type DagAddManyRow, type DagInfo, type DagInfoEdge, type DagInfoOptions, type DagListFilter, type DagNamespace, type DagRemoveOptions, type DagSearchHit, type DagSearchOptions, type DagSplitReading, type DagUpdateInput, type DagValidationReport, type DiscoveredHost, type DispatchPreview, type DispatchReceipt, type DispatchRequest, type DoctorCheck, type DoctorReport, type ExcludeReading, type Executor, groupRows as GROUPS, type HandoffForm, type HandoffFormReading, type HandoffRecord, type HostCapability, type HostModel, type HostModelsReading, type HostPreflightCheck, type HostPreflightInput, type HostPreflightProbe, type HostsProbe, type InitPresetReading, type InitReport, type IssueDecision, type IssueLedger, type IssueRecord, type IssueSeverity, type IssueSource, type IssueStatus, type KnobSpec, type KnownGeneration, type LedgerInitOptions, type LedgerMigrateOptions, type LedgerNamespace, type LedgerRegisterOptions, type MergeDriverReading, type MicroTimestamp, type MigrationReading, type MigrationRefusal, type MigrationReport, type NextPlan, type NodeContext, type NodeContextEntry, type NodeMode, type NodeRecord, type NodeResult, type NodeStatus, type NodeSummary, type NodeWeight, type NormalizedOffer, type OpenedSession, type ParsedVerbArgs, type PluginAction, type PluginBase, type PluginCommandAnswer, type PluginCommandCell, type PluginCommandEntry, type PluginContext, type PluginDeclaration, type PluginFolder, type PluginGraphSnapshot, type PluginImplModule, type PluginInsertTarget, type PluginKnobCell, type PluginKnobKind, type PluginMetricCell, type PluginOffer, type PluginReadingCell, type PluginReadingEntry, type PluginScan, type PluginSkillFolder, type PluginSourceCell, type PluginTiming, type PreflightSeverity, type PreparedDispatch, type PreparedNode, type PresetValue, type ProbedHost, type RecordLocations, type RecordLockOptions, type RecordOpenOptions, type RecordPaths, type RelayFaultInput, type RelayFaultRecord, type RouteSessionReading, type SecondsTimestamp, type SessionHost, type SessionNoteEntry, type SessionNoteRecord, type SessionNoteRole, type SessionNoteSummary, type SessionShow, type SessionsNamespace, type SettlePreview, type SettlePreviewSeam, type SimulationScript, type StarterPresetName, type StarterPresetStanding, type Superworker, type UsageError, type VerbFlagCell, type VerbFlagKind, type VerbRunner, type VerbSpec, type VerbSurface, type VerbSurfaceTables, type WordsIO, type WordsIndex };
+/**
+ * Per (cycle, plugin) latest degradation event: one machine-local slot under
+ * `<record>/meta/plugin-events/<cycle>/<plugin>.json` that records the last time a plugin's
+ * insert was skipped or fell back because its routed host answered no preflight. One slot per
+ * pair, overwritten in place — never appended to — so repeated events only grow `count` and
+ * refresh `at`, and the store stays bounded no matter how often a line closes.
+ *
+ * A degradation is not a dispatch fault: it never enters `meta/relay-faults/`. It rides its own
+ * store so a notification consumer later has a clean data plane, and the fields are closed —
+ * no `why`, no prose of any kind; the recognizable WARNING line on the round's warnings stays
+ * the human-facing account.
+ *
+ * A slot washes out on its own when the same plugin next triggers cleanly in the same cycle
+ * (the caller dismisses it after a landing that needed no degradation), and a consumer may
+ * dismiss it explicitly.
+ */
+interface PluginEventRecord {
+  readonly v: 1;
+  readonly kind: 'skipped' | 'fallback';
+  readonly cycle: string;
+  readonly plugin: string;
+  /** The host the plugin's route named — the one that was offline. */
+  readonly targetHost: string;
+  /** Where the node really opens; a fallback's cell, never a skip's. */
+  readonly actualHost?: string;
+  readonly reason: 'host_offline';
+  /** The node whose close asked this offer (the drain seam: the first sink it hangs behind). */
+  readonly node: string;
+  readonly count: number;
+  readonly at: SecondsTimestamp;
+}
+interface PluginEventInput {
+  readonly kind: 'skipped' | 'fallback';
+  readonly cycle: string;
+  readonly plugin: string;
+  readonly targetHost: string;
+  readonly actualHost?: string;
+  readonly node: string;
+}
+/**
+ * Overwrite the (cycle, plugin) slot with the latest degradation, incrementing `count` and
+ * refreshing `at`; the kind may change between events, the slot is the same one either way.
+ */
+export declare function recordPluginEvent(projectRoot: string, input: PluginEventInput): Promise<PluginEventRecord>;
+/**
+ * Wash out one (cycle, plugin) slot — the auto-clear a clean trigger rides and the explicit
+ * dismiss primitive a consumer calls. Fast-paths when no slot exists so a clean round takes no
+ * ledger lock.
+ */
+export declare function dismissPluginEvent(projectRoot: string, cycleId: string, plugin: string): Promise<void>;
+/**
+ * Read every valid degradation-event slot under `<record>/meta/plugin-events/`, sorted by cycle
+ * then plugin. Missing directories or corrupted individual files are skipped silently.
+ */
+export declare function readPluginEvents(projectRoot: string): Promise<PluginEventRecord[]>;
+export { type AddedNode, type AdvanceFailure, type AdvanceReceipt, everyRow as COMMANDS, type CleanTempEntry, type CleanTempOptions, type CleanTempReport, type ConductorAdvanceInput, type ConductorDispatchInput, type ConductorDoctorOptions, type ConductorHandoffInput, type ConductorNamespace, type ConductorNamespaceOptions, type ConductorPluginCommandInput, type ConductorTarget, type ConfigDefault, type ConfigLayer, type ConfigLayerName, type ConfigNamespace, type ConfigReading, type ConfigSource, type ConfigValue, type CycleCloseInput, type CycleCreateInput, type CycleHolder, type CycleHolding, type CyclePathStep, type CyclePolicies, type CyclePolicySet, type CyclePolicyValue, type CyclePreflightHostReport, type CyclePreflightOptions, type CyclePreflightReport, type CycleRecord, type CycleStanding, type CycleStandingSignal, type CycleStandingStep, type CycleStartInput, type CyclesNamespace, type DagAddInput, type DagAddManyOptions, type DagAddManyRow, type DagInfo, type DagInfoEdge, type DagInfoOptions, type DagListFilter, type DagNamespace, type DagRemoveOptions, type DagSearchHit, type DagSearchOptions, type DagSplitReading, type DagUpdateInput, type DagValidationReport, type DiscoveredHost, type DispatchPreview, type DispatchReceipt, type DispatchRequest, type DoctorCheck, type DoctorReport, type ExcludeReading, type Executor, groupRows as GROUPS, type HandoffForm, type HandoffFormReading, type HandoffRecord, type HostCapability, type HostModel, type HostModelsReading, type HostPreflightCheck, type HostPreflightInput, type HostPreflightProbe, type HostsProbe, type InitPresetReading, type InitReport, type IssueDecision, type IssueLedger, type IssueRecord, type IssueSeverity, type IssueSource, type IssueStatus, type KnobSpec, type KnownGeneration, type LedgerInitOptions, type LedgerMigrateOptions, type LedgerNamespace, type LedgerRegisterOptions, type MergeDriverReading, type MicroTimestamp, type MigrationReading, type MigrationRefusal, type MigrationReport, type NextPlan, type NodeContext, type NodeContextEntry, type NodeMode, type NodeRecord, type NodeResult, type NodeStatus, type NodeSummary, type NodeWeight, type NormalizedOffer, type OpenedSession, type ParsedVerbArgs, type PluginAction, type PluginBase, type PluginCommandAnswer, type PluginCommandCell, type PluginCommandEntry, type PluginContext, type PluginDeclaration, type PluginEventInput, type PluginEventRecord, type PluginFolder, type PluginGraphSnapshot, type PluginImplModule, type PluginInsertTarget, type PluginKnobCell, type PluginKnobKind, type PluginMetricCell, type PluginOffer, type PluginReadingCell, type PluginReadingEntry, type PluginScan, type PluginSkillFolder, type PluginSourceCell, type PluginTiming, type PreflightSeverity, type PreparedDispatch, type PreparedNode, type PresetValue, type ProbedHost, type RecordLocations, type RecordLockOptions, type RecordOpenOptions, type RecordPaths, type RelayFaultInput, type RelayFaultRecord, type RouteSessionReading, type SecondsTimestamp, type SessionHost, type SessionNoteEntry, type SessionNoteRecord, type SessionNoteRole, type SessionNoteSummary, type SessionShow, type SessionsNamespace, type SettlePreview, type SettlePreviewSeam, type SimulationScript, type StarterPresetName, type StarterPresetStanding, type Superworker, type UsageError, type VerbFlagCell, type VerbFlagKind, type VerbRunner, type VerbSpec, type VerbSurface, type VerbSurfaceTables, type WordsIO, type WordsIndex };
