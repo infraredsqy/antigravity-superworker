@@ -218,6 +218,7 @@ test('the API face reads frames and workspaces, keeps preferences, and writes re
     const dispatched = await call('GET', '/api/ui/frame', '', new URLSearchParams({ root: project }))
     assert.equal(dispatched.body.frame.sessions.claims[node.id], 'demo', 'the dispatch claim is on disk')
     assert.match(dispatched.body.frame.sessions.notes[`${node.id}.json`], /fake-3/, 'the run note names the session')
+    assert.match(dispatched.body.frame.sessions.notes[`${node.id}.json`], /"host":\s*"antigravity"/, 'the run note records the antigravity host')
     assert.equal(executor.created[2].model, undefined, 'no model route is invented')
 
     // The workspaces list: registered projects with their sessions, merged-list shape.

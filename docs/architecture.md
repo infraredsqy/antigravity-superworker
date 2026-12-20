@@ -46,7 +46,9 @@ it mounts on `sidecar_sdk`; in plain Node and tests, it falls back to a zero-dep
 HTTP server. Both roads share one UI protocol face:
 
 - **No raw CLI relay.** Browser writes (`ui-words.mjs`, `ui-doors.mjs`) map strictly to engine
-  `words` actions or `conductor` verbs (`plan`, `advance`, `pause`, `resume`).
+  `words` actions or `conductor` verbs (`plan`, `advance`, `pause`, `resume`). The node door
+  records the session it opens in the engine's session notes (`meta/sessions/`) under the
+  `antigravity` host word, the same attribution a DSH dispatch writes.
 - **Shared shape judgements.** Workspace reads (`ui-reading.mjs`) use the vendored engine's storage
   and words modules so record interpretation matches DSH.
 - **Host theme & honest shell.** `ui-theme.mjs` maps Antigravity CSS variables onto `--dsw-*`

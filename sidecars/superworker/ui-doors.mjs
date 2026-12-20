@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { SIDECAR_DOOR_HOST_WORD } from './door-convention.mjs'
 import { disabledOf, engineAt, engineOpenOptions } from './ui-engine.mjs'
 import { nowSeconds } from './registry.mjs'
 
@@ -81,7 +82,7 @@ export function createSessionDoors({ vendorRoot, executor, registry, homeDir, pl
         return { ok: false, code: 'open-failed', detail: 'the dispatch opened no session' }
       }
       try {
-        await handle.sessions.note(receipt.node_id, 'run', sessionId)
+        await handle.sessions.note(receipt.node_id, 'run', sessionId, SIDECAR_DOOR_HOST_WORD)
       } catch {
         /* The note is the engine's own carry-forward; an open takes no verdict from it. */
       }

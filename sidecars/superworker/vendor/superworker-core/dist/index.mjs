@@ -2496,6 +2496,20 @@ function acceptedLayers(spec) {
 	return spec.layers ?? CHAIN_LAYERS;
 }
 /**
+* The knob names readable along the inheritance chain ending at `layer` (or the two wide layers
+* when omitted), sorted.
+*/
+function readableKnobNames(specs, layer) {
+	const wanted = layer === void 0 ? ["project", "global"] : CHAIN_LAYERS.slice(CHAIN_LAYERS.indexOf(layer));
+	return Object.keys(specs).filter((name) => acceptedLayers(specs[name]).some((accepted) => wanted.includes(accepted))).sort();
+}
+/**
+* The knob names writable at the single target `layer` (default: `project`), sorted.
+*/
+function writableKnobNames(specs, layer = "project") {
+	return Object.keys(specs).filter((name) => acceptedLayers(specs[name]).includes(layer)).sort();
+}
+/**
 * Whether a knob's value in force lets a gated cell through — a guide's `when_knob`, a plugin's own
 * switch: stated on the chain, and neither the switch's `off` nor the count's `0` nor the "nobody
 * said anything" `null` of a knob without a factory value. Those are the three spellings of "this
@@ -2782,10 +2796,36 @@ function rootOf(dir, fallback, requireProject = true) {
 * pointed at another project reads that project's declarations (and a handle opened where no plugin directory
 * is reads an empty list, the same way it would read no folders).
 */
-async function specsFor(root, options) {
+async function specsFor(root, options = {}) {
 	if (options.declaredKnobs !== void 0) return knobSpecs(options.declaredKnobs);
 	if (options.declaredKnobsOf !== void 0) return knobSpecs(await options.declaredKnobsOf(root));
 	return knobSpecs();
+}
+/**
+* Validate a map of node-layer config entries against the merged knob registry (`specs`) and return
+* the normalized values ready to write to `.superworker/nodes/<id>/config.json`. Throws `RecordError`
+* (`unknown_key`, `layer_not_allowed`, `invalid_value`) on any invalid entry, matching `config.set`.
+*/
+function validateNodeConfigEntries(configJsonPath, raw, specs, rowAt) {
+	const out = {};
+	for (const [key, value] of Object.entries(raw)) {
+		const spec = knobOf(specs, key);
+		if (spec === void 0) {
+			const err = unknownKeyRefusal(configJsonPath, key, specs);
+			throw rowAt === void 0 ? err : new RecordError(err.code, err.path, `row ${rowAt}: ${err.message}`);
+		}
+		if (!acceptedLayers(spec).includes("node")) {
+			const err = layerNotAllowedRefusal(configJsonPath, key, spec, "node", "nothing was written");
+			throw rowAt === void 0 ? err : new RecordError(err.code, err.path, `row ${rowAt}: ${err.message}`);
+		}
+		const stored = parseKnobValue(spec, value);
+		if (stored === null) {
+			const msg = refuseMessage(key, spec, value);
+			throw new RecordError("invalid_value", configJsonPath, rowAt === void 0 ? msg : `row ${rowAt}: ${msg}`);
+		}
+		out[key] = stored;
+	}
+	return out;
 }
 /**
 * The one merge of a layer's raw key/value pairs into settings: a name the list does not know is skipped,
@@ -3153,8 +3193,11 @@ function createConfigNamespace(root, options = {}) {
 		},
 		keys: async (at, dir) => {
 			const { point, specs } = await scopeOf(at, dir, "keys", true);
-			const wanted = point === void 0 ? ["project", "global"] : CHAIN_LAYERS.slice(CHAIN_LAYERS.indexOf(point.layer));
-			return Object.keys(specs).filter((name) => acceptedLayers(specs[name]).some((layer) => wanted.includes(layer))).sort();
+			return readableKnobNames(specs, point?.layer);
+		},
+		writableKeys: async (at, dir) => {
+			const { point, specs } = await scopeOf(at ?? { project: true }, dir, "writableKeys", false);
+			return writableKnobNames(specs, point.layer);
 		}
 	};
 }
@@ -4183,8 +4226,8 @@ function createCyclesNamespace(root, options = {}) {
 // src/sessions.ts
 /** The version of the session file: a version other than this makes the record count as never written. */
 const NOTE_VERSION = 1;
-/** The one host this engine opens sessions with: every entry reads as it, whatever word the file carries. */
-const ASSUMED_HOST = "dsh";
+/** Fallback host when a caller or legacy record omits a valid non-empty host. */
+const DEFAULT_HOST = "dsh";
 /** The names of the two lists, which are also how `reading` reads them. */
 const ROLES = ["discussion", "run"];
 function emptyNote() {
@@ -4194,21 +4237,25 @@ function emptyNote() {
 		run: []
 	};
 }
+/** Normalize a host value: preserve any valid non-empty string, otherwise fall back to `'dsh'`. */
+function normalizeHost(host) {
+	if (typeof host !== "string") return DEFAULT_HOST;
+	const trimmed = host.trim();
+	return trimmed === "" ? DEFAULT_HOST : trimmed;
+}
 /**
 * The shape an entry is recognised by under any reading: entries without an object shape or a session
-* id are dropped, an unrecognisable timestamp is null (none is made up), and the host reads per the
-* `HostPolicy` above. The stated word is asserted into `SessionHost` where it is kept: the type is the
-* one host this engine opens sessions with, while the file may still carry an older word as data.
+* id are dropped, an unrecognisable timestamp is null (none is made up), and a valid non-empty host
+* is preserved (missing, empty, or non-string hosts fall back to `'dsh'`).
 */
-function cleanEntry(raw, hostPolicy) {
+function cleanEntry(raw) {
 	if (!isJsonObject(raw)) return null;
 	const entry = raw;
 	const session = entry.session;
 	if (typeof session !== "string" || session === "") return null;
-	const stated = entry.host;
 	const clean = {
 		session,
-		host: hostPolicy === "keep" && typeof stated === "string" ? stated : ASSUMED_HOST,
+		host: normalizeHost(entry.host),
 		at: typeof entry.at === "string" ? entry.at : null
 	};
 	if (typeof entry.source === "string") clean.source = entry.source;
@@ -4216,17 +4263,17 @@ function cleanEntry(raw, hostPolicy) {
 }
 /**
 * One raw session file in the reading shape: two lists, entries outside the closed set dropped, and
-* every entry's host read by the one `HostPolicy` its caller states. Nothing in the file can stop the
-* read — one loop, so the fields an entry carries are decided in one place for the reader and the
-* writer that carries a note forward.
+* every entry's valid non-empty host preserved. Nothing in the file can stop the read — one loop, so
+* the fields an entry carries are decided in one place for the reader and the writer that carries a
+* note forward.
 */
-function cleanEntries(record, hostPolicy) {
+function cleanEntries(record) {
 	const note = emptyNote();
 	for (const role of ROLES) {
 		const entries = record[role];
 		if (!Array.isArray(entries)) continue;
 		for (const entry of entries) {
-			const clean = cleanEntry(entry, hostPolicy);
+			const clean = cleanEntry(entry);
 			if (clean !== null) note[role].push(clean);
 		}
 	}
@@ -4257,13 +4304,13 @@ async function readRawNote(paths, nodeId) {
 * One node's session file, always in the reading shape: two lists, empty when nothing was written.
 *
 * This is the one reading `show` and the node detail both use: the file first, and nothing else to
-* read (an unreadable file is a page that says nothing, never a refusal). The host column always
-* answers the one host this engine opens sessions with.
+* read (an unreadable file is a page that says nothing, never a refusal). Each entry's recorded
+* non-empty host is preserved, with missing or invalid hosts defaulting to `'dsh'`.
 */
 async function readSessionNote(root, nodeId) {
 	const record = await readRawNote(recordPaths(root), nodeId);
 	if (record === null) return emptyNote();
-	return cleanEntries(record, "read");
+	return cleanEntries(record);
 }
 /**
 * Note one session under one role: `true` when the file changed, `false` when the id was already there
@@ -4273,20 +4320,21 @@ async function readSessionNote(root, nodeId) {
 * noting two sessions on one node cannot lose one another. A caller already holding the lock (the
 * node registration writes its discussion note inside its own read-change-write) may call this: the
 * lock is re-entrant for the process. The file is rewritten in the canonical shape — two lists,
-* `{v, discussion, run}` — and everything the old file carried forward comes back through the
-* writer's own cleaning (see `cleanEntries` with the `keep` host policy); nothing else is touched.
+* `{v, discussion, run}` — and everything the old file carried forward comes back through
+* `cleanEntries`; nothing else is touched.
 */
-async function appendSessionNote(root, nodeId, role, session) {
+async function appendSessionNote(root, nodeId, role, session, host) {
 	if (role !== "discussion" && role !== "run") throw new Error(`session note role must be one of ${JSON.stringify([...ROLES])}, got ${JSON.stringify(role)}`);
 	if (typeof session !== "string" || session === "") throw new Error("a session note entry needs a session id");
+	const normalizedHost = normalizeHost(host);
 	const paths = recordPaths(root);
 	return withLedgerLock(paths, async () => {
 		const raw = await readRawNote(paths, nodeId);
-		const note = raw === null ? emptyNote() : cleanEntries(raw, "keep");
+		const note = raw === null ? emptyNote() : cleanEntries(raw);
 		if (note[role].some((entry) => entry.session === session)) return false;
 		note[role].push({
 			session,
-			host: ASSUMED_HOST,
+			host: normalizedHost,
 			at: nowSeconds()
 		});
 		await atomicWriteJson(sessionNotePath(paths, nodeId), note, jsonOptionsForRecord("session-note"));
@@ -4360,7 +4408,7 @@ function titleOn(nodes, nodeId) {
 	return typeof title === "string" ? title : "";
 }
 /** Assemble the sessions namespace: one per project root. */
-function createSessionsNamespace(root) {
+function createSessionsNamespace(root, defaultHost) {
 	const paths = recordPaths(root);
 	return {
 		async list() {
@@ -4377,7 +4425,7 @@ function createSessionsNamespace(root) {
 				const node = name.slice(0, -5);
 				const record = await readRawNote(paths, node);
 				if (record === null) continue;
-				const note = cleanEntries(record, "read");
+				const note = cleanEntries(record);
 				if (note.discussion.length === 0 && note.run.length === 0) continue;
 				out.push({
 					node,
@@ -4397,8 +4445,8 @@ function createSessionsNamespace(root) {
 				...note
 			};
 		},
-		async note(node, role, session) {
-			return appendSessionNote(root, node, role, session);
+		async note(node, role, session, host) {
+			return appendSessionNote(root, node, role, session, host ?? defaultHost);
 		}
 	};
 }
@@ -4425,7 +4473,8 @@ const BATCH_ROW_KEYS = [
 	"title",
 	"mode",
 	"weight",
-	"depends_on"
+	"depends_on",
+	"config"
 ];
 /** One row's string-array cell: anything but an array of strings is a bad row. */
 function stringArrayCell(value, field, row) {
@@ -4501,6 +4550,11 @@ function shapeBatchRows(nodes, rows, now, status) {
 		if (cells.mode !== void 0 && !VALID_MODES.includes(cells.mode)) throw new Error(`row ${at}: mode must be one of ${VALID_MODES.join(", ")}`);
 		if (cells.weight !== void 0 && !VALID_WEIGHTS.includes(cells.weight)) throw new Error(`row ${at}: weight must be one of ${VALID_WEIGHTS.join(", ")}`);
 		const dependsOn = cells.depends_on === void 0 ? [] : stringArrayCell(cells.depends_on, "depends_on", at);
+		let config;
+		if (cells.config !== void 0) {
+			if (!isJsonObject(cells.config)) throw new Error(`row ${at}: config must be a plain object (key -> value)`);
+			config = cells.config;
+		}
 		const ref = cells.ref;
 		if (ref !== void 0) {
 			if (typeof ref !== "string" || ref === "") throw new Error(`row ${at}: ref must be a non-empty string`);
@@ -4515,7 +4569,8 @@ function shapeBatchRows(nodes, rows, now, status) {
 			uid,
 			...ref === void 0 ? {} : { ref },
 			node,
-			dependsOn
+			dependsOn,
+			...config === void 0 ? {} : { config }
 		});
 	}
 	return {
@@ -4604,8 +4659,24 @@ function specSnippetOf(pattern, text) {
 	return excerpt;
 }
 // src/dag/batch.ts
+/**
+* Validate every row's optional `config` object against the merged knob registry (built-ins +
+* currently loaded plugins) before anything touches disk. Returns a map of `uid -> normalized config`
+* for rows with at least one config key.
+*/
+async function validateBatchConfigs(root, paths, prepared, knobSource) {
+	const out = /* @__PURE__ */ new Map();
+	if (!prepared.some((row) => row.config !== void 0)) return out;
+	const specs = await specsFor(root, knobSource);
+	for (const row of prepared) {
+		if (row.config === void 0) continue;
+		const normalized = validateNodeConfigEntries(paths.configJson, row.config, specs, row.at);
+		if (Object.keys(normalized).length > 0) out.set(row.uid, normalized);
+	}
+	return out;
+}
 /** The batch verbs: `addMany` (one graph write for a whole batch) and `split` (replace one unstarted node with a whole subgraph). */
-function dagBatchVerbs(core) {
+function dagBatchVerbs(core, knobSource = {}) {
 	const { paths } = core;
 	return {
 		/**
@@ -4627,6 +4698,7 @@ function dagBatchVerbs(core) {
 			return core.mutate(async (ledger) => {
 				const { nodes } = ledger;
 				const { prepared, byRef } = shapeBatchRows(nodes, rows, nowMicro(), "todo");
+				const validatedConfigs = await validateBatchConfigs(core.root, paths, prepared, knobSource);
 				const state = options.cycle === void 0 ? null : await readStateLedger(paths);
 				if (state !== null) cycleRecordOrRefuse(paths, state, options.cycle);
 				for (const row of prepared) nodes[row.uid] = row.node;
@@ -4636,7 +4708,11 @@ function dagBatchVerbs(core) {
 					dirs: [paths.nodesDir],
 					discard: (id) => discardNodeArtifacts(paths, id)
 				}, async () => {
-					for (const row of prepared) mkdirSync(nodeDir(paths, row.uid), { recursive: true });
+					for (const row of prepared) {
+						mkdirSync(nodeDir(paths, row.uid), { recursive: true });
+						const nodeConfig = validatedConfigs.get(row.uid);
+						if (nodeConfig !== void 0) await atomicWriteJson(nodeConfigPath(paths, row.uid), nodeConfig);
+					}
 					await core.writeIdeas(ledger);
 					if (state !== null) {
 						colorNodesInto(paths, state, options.cycle, prepared.map((row) => row.uid));
@@ -4678,6 +4754,7 @@ function dagBatchVerbs(core) {
 				if (coloring.walked.length > 0) throw nodeStartedError(paths.stateJson, uid, title, `has already been walked in cycle ${JSON.stringify(coloring.walked)}'s path; `);
 				const status = (old.status ?? "todo") === "shelved" ? "shelved" : "todo";
 				const { prepared, byRef } = shapeBatchRows(nodes, rows, nowMicro(), status);
+				const validatedConfigs = await validateBatchConfigs(core.root, paths, prepared, knobSource);
 				for (const row of prepared) for (const dep of normalizeWordList(row.dependsOn)) {
 					if (byRef.has(dep)) continue;
 					if (resolveNodeKey(dep, nodes) === uid) throw new Error(`row ${row.at}: depends_on names the node being split (${uid}); its upstream dependencies pass to the subgraph's entry nodes`);
@@ -4709,7 +4786,11 @@ function dagBatchVerbs(core) {
 					dirs: [paths.nodesDir],
 					discard: (id) => discardNodeArtifacts(paths, id)
 				}, async () => {
-					for (const row of prepared) mkdirSync(nodeDir(paths, row.uid), { recursive: true });
+					for (const row of prepared) {
+						mkdirSync(nodeDir(paths, row.uid), { recursive: true });
+						const nodeConfig = validatedConfigs.get(row.uid);
+						if (nodeConfig !== void 0) await atomicWriteJson(nodeConfigPath(paths, row.uid), nodeConfig);
+					}
 					await core.writeIdeas(ledger);
 					cycles = swapColoredNode(state, uid, prepared.map((row) => row.uid));
 					if (cycles.length > 0) await writeStateLedger(paths, state);
@@ -5196,10 +5277,10 @@ ${lines.join("\n")}\nUse --force to remove anyway.`);
 *   refused with `node_started`, not one byte written.
 */
 /** Build the dag namespace: one per project root. */
-function createDagNamespace(root) {
+function createDagNamespace(root, options = {}) {
 	const core = createDagCore(root);
 	const write = dagWriteVerbs(core);
-	const batch = dagBatchVerbs(core);
+	const batch = dagBatchVerbs(core, options);
 	const read = dagReadVerbs(core);
 	return {
 		add: write.add,
@@ -9638,7 +9719,7 @@ const GROUPS = {
 					{
 						"flags": ["--from-file"],
 						"metavar": "FILE",
-						"help": "Register a batch from a JSON file instead of a title: one node per row. A row may carry a `ref` that this batch's own `depends_on` can name; the whole batch is one graph write, and any bad row, unknown dependency or cycle refuses all of it. `--cycle` colors the whole batch into one line's subgraph (the line is the call's, never a row's cell). Store temporary batch files under `.superworker/meta/batch/` and delete them after running"
+						"help": "Register a batch from a JSON file instead of a title: one node per row. A row may carry a `ref` that this batch's own `depends_on` can name, plus an optional `config` object of node-layer settings (e.g. `{\"host\": \"dsh\", \"model\": \"provider/model\", \"node_review_rounds\": 1}`); the whole batch is one graph write, and any bad row, unknown dependency, invalid config key/value or cycle refuses all of it. `--cycle` colors the whole batch into one line's subgraph (the line is the call's, never a row's cell). Store temporary batch files under `.superworker/meta/batch/` and delete them after running"
 					}
 				],
 				"group": "dag",
@@ -9657,7 +9738,7 @@ const GROUPS = {
 				"options": [{
 					"flags": ["--from-file"],
 					"metavar": "FILE",
-					"help": "The replacement subgraph as a JSON file: one row per node in the same shape `dag add --from-file` takes (a row may carry a `ref` this file's own `depends_on` can name, and ids already on the graph for anything else). Only a node that has not started yet can be replaced (todo or shelved, held by no line, walked in no line's path): the rows that wait on no other row of the file inherit the old node's upstreams, the rows nothing in the file waits on take over its downstreams, the rows land with the old node's status, and a line that colored the old node in colors the batch in instead. The node being replaced leaves the graph the way `dag rm` takes a node: its node directory and its `spec.md` (when one was written) are removed with it, and no spec.md is written for the new nodes. One graph write and one line-account write under the one lock; any bad row, unknown dependency or cycle refuses the whole call with not one byte written. Store temporary subgraph files under `.superworker/meta/batch/` and delete them after running"
+					"help": "The replacement subgraph as a JSON file: one row per node in the same shape `dag add --from-file` takes (a row may carry a `ref` this file's own `depends_on` can name, ids already on the graph for anything else, and an optional `config` object of node-layer settings such as `{\"host\": \"dsh\", \"model\": \"provider/model\", \"node_review_rounds\": 1}`). Only a node that has not started yet can be replaced (todo or shelved, held by no line, walked in no line's path): the rows that wait on no other row of the file inherit the old node's upstreams, the rows nothing in the file waits on take over its downstreams, the rows land with the old node's status, and a line that colored the old node in colors the batch in instead. The node being replaced leaves the graph the way `dag rm` takes a node: its node directory and its `spec.md` (when one was written) are removed with it, and no spec.md is written for the new nodes. One graph write and one line-account write under the one lock; any bad row, unknown dependency, invalid config key/value or cycle refuses the whole call with not one byte written. Store temporary subgraph files under `.superworker/meta/batch/` and delete them after running"
 				}],
 				"group": "dag",
 				"summary": "Replace one not-yet-started node with a subgraph"
@@ -9949,7 +10030,7 @@ const GROUPS = {
 		"word": "config",
 		"prog": "config",
 		"summary": "this machine's and this project's settings",
-		"description": "Every setting is a knob with a kind, and one chain: this node -> this line -> this project -> this machine -> factory default. Narrower layers cover wider ones, and the same name may be stated on several layers at once: the resolution is deterministic, and `list` says which layer each value in force came from -- one layer word for a scalar, and one per host for the one host-keyed kind (`model`), because its entries can come from different layers at once; `describe <key>` says the same for one knob, and `get` prints the value alone. The table is the built-in settings plus every knob the installed plugins declare -- `list` prints it as one JSON document, and a name nobody declares is refused. Not every knob takes every layer: the engine's cells take the layers they declare -- `when_shelved` and `parallel` both take the line layer and the two wide ones (`--cycle <id>`, project, global), so a wide read answers what a line inherits and `--cycle <id>` carries the line's own on top; the line's `model` route takes the line layer and the project layer, so a wide read answers the route this line inherits and `--cycle <id>` carries the line's own on top -- and a plugin's knob takes all four by default. The two file layers are `~/.superworker/config.json` (global: travels with the person and the machine, never generated for you) and `<project>/.superworker/config.json` (travels with the project; `init` lands the starter preset's fields there); the two narrow ones ride on the cycle record and on one node's own `config.json`. `set` stores a value and `unset` drops that one layer's entry -- a switch is turned off by setting `off`, while dropping its entry is `unset`; for a number / integer / word `off` is not a value, and `unset` is the only way off. `set` / `unset` write exactly one layer: the project layer unless --global / --cycle / --node says otherwise.",
+		"description": "Every setting is a knob with a kind, and one chain: this node -> this line -> this project -> this machine -> factory default. Narrower layers cover wider ones, and the same name may be stated on several layers at once: the resolution is deterministic, and `list` says which layer each value in force came from -- one layer word for a scalar, and one per host for the one host-keyed kind (`model`), because its entries can come from different layers at once; `describe <key>` says the same for one knob, and `get` prints the value alone. The table is the built-in settings plus every knob the installed plugins declare -- `list` prints it as one JSON document, and a name nobody declares is refused. Not every knob takes every layer: `max_agents` and `worktree_mode` take the two wide layers (`project`, `global`); `starter_preset` takes `global` alone; `when_shelved` and `parallel` take `cycle`, `project`, `global`; `node_review_rounds` and `on_review_limit` take all four (`node`, `cycle`, `project`, `global`); `model` takes `node`, `cycle`, `project`; `host` takes only the two narrow layers (`--node <id>`, `--cycle <id>`). A plugin's knob takes all four by default unless its declaration narrows it. The two file layers are `~/.superworker/config.json` (global: travels with the person and the machine, never generated for you) and `<project>/.superworker/config.json` (travels with the project; `init` lands the starter preset's fields there); the two narrow ones ride on the cycle record and on one node's own `config.json`. `set` stores a value and `unset` drops that one layer's entry -- a switch is turned off by setting `off`, while dropping its entry is `unset`; for a number / integer / word `off` is not a value, and `unset` is the only way off. `set` / `unset` write exactly one layer: the project layer unless --global / --cycle / --node says otherwise.",
 		"dest": "config_command",
 		"commands": [
 			{
@@ -10015,7 +10096,7 @@ const GROUPS = {
 			{
 				"word": "set",
 				"prog": "config set",
-				"description": null,
+				"description": "Write one value into exactly one layer: the project layer by default, or --global / --cycle <id> / --node <id>. The `key` choices shown here reflect that target layer -- narrow-only knobs such as `host` require `--node <id>` or `--cycle <id>`, and global-only knobs such as `starter_preset` require `--global`.",
 				"positionals": [{
 					"name": "key",
 					"dest": "key",
@@ -10103,7 +10184,7 @@ const GROUPS = {
 			{
 				"word": "unset",
 				"prog": "config unset",
-				"description": null,
+				"description": "Drop one override from exactly one layer: the project layer by default, or --global / --cycle <id> / --node <id>. The `key` choices shown here reflect that target layer -- narrow-only knobs such as `host` require `--node <id>` or `--cycle <id>`, and global-only knobs such as `starter_preset` require `--global`.",
 				"positionals": [{
 					"name": "key",
 					"dest": "key",
@@ -11764,6 +11845,26 @@ async function doorProblems(name, door, call, decl, standIn) {
 	return [];
 }
 // src/preflight.ts
+async function canForkReviewSession(paths, options) {
+	if (options.forkCapable !== void 0) return options.forkCapable;
+	let stated = {};
+	let hasStatement = false;
+	try {
+		const read = await readJsonFile(hostCapabilityPath(paths), "host capability");
+		if (read.kind === "present" && isJsonObject(read.value)) {
+			stated = read.value;
+			hasStatement = true;
+		}
+	} catch {}
+	if (hasStatement) {
+		if (stated.fork === false) return false;
+		if (stated.fork === true) {
+			if (options.drivingHost !== void 0 && typeof stated.host === "string" && stated.host !== "" && stated.host !== options.drivingHost) return options.drivingHost === "dsh";
+			return true;
+		}
+	}
+	return options.drivingHost === "dsh";
+}
 function worstSeverity(severities) {
 	if (severities.includes("block")) return "block";
 	if (severities.includes("warn")) return "warn";
@@ -11844,6 +11945,19 @@ async function preflightCycle(root, cycle, options = {}) {
 			nodes: group.nodeIds,
 			models,
 			checks
+		});
+	}
+	if (hosts.length > 0) {
+		const declaredKnobs = options.declaredKnobs ?? await pluginAssemblyOf(root, options.pluginsDir, void 0, options.disabledPlugins).knobs();
+		if ((await resolveConfig(root, {
+			homeDir: options.homeDir,
+			cycle: cycleId,
+			declaredKnobs
+		}))["review_auto"]?.value === "on" && !await canForkReviewSession(paths, options)) (hosts.find((entry) => entry.host === fallbackHost) ?? hosts[0]).checks.push({
+			check: "review-auto-fork-unavailable",
+			severity: "warn",
+			summary: `review_auto is "on", but the driving host (${options.drivingHost ?? "unknown"}) cannot fork a review session; cycle-drain auto acceptance will be skipped with a warning (single-node node_review_rounds is unaffected).`,
+			remediation: `Set review_auto to "off" on this cycle (superworker config set review_auto off --cycle ${cycleId}) to clear this warning, or run from a fork-capable host.`
 		});
 	}
 	const status = worstSeverity(hosts.flatMap((entry) => entry.checks.map((check) => check.severity)));
@@ -11946,7 +12060,9 @@ function conductorDoctorVerbs(ctx) {
 			return preflightCycle(root, cycle, {
 				homeDir: options.homeDir,
 				drivingHost: options.drivingHost,
-				preflightHost: options.preflightHost
+				preflightHost: options.preflightHost,
+				pluginsDir: options.pluginsDir,
+				disabledPlugins: options.disabledPlugins
 			});
 		}
 	};
@@ -12407,7 +12523,7 @@ function createLedgerNamespace(root, options = {}) {
 		register: (registerOptions) => registerLedger(root, registerOptions),
 		migrate: (generation, migrateOptions) => migrateLedger(root, generation, migrateOptions),
 		cleanTemp: (cleanOptions) => cleanTemp(recordPaths(root), cleanOptions),
-		dag: createDagNamespace(root),
+		dag: createDagNamespace(root, options.declaredKnobsOf === void 0 ? {} : { declaredKnobsOf: options.declaredKnobsOf }),
 		cycles: createCyclesNamespace(root, {
 			...options.homeDir === void 0 ? {} : { homeDir: options.homeDir },
 			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
@@ -12426,11 +12542,13 @@ const executors = /* @__PURE__ */ new WeakMap();
 */
 function open(root, options = {}) {
 	if (typeof root !== "string" || root.length === 0) throw new TypeError("open(root, ...) needs a non-empty project root path");
+	const declaredKnobsOf = (dir) => pluginAssemblyOf(dir, options.pluginsDir, void 0, options.disabledPlugins).knobs();
 	const superworker = {
 		root,
 		ledger: createLedgerNamespace(root, {
 			...options.homeDir === void 0 ? {} : { homeDir: options.homeDir },
-			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
+			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost },
+			declaredKnobsOf
 		}),
 		conductor: createConductorNamespace(root, options.executor, {
 			homeDir: options.homeDir,
@@ -12441,9 +12559,9 @@ function open(root, options = {}) {
 		}),
 		config: createConfigNamespace(root, {
 			homeDir: options.homeDir,
-			declaredKnobsOf: (dir) => pluginAssemblyOf(dir, options.pluginsDir, void 0, options.disabledPlugins).knobs()
+			declaredKnobsOf
 		}),
-		sessions: createSessionsNamespace(root),
+		sessions: createSessionsNamespace(root, options.drivingHost),
 		locations: recordLocations(root)
 	};
 	executors.set(superworker, options.executor);
@@ -12503,13 +12621,12 @@ const COMMON_OPTIONS = {
 	"--json": { help: "Print raw JSON" }
 };
 /**
-* The settings a page lists when the run-time list could not be read (a folder with no record
-* directory of its own): the knobs that take only the wide layers, since the narrow ones live on a
-* line and a node such a folder does not have. Worked out from the settings table, so a new wide
-* setting shows up here without a second copy.
+* The settings a page lists when the run-time list could not be read: built-in knobs matching
+* the verb's default scope (project-writable for `set` / `unset`, wide inheritance chain for read
+* verbs), worked out from `BUILTIN_KNOBS` so no second list exists.
 */
-function wideKnobNames() {
-	return Object.entries(BUILTIN_KNOBS).filter(([, knob]) => acceptedLayers(knob).every((layer) => SETTING_LAYERS.includes(layer))).map(([name]) => name);
+function fallbackKnobNames(key) {
+	return key === "config set" || key === "config unset" ? writableKnobNames(BUILTIN_KNOBS, "project") : readableKnobNames(BUILTIN_KNOBS);
 }
 /** One table row's options, with the help cell every word carries supplied here unless the row states its own. */
 function optionsOf(row) {
@@ -12572,7 +12689,7 @@ function specOf(row, knobs) {
 	actions.push(...optionsOf(row));
 	const key = row.group === void 0 ? row.word : `${row.group} ${row.word}`;
 	for (const [index, cell] of (row.positionals ?? []).entries()) {
-		const names = !(index === 0 && CONFIG_KEY_WORDS.has(key)) ? void 0 : knobs !== void 0 && knobs.length > 0 ? knobs : wideKnobNames();
+		const names = !(index === 0 && CONFIG_KEY_WORDS.has(key)) ? void 0 : knobs !== void 0 && knobs.length > 0 ? knobs : fallbackKnobNames(key);
 		const metavar = names === void 0 ? cell.metavar : `{${names.join(",")}}`;
 		actions.push({
 			kind: "positional",
@@ -15306,28 +15423,74 @@ function pluginAnswer(plugin, word, answer) {
 function pluginRefusal(plugin, error, code) {
 	return code === null ? `plugin '${plugin}': main failed: ${error}` : `plugin '${plugin}': ${error}`;
 }
+function parseConfigScopeArgs(rest) {
+	const named = (flag) => {
+		const prefix = `${flag}=`;
+		for (let i = 0; i < rest.length; i++) {
+			const token = rest[i];
+			if (token === "--") break;
+			if (token === flag) return rest[i + 1] ?? "";
+			if (token.startsWith(prefix)) return token.slice(prefix.length);
+		}
+	};
+	const spoken = rest.findIndex((word) => !word.startsWith("-"));
+	const subverb = spoken >= 0 ? rest[spoken] : void 0;
+	const cycle = named("--cycle");
+	if (cycle !== void 0) return {
+		subverb,
+		layer: "cycle",
+		at: { cycle }
+	};
+	const node = named("--node");
+	if (node !== void 0) return {
+		subverb,
+		layer: "node",
+		at: { node }
+	};
+	if (rest.includes("--global")) return {
+		subverb,
+		layer: "global",
+		at: { global: true }
+	};
+	if (rest.includes("--project")) return {
+		subverb,
+		layer: "project",
+		at: { project: true }
+	};
+	return {
+		subverb,
+		layer: void 0,
+		at: void 0
+	};
+}
 /**
 * The knob names in force for this run: read once, before any settings page is built. A `--cycle` /
-* `--node` spelling on the line widens the vocabulary to that layer's own knobs — the line's policies
-* live behind it — so the usage line, the choices and the refusals carry the names the caller is
-* really reaching for.
+* `--node` / `--global` spelling on the line shapes the vocabulary: read verbs (`get` / `list` /
+* `describe`) list the inheritance chain up to that layer, while write verbs (`set` / `unset`) list
+* only the knobs writable at that single target layer (defaulting to `project`).
 */
 async function configKeysOf(io, rest) {
-	const named = (flag) => {
-		const at = rest.indexOf(flag);
-		return at >= 0 ? rest[at + 1] ?? "" : void 0;
-	};
-	const at = rest.includes("--cycle") ? { cycle: named("--cycle") ?? "" } : rest.includes("--node") ? { node: named("--node") ?? "" } : rest.includes("--global") ? { global: true } : void 0;
+	const { subverb, layer, at } = parseConfigScopeArgs(rest);
+	const isWrite = subverb === "set" || subverb === "unset";
 	try {
-		const keys = await sceneOf(io).superworker.config.keys(at);
-		if (rest[rest.findIndex((word) => !word.startsWith("-"))] !== "describe" || (io.disabledPlugins?.length ?? 0) === 0) return keys;
-		const layer = at;
-		const wanted = layer === void 0 ? ["project", "global"] : layer.global === true ? ["global"] : layer.cycle !== void 0 ? ["cycle"] : ["node"];
-		const bundled = await pluginAssemblyOf(projectRootOf(void 0, io.root), io.pluginsDir, void 0, void 0).knobs();
-		const dormant = Object.entries(bundled).filter(([, spec]) => acceptedLayers(spec).some((name) => wanted.includes(name))).map(([name]) => name);
+		const superworker = sceneOf(io).superworker;
+		if (isWrite) return await superworker.config.writableKeys(at);
+		const readAt = layer === "project" ? void 0 : at;
+		const keys = await superworker.config.keys(readAt);
+		if (subverb !== "describe" || (io.disabledPlugins?.length ?? 0) === 0) return keys;
+		const dormant = readableKnobNames(await pluginAssemblyOf(projectRootOf(void 0, io.root), io.pluginsDir, void 0, void 0).knobs(), layer === "project" ? void 0 : layer);
 		return [.../* @__PURE__ */ new Set([...keys, ...dormant])].sort();
 	} catch {
-		return [];
+		let declared = {};
+		try {
+			const disabled = !isWrite && subverb === "describe" ? void 0 : io.disabledPlugins;
+			declared = await pluginAssemblyOf(projectRootOf(void 0, io.root), io.pluginsDir, void 0, disabled).knobs();
+		} catch {
+			declared = {};
+		}
+		const specs = knobSpecs(declared);
+		if (isWrite) return writableKnobNames(specs, layer ?? "project");
+		return readableKnobNames(specs, layer === "project" ? void 0 : layer);
 	}
 }
 /** One answer's bytes as the streams get them: only non-empty text, always newline-terminated. */
