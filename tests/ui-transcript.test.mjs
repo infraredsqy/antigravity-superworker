@@ -194,3 +194,25 @@ test('subagentsFromTranscriptText tracks spawned subagents, parallel roles, repl
   assert.equal(afterSend.find((c) => c.id === CHILD_ID).waitingReply, true)
   assert.equal(afterSend.find((c) => c.id === CHILD_ID).updatedAt, '2026-12-21T16:48:00Z')
 })
+
+test('eventsFromTranscriptText emits turn/end for canceled, errored, and completed planner steps', () => {
+  const mk = (obj) => JSON.stringify(obj)
+  const raw = [
+    mk({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-21T16:55:29Z', tool_calls: [{ name: 'read_file', args: { Path: '"a"' } }] }),
+    mk({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'CANCELED', created_at: '2026-12-21T16:55:35Z', tool_calls: [{ name: 'run_command', args: { CommandLine: '"ls"' } }] }),
+    mk({ step_index: 3, type: 'GENERIC', status: 'CANCELED', created_at: '2026-12-21T16:55:36Z', content: 'canceled' }),
+    mk({ step_index: 4, type: 'PLANNER_RESPONSE', status: 'ERROR', created_at: '2026-12-21T16:55:37Z' }),
+    mk({ step_index: 5, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-21T16:55:38Z', content: 'all done' }),
+  ].join('\n')
+
+  const ends = eventsFromTranscriptText(raw).filter((e) => e.type === 'turn/end')
+  assert.deepEqual(
+    ends.map((e) => e.data.reason),
+    [
+      { kind: 'aborted', reason: { kind: 'user' } },
+      { kind: 'aborted', reason: { kind: 'user' } },
+      { kind: 'error' },
+      { kind: 'completed' },
+    ],
+  )
+})

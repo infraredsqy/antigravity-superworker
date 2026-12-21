@@ -174,6 +174,34 @@ export function eventsFromTranscriptText(rawText) {
           },
         })
       }
+      if (entry.status === 'CANCELED' || entry.status === 'CANCELLED') {
+        events.push({
+          type: 'turn/end',
+          ...(time === undefined ? {} : { time }),
+          data: { reason: { kind: 'aborted', reason: { kind: 'user' } } },
+        })
+      } else if (entry.status === 'ERROR') {
+        events.push({
+          type: 'turn/end',
+          ...(time === undefined ? {} : { time }),
+          data: { reason: { kind: 'error' } },
+        })
+      } else if (entry.status === 'DONE' && calls.length === 0) {
+        events.push({
+          type: 'turn/end',
+          ...(time === undefined ? {} : { time }),
+          data: { reason: { kind: 'completed' } },
+        })
+      }
+      continue
+    }
+
+    if (entry.type === 'GENERIC' && (entry.status === 'CANCELED' || entry.status === 'CANCELLED')) {
+      events.push({
+        type: 'turn/end',
+        ...(time === undefined ? {} : { time }),
+        data: { reason: { kind: 'aborted', reason: { kind: 'user' } } },
+      })
       continue
     }
 
