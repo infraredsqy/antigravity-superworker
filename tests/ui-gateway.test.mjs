@@ -498,6 +498,18 @@ test('GET /api/ui/sessions merges LS conversations and registry sessions into Ov
         state: { runState: 'RUN_STATE_RUNNING' },
         updatedAt: '2026-12-15T10:07:00Z',
       },
+      {
+        id: 'conv-ls-native',
+        annotations: { title: 'Native LS Title' },
+        metadata: { createTime: '2026-12-15T10:00:00Z' },
+        state: { runState: 'RUN_STATE_RUNNING', updateTime: '2026-12-15T10:08:00Z' },
+      },
+      {
+        id: 'conv-ls-created-only',
+        annotations: { title: 'Created Only Title' },
+        metadata: { createTime: '2026-12-15T10:09:00Z' },
+        state: { runState: 'RUN_STATE_IDLE' },
+      },
     ],
   })
 
@@ -506,7 +518,7 @@ test('GET /api/ui/sessions merges LS conversations and registry sessions into Ov
     assert.equal(res.status, 200)
     const body = JSON.parse(res.body)
     assert.equal(body.ok, true)
-    assert.deepEqual(body.sessions.ids, ['conv-ls-and-reg', 'conv-ls-only', 'conv-reg-only'])
+    assert.deepEqual(body.sessions.ids, ['conv-ls-and-reg', 'conv-ls-only', 'conv-ls-native', 'conv-ls-created-only', 'conv-reg-only'])
     assert.deepEqual(body.sessions.byId['conv-ls-and-reg'], {
       id: 'conv-ls-and-reg',
       running: false,
@@ -518,6 +530,18 @@ test('GET /api/ui/sessions merges LS conversations and registry sessions into Ov
       running: true,
       displayTitle: 'Live LS Task',
       updatedAt: '2026-12-15T10:07:00Z',
+    })
+    assert.deepEqual(body.sessions.byId['conv-ls-native'], {
+      id: 'conv-ls-native',
+      running: true,
+      displayTitle: 'Native LS Title',
+      updatedAt: '2026-12-15T10:08:00Z',
+    })
+    assert.deepEqual(body.sessions.byId['conv-ls-created-only'], {
+      id: 'conv-ls-created-only',
+      running: false,
+      displayTitle: 'Created Only Title',
+      updatedAt: '2026-12-15T10:09:00Z',
     })
     assert.deepEqual(body.sessions.byId['conv-reg-only'], {
       id: 'conv-reg-only',

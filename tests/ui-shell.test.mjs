@@ -63,7 +63,7 @@ async function flushMicrotasks(turns = 8) {
   }
 }
 
-async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetchImpl, toggleConversation, defaultPrefs, prefFields, themeEnv }) {
+async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetchImpl, toggleConversation, defaultPrefs, prefFields, themeEnv, fastTimers }) {
   const source = await readFile(SHELL_PATH, 'utf8')
   const themePolaritySource = await readFile(THEME_POLARITY_PATH, 'utf8')
   let mountedProps = null
@@ -111,7 +111,8 @@ async function mountShellSandbox(t, { getWorkspaceUris, onWorkspaceChange, fetch
     Number,
     String,
     setTimeout(fn, ms) {
-      const handle = globalThis.setTimeout(fn, ms)
+      const delay = fastTimers && ms >= 1000 ? 1 : ms
+      const handle = globalThis.setTimeout(fn, delay)
       if (handle && typeof handle.unref === 'function') handle.unref()
       timers.add({ kind: 'timeout', handle })
       return handle
@@ -584,6 +585,67 @@ test('boot keeps one sessions channel: firing the poll intervals never re-fetche
   for (const callback of [...sandbox.intervals]) await callback()
   await flushMicrotasks()
   assert.equal(sessionsCalls, afterMount, 'no poll interval re-fetches the sessions endpoint beside the watch channel')
+})
+
+test('port.watch refreshes /api/ui/sessions on unchanged version and re-emits frame when session state flips', async (t) => {
+  let fakeNow = 1_000_000
+  const origNow = Date.now
+  Date.now = () => fakeNow
+  t.after(() => { Date.now = origNow })
+
+  let sessionsCalls = 0
+  let running = true
+  const delivered = []
+  const sandbox = await mountShellSandbox(t, {
+    fastTimers: true,
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
+    fetchImpl: defaultShellFetch({
+      prefsRevision: 0,
+      routes: {
+        '/api/ui/version': jsonResponse(200, { ok: true, version: 'v1' }),
+        '/api/ui/frame': jsonResponse(200, {
+          ok: true,
+          version: 'v1',
+          frame: { workspaceRoot: 'c:/Users/demo/dsh-superworker', at: 1, reading: { state: 'records' }, sessions: { notes: {} } },
+        }),
+        '/api/ui/sessions': () => {
+          sessionsCalls += 1
+          return jsonResponse(200, {
+            ok: true,
+            sessions: {
+              ids: ['conv-1'],
+              byId: { 'conv-1': { id: 'conv-1', running } },
+            },
+          })
+        },
+      },
+    }),
+  })
+
+  assert.ok(sandbox.mounted)
+  const stopWatch = sandbox.mounted.port.watch('antigravity', 'c:/Users/demo/dsh-superworker', (frame) => {
+    delivered.push(frame)
+  })
+  t.after(stopWatch)
+  await flushMicrotasks(12)
+  assert.equal(delivered.length, 1, 'initial frame delivered once')
+  const callsAfterInitial = sessionsCalls
+
+  // Advance past SESSIONS_REFRESH_MS while running is unchanged: refreshes once, no extra frame emitted.
+  fakeNow += 5000
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 25))
+  await flushMicrotasks(12)
+  assert.ok(sessionsCalls > callsAfterInitial, 'watch poll refreshed /api/ui/sessions on unchanged version')
+  assert.equal(delivered.length, 1, 'unchanged sessions do not re-emit frame')
+
+  // Flip running state and advance again: re-emits frame with fresh `at`.
+  running = false
+  fakeNow += 5000
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 25))
+  await flushMicrotasks(12)
+  assert.equal(delivered.length, 2, 'changed sessions re-emit frame')
+  assert.equal(sandbox.mounted.sessions.byId['conv-1'].running, false)
+  assert.ok(delivered[1].at > delivered[0].at, 'refreshed frame advances `at` so React recomputes overview')
 })
 
 test('the sandbox host globals mirror the panel artifact: every PANEL_PREF_FIELDS key is carried', async () => {

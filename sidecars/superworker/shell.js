@@ -21,6 +21,7 @@
   /** The pseudo session id this seat carries: the sidecar road has no conversation of its own. */
   var SESSION_ID = 'antigravity'
   var VERSION_POLL_MS = 1500
+  var SESSIONS_REFRESH_MS = 4500
   var WORKSPACES_POLL_MS = 5000
 
   var sidecarFetch = window.sidecar && typeof window.sidecar.fetch === 'function'
@@ -118,11 +119,15 @@
     watch: function (_sessionId, workspaceRoot, onFrame) {
       var live = true
       var lastVersion = null
+      var lastFrame = null
+      var lastSessionsAt = 0
       var push = function () {
+        lastSessionsAt = Date.now()
         return Promise.all([refreshSessions(), fetchFrame(workspaceRoot)]).then(
           function (results) {
             var answer = results[1]
             lastVersion = answer.version
+            lastFrame = answer.frame
             if (live) onFrame(answer.frame)
           },
           function (error) {
@@ -136,8 +141,15 @@
           if (!live) return
           return callApi('/api/ui/version?root=' + encodeURIComponent(workspaceRoot)).then(function (answer) {
             if (!live) return
-            if (answer.version === lastVersion) return
-            return push()
+            if (answer.version !== lastVersion) return push()
+            if (Date.now() - lastSessionsAt < SESSIONS_REFRESH_MS) return
+            lastSessionsAt = Date.now()
+            return refreshSessions().then(function (changed) {
+              if (!changed || !live || lastFrame === null) return
+              var refreshed = Object.assign({}, lastFrame, { at: Date.now() })
+              lastFrame = refreshed
+              onFrame(refreshed)
+            })
           }).catch(function () { /* a missed beat keeps the last frame on screen */ }).then(poll)
         })
       })()
@@ -527,9 +539,10 @@
 
   function applySessions(answer) {
     var incoming = answer && answer.sessions && typeof answer.sessions === 'object' ? answer.sessions : null
-    if (!incoming) return
+    if (!incoming) return false
     var nextIds = Array.isArray(incoming.ids) ? incoming.ids.filter(function (id) { return typeof id === 'string' && id.length > 0 }) : []
     var nextById = incoming.byId && typeof incoming.byId === 'object' ? incoming.byId : {}
+    var prevSig = JSON.stringify(sessionsSnapshot)
     sessionsSnapshot.ids.splice.apply(sessionsSnapshot.ids, [0, sessionsSnapshot.ids.length].concat(nextIds))
     Object.keys(sessionsSnapshot.byId).forEach(function (key) {
       if (!Object.prototype.hasOwnProperty.call(nextById, key)) delete sessionsSnapshot.byId[key]
@@ -538,16 +551,18 @@
       sessionsSnapshot.byId[key] = nextById[key]
     })
     syncKnownIds(nextIds)
+    return JSON.stringify(sessionsSnapshot) !== prevSig
   }
 
   function refreshSessions() {
     return callApi('/api/ui/sessions').then(
       function (answer) {
         sessionsSettled = true
-        applySessions(answer)
+        return applySessions(answer)
       },
       function () {
         sessionsSettled = true
+        return false
       },
     )
   }

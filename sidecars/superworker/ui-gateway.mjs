@@ -267,12 +267,19 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
       const id = nonEmptyText(entry.id) ?? nonEmptyText(entry.conversationId) ?? nonEmptyText(conv?.id)
       if (id === undefined) continue
       const row = ensureRow(id)
-      const title = nonEmptyText(entry.title) ?? nonEmptyText(conv?.title)
+      const title = nonEmptyText(entry.title) ?? nonEmptyText(entry.annotations?.title) ?? nonEmptyText(conv?.title) ?? nonEmptyText(conv?.annotations?.title)
       if (title !== undefined) row.displayTitle = title
       const runState = nonEmptyText(entry.state?.runState) ?? nonEmptyText(entry.runState) ?? nonEmptyText(conv?.state?.runState)
       const running = runningFromRunState(runState)
       if (running !== undefined) row.running = running
-      const updatedAt = nonEmptyText(entry.updatedAt) ?? nonEmptyText(entry.updateTime) ?? nonEmptyText(entry.lastModifiedTime) ?? nonEmptyText(entry.createdAt)
+      const updatedAt = nonEmptyText(entry.updatedAt)
+        ?? nonEmptyText(entry.state?.updateTime)
+        ?? nonEmptyText(entry.updateTime)
+        ?? nonEmptyText(entry.lastModifiedTime)
+        ?? nonEmptyText(entry.createdAt)
+        ?? nonEmptyText(entry.metadata?.createTime)
+        ?? nonEmptyText(conv?.state?.updateTime)
+        ?? nonEmptyText(conv?.metadata?.createTime)
       if (updatedAt !== undefined) row.updatedAt = updatedAt
     }
     if (registry !== undefined && registry !== null) {
