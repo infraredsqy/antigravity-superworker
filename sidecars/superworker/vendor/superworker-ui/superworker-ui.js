@@ -17956,22 +17956,7 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	const LINK_DOT_R = 2.5;
-	function layoutLink(input) {
-		const { main, child, rowIndex, rowCount, gap } = input;
-		if (child.width <= 0) return void 0;
-		const fromX = main.left + main.width;
-		if (child.left < fromX) return void 0;
-		if (gap < 0) return void 0;
-		if (rowIndex === void 0 || !Number.isInteger(rowIndex) || rowIndex < 0) return void 0;
-		if (!Number.isInteger(rowCount) || rowIndex >= rowCount) return void 0;
-		const visible = Math.min(rowCount, main.rowsRoom);
-		const slot = rowIndex - (rowCount - visible);
-		if (slot < 0 || slot >= visible) return void 0;
-		const feedBottom = main.top + main.height - FRAME_SIDE - 20;
-		const fromY = feedBottom - (rowCount - 1 - rowIndex) * 24 - 12;
-		if (fromY < main.top + 96 || fromY > feedBottom) return void 0;
-		const toX = child.left;
-		const toY = child.top + child.height / 2;
+	function buildLink(fromX, fromY, toX, toY, gap) {
 		const midX = fromX + gap / 2;
 		const dy = toY - fromY;
 		if (dy === 0) return {
@@ -17990,6 +17975,64 @@ var SuperworkerUI = (function(exports) {
 			toX,
 			toY
 		};
+	}
+	function centeredAnchorYs(main, count) {
+		const midY = main.top + main.height / 2;
+		if (count <= 1) return count === 1 ? [midY] : [];
+		const edgePad = Math.min(20, main.height / 2);
+		const span = Math.max(0, main.height - edgePad * 2);
+		const step = Math.min(24, span / (count - 1));
+		const start = midY - (count - 1) * step / 2;
+		return Array.from({ length: count }, (_, index) => start + index * step);
+	}
+	function layoutLink(input) {
+		const { main, child, rowIndex, rowCount, gap } = input;
+		if (child.width <= 0) return void 0;
+		const fromX = main.left + main.width;
+		if (child.left < fromX) return void 0;
+		if (gap < 0) return void 0;
+		if (rowIndex === void 0 || !Number.isInteger(rowIndex) || rowIndex < 0) return void 0;
+		if (!Number.isInteger(rowCount) || rowIndex >= rowCount) return void 0;
+		const visible = Math.min(rowCount, main.rowsRoom);
+		const slot = rowIndex - (rowCount - visible);
+		if (slot < 0 || slot >= visible) return void 0;
+		const feedBottom = main.top + main.height - FRAME_SIDE - 20;
+		const fromY = feedBottom - (rowCount - 1 - rowIndex) * 24 - 12;
+		if (fromY < main.top + 96 || fromY > feedBottom) return void 0;
+		return buildLink(fromX, fromY, child.left, child.top + child.height / 2, gap);
+	}
+	function layoutLinks(input) {
+		const { main, items, rowCount } = input;
+		const fromX = main.left + main.width;
+		const drawable = items.filter((item) => item.child.width > 0 && item.child.left >= fromX);
+		if (drawable.length === 0) return [];
+		const exact = [];
+		for (const item of drawable) {
+			const link = layoutLink({
+				main,
+				child: item.child,
+				rowIndex: item.rowIndex,
+				rowCount,
+				gap: item.child.left - fromX
+			});
+			if (link === void 0) {
+				const sorted = drawable.map((one, order) => ({
+					one,
+					order,
+					toY: one.child.top + one.child.height / 2
+				})).sort((a, b) => a.toY - b.toY || a.order - b.order);
+				const ys = centeredAnchorYs(main, sorted.length);
+				return sorted.map(({ one, toY }, index) => ({
+					id: one.id,
+					link: buildLink(fromX, ys[index], one.child.left, toY, one.child.left - fromX)
+				}));
+			}
+			exact.push({
+				id: item.id,
+				link
+			});
+		}
+		return exact;
 	}
 	const BORN_SCALE = .28;
 	function layoutBirth(input) {
@@ -18430,38 +18473,33 @@ var SuperworkerUI = (function(exports) {
 		const links = import_react.useMemo(() => {
 			const main = reading.main;
 			if (main === null) return [];
-			const out = [];
+			const items = [];
 			const lines = mode === "brief" ? brief.get(main.id) ?? [] : null;
 			const lineOf = (rowIndex) => lines === null ? rowIndex : lines.findIndex((one) => rowIndex >= one.from && rowIndex <= one.to);
-			const tie = (id, window, box) => {
+			const add = (id, window, box) => {
 				if (window === void 0 || box === void 0) return;
 				const callId = window.dispatchCallId;
-				if (callId === void 0) return;
-				const rowIndex = main.rows.findIndex((row) => row.callId === callId);
-				if (rowIndex < 0) return;
-				const line = lineOf(rowIndex);
-				if (line < 0) return;
-				const link = layoutLink({
-					main: placement.main,
-					child: box,
-					rowIndex: line,
-					rowCount: lines === null ? main.rows.length : lines.length,
-					gap: box.left - (placement.main.left + placement.main.width)
-				});
-				if (link !== void 0) out.push({
+				const rowIndex = callId === void 0 ? -1 : main.rows.findIndex((row) => row.callId === callId);
+				const line = rowIndex < 0 ? -1 : lineOf(rowIndex);
+				items.push({
 					id,
-					link
+					child: box,
+					rowIndex: line < 0 ? void 0 : line
 				});
 			};
 			reading.children.forEach((child) => {
 				const box = boxOf(child.id);
-				if (box !== void 0) tie(child.id, child, box);
+				if (box !== void 0) add(child.id, child, box);
 			});
 			for (const id of leavingIds) {
 				if (currentIds.has(id)) continue;
-				tie(id, windowsRef.current.get(id), boxOf(id) ?? boxesRef.current.get(id));
+				add(id, windowsRef.current.get(id), boxOf(id) ?? boxesRef.current.get(id));
 			}
-			return out;
+			return layoutLinks({
+				main: placement.main,
+				items,
+				rowCount: lines === null ? main.rows.length : lines.length
+			});
 		}, [
 			reading,
 			placement,
