@@ -12833,7 +12833,7 @@ var SuperworkerUI = (function(exports) {
 		if (!input.settled || !input.owed) return null;
 		const ending = input.ending;
 		if (ending === void 0) {
-			if (input.moving) return null;
+			if (input.moving || input.yielding) return null;
 			if (input.cell?.manual === true) return input.cell.handed === true ? null : "waiting";
 			return input.cell?.stranded === true ? "alert" : null;
 		}
