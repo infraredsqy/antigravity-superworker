@@ -648,6 +648,61 @@ test('port.watch refreshes /api/ui/sessions on unchanged version and re-emits fr
   assert.ok(delivered[1].at > delivered[0].at, 'refreshed frame advances `at` so React recomputes overview')
 })
 
+test('sessionWindowsSource polls /api/ui/events only while watched, publishes on change, and clears on unwatch', async (t) => {
+  let step = 0
+  let eventCalls = 0
+  let notifications = 0
+  const sandbox = await mountShellSandbox(t, {
+    fastTimers: true,
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
+    fetchImpl: defaultShellFetch({
+      prefsRevision: 0,
+      routes: {
+        '/api/ui/events': (path) => {
+          eventCalls += 1
+          assert.match(path, /id=conv-1/)
+          const events = step === 0
+            ? [{ type: 'user/message', time: 1000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'start' }] } }]
+            : [
+                { type: 'user/message', time: 1000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'start' }] } },
+                { type: 'assistant/message', time: 2000, data: { message: { content: [{ type: 'text', text: 'done' }] } } },
+              ]
+          return jsonResponse(200, { ok: true, id: 'conv-1', events })
+        },
+      },
+    }),
+  })
+
+  assert.ok(sandbox.mounted)
+  const { windows } = sandbox.mounted
+  const off = windows.subscribe(() => { notifications += 1 })
+  t.after(off)
+  t.after(() => windows.watch([]))
+
+  assert.equal(eventCalls, 0, 'no events fetched before watch')
+  windows.watch(['conv-1'])
+  await flushMicrotasks(12)
+  assert.equal(eventCalls >= 1, true)
+  assert.equal(windows.getSnapshot()['conv-1'].length, 1)
+  const firstRef = windows.getSnapshot()
+  const notificationsAfterFirst = notifications
+  assert.ok(notificationsAfterFirst >= 1)
+
+  step = 1
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 25))
+  await flushMicrotasks(12)
+  assert.equal(windows.getSnapshot()['conv-1'].length, 2)
+  assert.notStrictEqual(windows.getSnapshot(), firstRef, 'changed events publish a fresh snapshot reference')
+
+  windows.watch([])
+  await flushMicrotasks(8)
+  assert.equal(windows.getSnapshot()['conv-1'], undefined, 'unwatched session drops from snapshot')
+  const callsAfterUnwatch = eventCalls
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 25))
+  await flushMicrotasks(8)
+  assert.equal(eventCalls, callsAfterUnwatch, 'polling stops once watch([]) is called')
+})
+
 test('the sandbox host globals mirror the panel artifact: every PANEL_PREF_FIELDS key is carried', async () => {
   const artifact = await readFile(PANEL_ARTIFACT, 'utf8')
   const declared = artifact.match(/PANEL_PREF_FIELDS\s*=\s*\{([^}]*)\}/)

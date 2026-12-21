@@ -10,6 +10,7 @@ import { booleanField, createUiPrefsStore } from './ui-prefs-store.mjs'
 import { createRecordReader } from './ui-reading.mjs'
 import { createWordsFace } from './ui-words.mjs'
 import { createSessionDoors } from './ui-doors.mjs'
+import { createTranscriptReader } from './ui-transcript.mjs'
 import { hostsProbe as defaultHostsProbe } from './hosts-probe.mjs'
 import { THEME_STYLESHEET } from './ui-theme.mjs'
 
@@ -208,7 +209,7 @@ export function aliveIdsOfLsConversations(entries) {
   return [...ids]
 }
 
-export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, packageRoot, agProjectsDir, listConversations, aliveOf, modelsCatalogOf, hostsProbe: injectedHostsProbe, onPrefWrite }) {
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, appDataDir, packageRoot, agProjectsDir, listConversations, aliveOf, readEvents, modelsCatalogOf, hostsProbe: injectedHostsProbe, onPrefWrite }) {
   const activeHostsProbe = injectedHostsProbe ?? defaultHostsProbe
   const projectsDir = agProjectsDir !== undefined
     ? agProjectsDir
@@ -222,6 +223,9 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
   const prefsOf = async () => (await prefsDoc()).fields
 
   const reader = createRecordReader({ vendorRoot, aliveOf })
+  const transcripts = typeof readEvents === 'function'
+    ? { readEvents }
+    : createTranscriptReader({ appDataDir, homeDir })
   const words = createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf })
   const readModelsCatalog = typeof modelsCatalogOf === 'function'
     ? modelsCatalogOf
@@ -383,6 +387,14 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
       case '/api/ui/sessions': {
         if (method !== 'GET') return fail(405, 'method_not_allowed')
         return sessionsAnswer()
+      }
+
+      case '/api/ui/events': {
+        if (method !== 'GET') return fail(405, 'method_not_allowed')
+        const id = typeof search?.get === 'function' ? (search.get('id') ?? '').trim() : ''
+        if (id.length === 0) return fail(400, 'invalid_session')
+        const events = await transcripts.readEvents(id).catch(() => [])
+        return ok({ id, events: Array.isArray(events) ? events : [] })
       }
 
       case '/api/ui/prefs': {

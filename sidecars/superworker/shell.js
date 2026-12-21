@@ -4,8 +4,8 @@
  * It fills in the seams a foreign host owes the panel — the port (every read and write over this
  * origin's `/api/ui/…` endpoints), the preferences (the panel's own switches, kept in the sidecar's
  * data directory), the workspace list (the sidecar's registered projects merged with the host's
- * open workspace), and the session windows (honestly empty: no live transcript exists to show, so
- * none is drawn) — then mounts the panel from the vendored artifact. Nothing here redraws the
+ * open workspace), and the session windows (polled from `/api/ui/events`, backed by the host's
+ * `transcript.jsonl` log, only while the Overview tab watches session ids) — then mounts the panel from the vendored artifact. Nothing here redraws the
  * panel or re-reads the records: the panel is the record's face, this shell is only its road in.
  *
  * Change awareness rides the backend's directory fingerprint: `watch` pushes the first frame at
@@ -22,6 +22,7 @@
   var SESSION_ID = 'antigravity'
   var VERSION_POLL_MS = 1500
   var SESSIONS_REFRESH_MS = 4500
+  var EVENTS_POLL_MS = 2000
   var WORKSPACES_POLL_MS = 5000
 
   var sidecarFetch = window.sidecar && typeof window.sidecar.fetch === 'function'
@@ -508,6 +509,118 @@
     }
   }
 
+  /* ---- the session event windows: polled on demand from /api/ui/events ---- */
+
+  function sessionWindowsSource() {
+    var EMPTY_LIVE = Object.freeze({})
+    var listeners = new Set()
+    var snapshot = Object.freeze({})
+    var sigs = {}
+    var watched = []
+    var inFlight = {}
+    var timer = null
+    var generation = 0
+
+    var publish = function (next) {
+      snapshot = next
+      for (var listener of listeners) listener()
+    }
+
+    var rebuildSnapshot = function (nextMap) {
+      var out = {}
+      watched.forEach(function (id) {
+        if (Object.prototype.hasOwnProperty.call(nextMap, id)) out[id] = nextMap[id]
+      })
+      return out
+    }
+
+    var fetchOne = function (id, gen) {
+      if (inFlight[id]) return
+      inFlight[id] = true
+      callApi('/api/ui/events?id=' + encodeURIComponent(id)).then(
+        function (answer) {
+          delete inFlight[id]
+          if (gen !== generation || watched.indexOf(id) === -1) return
+          var events = Array.isArray(answer.events) ? answer.events : []
+          var sig = JSON.stringify(events)
+          if (sigs[id] === sig) return
+          sigs[id] = sig
+          var next = rebuildSnapshot(snapshot)
+          next[id] = events
+          publish(next)
+        },
+        function () {
+          delete inFlight[id]
+        },
+      )
+    }
+
+    var stopTimer = function () {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+    }
+
+    var schedulePoll = function () {
+      stopTimer()
+      if (watched.length === 0) return
+      var gen = generation
+      timer = setTimeout(function () {
+        timer = null
+        if (gen !== generation || watched.length === 0) return
+        watched.forEach(function (id) { fetchOne(id, gen) })
+        schedulePoll()
+      }, EVENTS_POLL_MS)
+    }
+
+    return {
+      getSnapshot: function () { return snapshot },
+      getLive: function () { return EMPTY_LIVE },
+      subscribe: function (listener) {
+        listeners.add(listener)
+        return function () { listeners.delete(listener) }
+      },
+      watch: function (ids) {
+        var next = []
+        var seen = {}
+        ;(Array.isArray(ids) ? ids : []).forEach(function (id) {
+          if (typeof id === 'string' && id.length > 0 && !seen[id]) {
+            seen[id] = true
+            next.push(id)
+          }
+        })
+        var same = next.length === watched.length && next.every(function (id, idx) { return id === watched[idx] })
+        if (same) return
+        var prev = watched
+        watched = next
+        generation += 1
+        inFlight = {}
+
+        var dropped = false
+        var nextMap = {}
+        next.forEach(function (id) {
+          if (Object.prototype.hasOwnProperty.call(snapshot, id)) nextMap[id] = snapshot[id]
+        })
+        prev.forEach(function (id) {
+          if (!seen[id]) {
+            delete sigs[id]
+            dropped = true
+          }
+        })
+        if (dropped) publish(nextMap)
+
+        if (watched.length === 0) {
+          stopTimer()
+          return
+        }
+        var gen = generation
+        watched.forEach(function (id) { fetchOne(id, gen) })
+        schedulePoll()
+      },
+    }
+  }
+
   /* ---- the mount: seams filled, panel drawn ---- */
 
   function knownSessionsOf(items) {
@@ -579,6 +692,7 @@
     }
     var prefs = prefsSource()
     var workspaces = workspaceSource()
+    var windows = sessionWindowsSource()
     var mount = function (items) {
       knownSessionsOf(items).forEach(function (id) { knownSessions.add(id) })
       ui.mountSuperworkerPanel({
@@ -588,7 +702,7 @@
         prefs: prefs,
         workspaces: workspaces,
         sessions: sessionsSnapshot,
-        windows: ui.NO_WINDOWS,
+        windows: windows,
         knownSessions: knownSessions,
         openSession: openSession,
         includeGlobalSettings: true,

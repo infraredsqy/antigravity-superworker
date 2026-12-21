@@ -65,7 +65,7 @@ HTTP server. Both roads share one UI protocol face:
   say", never as "every known session is gone", so sessions this machine cannot see stay unjudged.
 - **Host theme & honest shell.** `ui-theme.mjs` maps Antigravity CSS variables onto `--dsw-*`
   tokens with DSH fallbacks; `shell.js` polls version (no fabricated push channel) and leaves
-  session transcript windows empty when no live transcript exists.
+  session transcript windows polled on demand from `/api/ui/events` (`ui-transcript.mjs`).
 
 ## Autonomous conductor (standalone without DSH)
 

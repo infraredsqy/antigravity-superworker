@@ -94,7 +94,8 @@ test('the entry pages, the static half, and the theme bridge cover every token t
     assert.equal(shell.status, 200)
     const shellText = shell.body.toString('utf8')
     assert.match(shellText, /mountSuperworkerPanel/, 'the shell mounts the panel from the artifact')
-    assert.match(shellText, /NO_WINDOWS/, 'the shell serves the honest empty windows face')
+    assert.match(shellText, /sessionWindowsSource/, 'the shell wires the on-demand transcript windows face')
+    assert.match(shellText, /\/api\/ui\/events/, 'the shell polls the transcript events endpoint')
 
     const preload = await gateway.handle('GET', '/preload.js', new URLSearchParams(), '', undefined)
     assert.equal(preload.status, 200)
@@ -549,6 +550,36 @@ test('GET /api/ui/sessions merges LS conversations and registry sessions into Ov
       displayTitle: 'fix bug',
       updatedAt: '2026-12-15T09:30:00Z',
     })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('GET /api/ui/events serves transcript events and rejects missing session id', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-events-'))
+  const seen = []
+  const gateway = createUiGateway({
+    vendorRoot: VENDOR_ROOT,
+    dataDir: join(root, 'data'),
+    registry: null,
+    executor: fakeExecutor(),
+    readEvents: async (id) => {
+      seen.push(id)
+      return [{ type: 'user/message', time: 1000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } }]
+    },
+  })
+  try {
+    const missing = await gateway.handle('GET', '/api/ui/events', new URLSearchParams(), '', undefined)
+    assert.equal(missing.status, 400)
+    assert.equal(JSON.parse(missing.body).error, 'invalid_session')
+
+    const okRes = await gateway.handle('GET', '/api/ui/events', new URLSearchParams({ id: 'conv-1' }), '', undefined)
+    assert.equal(okRes.status, 200)
+    const body = JSON.parse(okRes.body)
+    assert.equal(body.ok, true)
+    assert.equal(body.id, 'conv-1')
+    assert.equal(body.events.length, 1)
+    assert.deepEqual(seen, ['conv-1'])
   } finally {
     await rm(root, { recursive: true, force: true })
   }
