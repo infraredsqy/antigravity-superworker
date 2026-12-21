@@ -216,3 +216,61 @@ test('eventsFromTranscriptText emits turn/end for canceled, errored, and complet
     ],
   )
 })
+
+test('eventsFromTranscriptText emits subagent anchor events and suppresses turn/end while yielding for a subagent', () => {
+  const mk = (obj) => JSON.stringify(obj)
+  const raw = [
+    mk({
+      step_index: 51,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-12-21T16:46:51Z',
+      tool_calls: [
+        { name: 'update_focus', args: { focus: '"Working"' } },
+        { name: 'invoke_subagent', args: { Role: '"Doc-sync"' } },
+      ],
+    }),
+    mk({ step_index: 52, type: 'GENERIC', status: 'DONE', created_at: '2026-12-21T16:46:56Z', content: 'OK' }),
+    mk({
+      step_index: 53,
+      type: 'GENERIC',
+      status: 'DONE',
+      created_at: '2026-12-21T16:47:02Z',
+      content: `Created the following subagent:\n{\n  "conversationId": "${CHILD_ID}",\n  "workspaceUris": []\n}`,
+    }),
+    mk({
+      step_index: 54,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-12-21T16:47:03Z',
+      content: 'Waiting for Doc-sync.',
+    }),
+    mk({
+      step_index: 55,
+      type: 'SYSTEM_MESSAGE',
+      created_at: '2026-12-21T16:47:23Z',
+      content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-21T16:47:23Z sender=${CHILD_ID} priority=MESSAGE_PRIORITY_HIGH content=done\n</SYSTEM_MESSAGE>`,
+    }),
+    mk({
+      step_index: 56,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-12-21T16:47:30Z',
+      content: 'Finished.',
+    }),
+  ].join('\n')
+
+  const events = eventsFromTranscriptText(raw)
+  const call = events.find((e) => e.type === 'tool/call' && e.data.name === 'subagent')
+  assert.ok(call, 'subagent tool/call emitted')
+  const catalog = events.find((e) => e.type === 'subagent/catalog')
+  assert.deepEqual(catalog?.data, { childId: CHILD_ID, name: CHILD_ID })
+  const activation = events.find((e) => e.type === 'tool/result' && e.data?.message?.toolCallId === call.data.callId)
+  assert.equal(activation?.data?.message?.content?.[0]?.text, `started subagent ${CHILD_ID}`)
+
+  // Only the post-reply DONE response emits turn/end (the yield at step 54 is suppressed).
+  const ends = events.filter((e) => e.type === 'turn/end')
+  assert.equal(ends.length, 1)
+  assert.equal(ends[0].time, Date.parse('2026-12-21T16:47:30Z'))
+  assert.deepEqual(ends[0].data.reason, { kind: 'completed' })
+})

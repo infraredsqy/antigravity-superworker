@@ -120,6 +120,9 @@ export function eventsFromTranscriptText(rawText) {
   if (typeof rawText !== 'string' || rawText.length === 0) return []
   const events = []
   let firstTime
+  let pendingSubagentCalls = []
+  const knownSubagents = new Set()
+  const waitingSubagents = new Set()
   const lines = rawText.split(/\r?\n/)
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
@@ -147,7 +150,17 @@ export function eventsFromTranscriptText(rawText) {
       continue
     }
 
+    if (entry.type === 'SYSTEM_MESSAGE' && typeof entry.content === 'string') {
+      SUBAGENT_REPLY_RE.lastIndex = 0
+      let match
+      while ((match = SUBAGENT_REPLY_RE.exec(entry.content)) !== null) {
+        waitingSubagents.delete(match[2])
+      }
+      continue
+    }
+
     if (entry.type === 'PLANNER_RESPONSE') {
+      pendingSubagentCalls = []
       const blocks = []
       const thinking = typeof entry.thinking === 'string' ? clip(entry.thinking) : ''
       if (thinking) blocks.push({ type: 'reasoning', text: thinking })
@@ -162,14 +175,27 @@ export function eventsFromTranscriptText(rawText) {
       }
       const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : []
       for (let j = 0; j < calls.length; j += 1) {
-        const mapped = mapToolCall(calls[j])
+        const rawCall = calls[j]
+        const rawName = typeof rawCall?.name === 'string' && rawCall.name.length > 0
+          ? rawCall.name
+          : typeof rawCall?.tool_name === 'string' && rawCall.tool_name.length > 0
+            ? rawCall.tool_name
+            : ''
+        if (rawName === 'send_message') {
+          const rawArgs = unwrapArgs(rawCall?.args ?? rawCall?.arguments)
+          const recipient = typeof rawArgs.Recipient === 'string' ? rawArgs.Recipient.trim() : ''
+          if (knownSubagents.has(recipient)) waitingSubagents.add(recipient)
+        }
+        const mapped = mapToolCall(rawCall)
         if (!mapped) continue
+        const callId = `ag-${stepKey}-${j}`
+        if (mapped.name === 'subagent') pendingSubagentCalls.push(callId)
         events.push({
           type: 'tool/call',
           ...(time === undefined ? {} : { time }),
           data: {
             name: mapped.name,
-            callId: `ag-${stepKey}-${j}`,
+            callId,
             arguments: JSON.stringify(mapped.args),
           },
         })
@@ -186,7 +212,8 @@ export function eventsFromTranscriptText(rawText) {
           ...(time === undefined ? {} : { time }),
           data: { reason: { kind: 'error' } },
         })
-      } else if (entry.status === 'DONE' && calls.length === 0) {
+      } else if (entry.status === 'DONE' && calls.length === 0 && waitingSubagents.size === 0) {
+        /* A DONE reply while a spawned subagent has not answered yet is a yield, not an early stop. */
         events.push({
           type: 'turn/end',
           ...(time === undefined ? {} : { time }),
@@ -203,6 +230,41 @@ export function eventsFromTranscriptText(rawText) {
         data: { reason: { kind: 'aborted', reason: { kind: 'user' } } },
       })
       continue
+    }
+
+    if (entry.type === 'GENERIC' && typeof entry.content === 'string') {
+      const subMatch = SUBAGENT_CREATED_RE.exec(entry.content)
+      if (subMatch) {
+        try {
+          const parsed = JSON.parse(subMatch[1])
+          const childId = typeof parsed?.conversationId === 'string' ? parsed.conversationId.trim() : ''
+          if (UUID_PATTERN.test(childId)) {
+            knownSubagents.add(childId)
+            waitingSubagents.add(childId)
+            const callId = pendingSubagentCalls.length > 0 ? pendingSubagentCalls.shift() : undefined
+            /* Emit catalog + activation result so dispatchAnchorsOf links the seat line to the dispatch row. */
+            events.push({
+              type: 'subagent/catalog',
+              ...(time === undefined ? {} : { time }),
+              data: { childId, name: childId },
+            })
+            if (callId !== undefined) {
+              events.push({
+                type: 'tool/result',
+                ...(time === undefined ? {} : { time }),
+                data: {
+                  message: {
+                    toolCallId: callId,
+                    content: [{ type: 'text', text: `started subagent ${childId}` }],
+                  },
+                },
+              })
+            }
+          }
+        } catch {
+          /* ignore malformed subagent JSON block */
+        }
+      }
     }
 
     if (entry.type === 'GENERIC' && entry.status === 'ERROR') {
