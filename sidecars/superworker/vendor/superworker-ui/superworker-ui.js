@@ -12776,6 +12776,7 @@ var SuperworkerUI = (function(exports) {
 			const node = input.nodes[id];
 			cells[id] = {
 				waiting: node?.gate?.kind === "checkpoint" || node?.gate?.kind === "shelved" || node?.gate?.kind === "manual" && node.running !== true,
+				...node?.gate?.kind === "manual" ? { manual: true } : {},
 				delivered: node?.state === "completed",
 				held: node?.running === true,
 				handed: Object.hasOwn(handed, id),
@@ -12831,12 +12832,17 @@ var SuperworkerUI = (function(exports) {
 		if (input.delivered && input.settled) return "delivered";
 		if (!input.settled || !input.owed) return null;
 		const ending = input.ending;
-		if (ending === void 0) return input.moving ? null : input.cell?.stranded === true ? "alert" : null;
+		if (ending === void 0) {
+			if (input.moving) return null;
+			if (input.cell?.manual === true) return input.cell.handed === true ? null : "waiting";
+			return input.cell?.stranded === true ? "alert" : null;
+		}
 		if (input.cell?.handed === true) return null;
 		if (cutShortOf(ending)) return "alert";
 		if (input.moving) return null;
 		if (input.cell === void 0) return null;
-		return input.yielding ? null : "alert";
+		if (input.yielding) return null;
+		return input.cell.manual === true ? "waiting" : "alert";
 	}
 	function barWordsOf(verdict) {
 		if (verdict === "waiting") return { waiting: true };
