@@ -510,6 +510,13 @@ function listingOf(dir) {
 * body runs, the named directories' listings are taken with them, and a body that throws puts the files
 * back by byte and hands every name the body added to `discard` — no half record is left behind.
 *
+* The rollback is a round of its own: every snapshot's restore and every discarded name is attempted,
+* each one on its own — a step that fails is collected and the round goes on, so one stuck file cannot
+* leave the rest of the transaction standing half-rolled-back. When the round is done and something did
+* fail along it, one aggregate error is thrown with the body's own error as its `cause`: the reason the
+* transaction rolled back is the error a reader needs first, and a disk failure of the rollback must
+* never take its place. A rollback that completes cleanly hands out the body's error as it is.
+*
 * The rollback list is the caller's declaration, not a hand-kept list inside the round: a round that
 * grows another landing point names its files and directories in one place, and the restore covers them
 * all without a second edit.
@@ -530,11 +537,30 @@ async function recordTransaction(options, body) {
 	try {
 		return await body();
 	} catch (error) {
-		for (const snap of snapshots) await atomicWriteBytes(snap.path, snap.bytes);
-		for (const { dir, names } of listings) for (const name of listingOf(dir)) {
-			if (names.has(name)) continue;
-			options.discard?.(name);
+		const failures = [];
+		for (const snap of snapshots) try {
+			await atomicWriteBytes(snap.path, snap.bytes);
+		} catch (restoreError) {
+			failures.push(`restore ${snap.path}: ${messageOf(restoreError)}`);
 		}
+		for (const { dir, names } of listings) {
+			let current;
+			try {
+				current = listingOf(dir);
+			} catch (listError) {
+				failures.push(`list ${dir}: ${messageOf(listError)}`);
+				continue;
+			}
+			for (const name of current) {
+				if (names.has(name)) continue;
+				try {
+					await options.discard?.(name);
+				} catch (discardError) {
+					failures.push(`discard ${join(dir, name)}: ${messageOf(discardError)}`);
+				}
+			}
+		}
+		if (failures.length > 0) throw new Error("the transaction failed, and its rollback did not finish cleanly — the original failure is the cause, and these rollback steps failed too:\n" + failures.map((line) => `  - ${line}`).join("\n"), { cause: error });
 		throw error;
 	}
 }
@@ -1049,7 +1075,8 @@ function detectCycle(adj) {
 * - `SUPERWORKER_PLUGINS_DIR` — the folder one plugin per sub-folder is read from; whitespace is cut off,
 *   a value opening with `~` is expanded to this machine's home (`~` alone is the home itself),
 *   and an empty value means the default `<root>/plugins`.
-* - `DSH_CONDUCT_SPAWN_DRY_RUN` — the drill switch: anything but `''`, `0`, `false`, `False` is on.
+* - `DSH_CONDUCT_SPAWN_DRY_RUN` — the drill switch: read like every other switch (trimmed first, a
+*   blank value is no value at all), then anything but `0`, `false`, `False` is on.
 * - `DSH_CONDUCT_MODEL` — the model route this machine hands the sessions it opens (`provider/model`);
 *   a per-call name wins over it, and a line's own `model` policy wins over both.
 * - `DSH_SESSION_ID` — the session id of this process itself: a node registered here notes the
@@ -1105,8 +1132,8 @@ function envPluginsDir() {
 }
 /** `DSH_CONDUCT_SPAWN_DRY_RUN`: whether this dispatch is a drill (the switch's own truthiness rule). */
 function envSpawnDryRun() {
-	const raw = process.env[DSH_CONDUCT_SPAWN_DRY_RUN];
-	return raw !== void 0 && !DRY_RUN_OFF.includes(raw);
+	const stated = switched(DSH_CONDUCT_SPAWN_DRY_RUN);
+	return stated !== void 0 && !DRY_RUN_OFF.includes(stated);
 }
 /**
 * `DSH_CONDUCT_MODEL`: the model route this machine's sessions open with, or `undefined`.
@@ -1392,6 +1419,20 @@ function launchPromptPath(paths, cycleId, nodeId) {
 function startedMarkerPath(paths, cycleId, nodeId) {
 	assertOneNodeId(paths, nodeId);
 	return join(launchDir(paths, cycleId), nodeId, "started");
+}
+/**
+* The in-flight placeholder of a dispatch being opened right now:
+* `<record>/meta/launch/<line>/<node>/dispatching`. It exists only between the moment a dispatch
+* wins the right to open a session and the moment the claim lands (or the attempt is given up), so
+* a second dispatch of the same cell — another process or another concurrent call, neither of
+* which can read the winner's mind — answers already_open instead of opening a second session.
+* The content carries the holder's pid first: a holder that died before its claim landed leaves
+* the file behind, and the next claim reads that pid, finds no process, and takes the file back
+* (`claimDispatch`'s stale recovery). Machine-local like the claim beside it.
+*/
+function dispatchingMarkerPath(paths, cycleId, nodeId) {
+	assertOneNodeId(paths, nodeId);
+	return join(launchDir(paths, cycleId), nodeId, "dispatching");
 }
 function ledgerLockPath(paths) {
 	return ledgerLockIn(paths.recordDir);
@@ -2809,23 +2850,26 @@ async function specsFor(root, options = {}) {
 * Validate a map of node-layer config entries against the merged knob registry (`specs`) and return
 * the normalized values ready to write to `.superworker/nodes/<id>/config.json`. Throws `RecordError`
 * (`unknown_key`, `layer_not_allowed`, `invalid_value`) on any invalid entry, matching `config.set`.
+* `location` is the file the refusal names — the caller says where these entries are bound (the node
+* config a batch row would land, or the project layer a verb writes), so an error never points at a
+* file the entries have nothing to do with.
 */
-function validateNodeConfigEntries(configJsonPath, raw, specs, rowAt) {
+function validateNodeConfigEntries(location, raw, specs, rowAt) {
 	const out = {};
 	for (const [key, value] of Object.entries(raw)) {
 		const spec = knobOf(specs, key);
 		if (spec === void 0) {
-			const err = unknownKeyRefusal(configJsonPath, key, specs);
+			const err = unknownKeyRefusal(location, key, specs);
 			throw rowAt === void 0 ? err : new RecordError(err.code, err.path, `row ${rowAt}: ${err.message}`);
 		}
 		if (!acceptedLayers(spec).includes("node")) {
-			const err = layerNotAllowedRefusal(configJsonPath, key, spec, "node", "nothing was written");
+			const err = layerNotAllowedRefusal(location, key, spec, "node", "nothing was written");
 			throw rowAt === void 0 ? err : new RecordError(err.code, err.path, `row ${rowAt}: ${err.message}`);
 		}
 		const stored = parseKnobValue(spec, value);
 		if (stored === null) {
 			const msg = refuseMessage(key, spec, value);
-			throw new RecordError("invalid_value", configJsonPath, rowAt === void 0 ? msg : `row ${rowAt}: ${msg}`);
+			throw new RecordError("invalid_value", location, rowAt === void 0 ? msg : `row ${rowAt}: ${msg}`);
 		}
 		out[key] = stored;
 	}
@@ -3025,24 +3069,6 @@ async function withNodeLayer(root, readings, options) {
 	}
 	return out;
 }
-/**
-* One layer's own cell for every knob it states, and nothing inherited.
-*
-* The chain reads (`resolveConfig`, `get`, `list`) answer "the value in force"; a host-keyed cell
-* also has to be written back without absorbing its wider layers, or `config set model X --host h`
-* would copy the project's whole map onto the line and freeze it there — the line would then stop
-* following a project edited later. So a read-modify-write of one cell reads the cell, not the chain.
-*
-* A layer that states nothing, or cannot be read, answers an empty table: this is the write side's
-* preparatory read, and the write itself is where a missing node or line is refused.
-*/
-async function layerValuesOf(root, at, options = {}) {
-	const paths = recordPaths(root);
-	const specs = await specsFor(root, options);
-	const point = layerPointOf(at, "set");
-	if (point.layer === "cycle") return cycleLayerValues((await cycleRecordOf(paths, point.cycle)).policies, specs);
-	return readLayerValues(layerPathOf(paths, point, options), specs, point.layer);
-}
 /** The read-change-write of one layer file as a whole document: unknown keys are kept as they are, and a document that is not an object is rewritten as an empty table. */
 async function writeLayerFile(path, key, stored) {
 	const read = await readJsonFile(path);
@@ -3137,6 +3163,87 @@ async function landWrite(paths, point, key, stored, options) {
 	}
 	await withLedgerLock(recordPaths(globalHomeDir(options.homeDir)), () => writeLayerFile(path, key, stored));
 }
+/**
+* The routes-only verbs' own gate, run before the lock: the host named has to be a word — an empty
+* one would lay an entry nobody can ask for — and the knob has to be one of the `routes` kind. The
+* words layer refuses `--host` on a scalar before it calls; the engine repeats the gate in its own
+* refusal, so a caller that skips the words layer is refused by the same sentence the whole-cell
+* write would answer with.
+*/
+function refuseNotARouteCell(key, spec, shown, host, path) {
+	if (typeof host !== "string" || host.trim() === "") throw new TypeError(`writing ${JSON.stringify(key)} one host at a time needs the host the entry belongs to: a non-empty host name.`);
+	if (spec.kind !== "routes") throw new RecordError("invalid_value", path, refuseMessage(key, spec, shown));
+}
+/**
+* One routes cell merged with one host's statement, as the value that lands: the layer's own cell is
+* read through the knob gate (`parseKnobValue`), a well-formed map is the map the merge lays onto,
+* and anything else it answers (a cell that states nothing, the legacy bare word, a broken shape)
+* merges over an empty map — the same preparatory reading `layerValuesOf` gives the words layer.
+* The merge lays one key on (`route`) or takes one off (`null`); a map emptied by the merge lands as
+* "no cell" (`null`), because an empty map on disk is a hand edit with no meaning to honour
+* (`parseRouteMap`). The merged value goes back through the knob gate: a map that does not parse is
+* a refusal naming the key, thrown inside the caller's lock.
+*/
+function mergedRouteCell(spec, key, path, raw, host, route) {
+	const parsed = parseKnobValue(spec, raw);
+	const map = parsed !== null && typeof parsed === "object" ? { ...parsed } : {};
+	if (route === null) delete map[host];
+	else map[host] = route;
+	if (Object.keys(map).length === 0) return null;
+	const stored = parseKnobValue(spec, map);
+	if (stored === null) throw new RecordError("invalid_value", path, refuseMessage(key, spec, map));
+	return stored;
+}
+/**
+* Land one routes write on exactly one layer, the host-keyed way: the read of the layer's own cell,
+* the one host key laid on it (or taken off it) and the write back all run inside the same lock
+* `landWrite` holds. The words layer hands in the host and the route only, so two callers each
+* naming one host queue behind one another instead of each rewriting the whole map from its own
+* stale reading — that stale-reading race is the one `setRoute` / `unsetRoute` exist to close. The
+* per-layer lock, the init gate and the in-lock node check are `landWrite`'s own, spelled again here
+* because the value is computed inside the lock rather than handed in.
+*/
+async function landRouteWrite(paths, point, key, spec, host, route, options) {
+	if (point.layer === "cycle") {
+		await withLedgerLock(paths, async () => {
+			const ledger = await readStateLedger(paths);
+			const record = cycleRecordOrRefuse(paths, ledger, point.cycle);
+			const stated = isJsonObject(record.policies) ? { ...record.policies } : {};
+			const raw = isJsonObject(record.policies) ? record.policies[key] : void 0;
+			const stored = mergedRouteCell(spec, key, paths.stateJson, raw, host, route);
+			if (stored === null) delete stated[key];
+			else stated[key] = stored;
+			record.policies = stated;
+			record.updated_at = nowSeconds();
+			await atomicWriteJson(paths.stateJson, ledger.data, jsonOptionsForRecord("state"));
+		});
+		return;
+	}
+	const path = layerPathOf(paths, point, options);
+	const body = async () => {
+		const read = await readJsonFile(path);
+		const data = read.kind === "present" && isJsonObject(read.value) ? read.value : {};
+		const stored = mergedRouteCell(spec, key, path, data[key], host, route);
+		if (stored === null) delete data[key];
+		else data[key] = stored;
+		await atomicWriteJson(path, data);
+	};
+	if (point.layer === "project") {
+		assertLedgerInitialized(paths);
+		await withLedgerLock(paths, body);
+		return;
+	}
+	if (point.layer === "node") {
+		assertLedgerInitialized(paths);
+		const nodeId = point.node;
+		await withLedgerLock(paths, async () => {
+			await requireNode(paths, nodeId);
+			await body();
+		});
+		return;
+	}
+	await withLedgerLock(recordPaths(globalHomeDir(options.homeDir)), body);
+}
 /** Assemble the config namespace (the real implementation; home and the source of the plugin declarations are taken from its own options, and the frozen surface does not change). */
 function createConfigNamespace(root, options = {}) {
 	const specsHere = (rootHere) => specsFor(rootHere, options);
@@ -3188,6 +3295,18 @@ function createConfigNamespace(root, options = {}) {
 			const { point, rootHere, specs, paths } = await scopeOf(at, dir, "unset", false);
 			await validated(rootHere, key, null, point, specs);
 			await landWrite(paths, point, key, null, options);
+		},
+		setRoute: async (key, host, route, at, dir) => {
+			const { point, rootHere, specs, paths } = await scopeOf(at, dir, "set", false);
+			const { spec } = await validated(rootHere, key, null, point, specs);
+			refuseNotARouteCell(key, spec, route, host, paths.configJson);
+			await landRouteWrite(paths, point, key, spec, host, route, options);
+		},
+		unsetRoute: async (key, host, at, dir) => {
+			const { point, rootHere, specs, paths } = await scopeOf(at, dir, "unset", false);
+			const { spec } = await validated(rootHere, key, null, point, specs);
+			refuseNotARouteCell(key, spec, host, host, paths.configJson);
+			await landRouteWrite(paths, point, key, spec, host, null, options);
 		},
 		list: async (at, dir) => {
 			const { point, rootHere, specs, paths } = await scopeOf(at, dir, "list", true);
@@ -3997,6 +4116,13 @@ function cycleSettleVerbs(ctx) {
 					}
 				}
 				if (target === void 0 || target === null || target === "") throw new Error(`cycle "${id}" has no node to retry (nothing in hand, nothing walked)`);
+				if (node !== void 0 && node !== null) {
+					const { nodes: graph } = await readNodeTable(paths);
+					const key = resolveNodeId(target, graph);
+					const walked = (record.path ?? []).some((step) => step?.node === key);
+					if (!holdingIds(record).includes(key) && !walked) throw notHoldingError(paths, record, key, "; nothing was changed.");
+					target = key;
+				}
 				await ctx.dropSignal(id, target);
 				if (options?.drop === true) {
 					await unlinkWithRetry(startedMarkerPath(paths, id, target));
@@ -4131,9 +4257,13 @@ function cycleWriteVerbs(ctx) {
 				await ctx.writeState(ledger);
 				for (const id of wanted) {
 					if (!isSafeCycleSegment(id)) continue;
-					await rmDirWithRetry(join(paths.signalsDir, id));
-					await rmDirWithRetry(launchDir(paths, id));
-					await unlinkWithRetry(routeSessionPath(paths, id));
+					for (const remove of [
+						() => rmDirWithRetry(join(paths.signalsDir, id)),
+						() => rmDirWithRetry(launchDir(paths, id)),
+						() => unlinkWithRetry(routeSessionPath(paths, id))
+					]) try {
+						await remove();
+					} catch {}
 				}
 				return removed;
 			});
@@ -4610,17 +4740,17 @@ function nodeStartedError(path, uid, title, why) {
 }
 /**
 * The discard one transaction hands back: the node directory and the session note file of one node
-* id, both best effort (`force` reads an already-gone target as gone, not a failure). The one
-* construction is shared by every write point that can leave an orphan behind — `add`'s rollback,
-* the `recordTransaction` discard of `addMany` and `split`, and the settle's — so an artifact a node
-* carries is taken away in one place instead of one per caller.
+* id, both through the record IO foundation's one removal protocol (`rmDirWithRetry` /
+* `unlinkWithRetry`): an already-gone target counts as gone, and a brief standoff (a Windows
+* process holding the directory for a moment) backs off and retries instead of throwing on the
+* first busy reading — a throw here would interrupt a rollback round and mask the error that
+* caused it. The one construction is shared by every write point that can leave an orphan behind
+* — `add`'s rollback, the `recordTransaction` discard of `addMany` and `split`, and the settle's —
+* so an artifact a node carries is taken away in one place instead of one per caller.
 */
-function discardNodeArtifacts(paths, id) {
-	rmSync(nodeDir(paths, id), {
-		recursive: true,
-		force: true
-	});
-	rmSync(sessionNotePath(paths, id), { force: true });
+async function discardNodeArtifacts(paths, id) {
+	await rmDirWithRetry(nodeDir(paths, id));
+	await unlinkWithRetry(sessionNotePath(paths, id));
 }
 /**
 * The session these nodes were born in, noted per node, best effort: the id is read at this call,
@@ -4674,7 +4804,7 @@ async function validateBatchConfigs(root, paths, prepared, knobSource) {
 	const specs = await specsFor(root, knobSource);
 	for (const row of prepared) {
 		if (row.config === void 0) continue;
-		const normalized = validateNodeConfigEntries(paths.configJson, row.config, specs, row.at);
+		const normalized = validateNodeConfigEntries(nodeConfigPath(paths, row.uid), row.config, specs, row.at);
 		if (Object.keys(normalized).length > 0) out.set(row.uid, normalized);
 	}
 	return out;
@@ -5102,16 +5232,11 @@ function dagWriteVerbs(core) {
 				const node = newNodeRecord(input.title, "todo", input.mode ?? "auto", input.weight, now);
 				if (input.inserted_by !== void 0 && input.inserted_by !== "") node.inserted_by = input.inserted_by;
 				nodes[uid] = node;
-				mkdirSync(nodeDir(paths, uid), { recursive: true });
 				for (const dep of normalizeWordList(input.depends_on ?? [])) {
-					if (!ownsKey(nodes, dep)) {
-						delete nodes[uid];
-						await core.writeIdeas(ledger);
-						discardNodeArtifacts(paths, uid);
-						throw new Error(`dependency ${dep} not found`);
-					}
+					if (!ownsKey(nodes, dep)) throw new Error(`dependency ${dep} not found`);
 					tryAddDependency(nodes, uid, dep);
 				}
+				mkdirSync(nodeDir(paths, uid), { recursive: true });
 				await core.writeIdeas(ledger);
 				await noteSessionBestEffort(core.root, [uid]);
 				return {
@@ -6657,7 +6782,7 @@ function parse(spec, argv) {
 				const collected = [];
 				let j = i + 1;
 				if (inline !== void 0) collected.push(inline);
-				else while (j < argv.length && !argv[j].startsWith("-")) {
+				else while (j < argv.length && tokenOf(argv[j]).kind === "value") {
 					collected.push(argv[j]);
 					j += 1;
 				}
@@ -6791,12 +6916,23 @@ var UsageError = class extends Error {
 	}
 };
 /**
+* The shell of each word's own tables, assembled once per tables object: a word hands its (frozen)
+* tables in on every call and gets the same assembled surface back. The cache is keyed by the tables
+* themselves — the word's own object — never by a name in a process-wide table, so two words never
+* share a shell and one word built from different tables assembles its own; nothing of the first
+* project a process served is baked into it, because the only project-dependent words of a page (its
+* blurb) are rendered at every render.
+*/
+const shells = /* @__PURE__ */ new WeakMap();
+/**
 * Assemble one plugin command surface from its own tables: the parsing, the usage rendering, the
 * help handling and the writing-verb locking are this layer's one copy; the tables are the
 * plugin's own words. `writingVerbs` without `withWrite` is an assembly mistake and is refused
 * here — a writing verb that could not take its lock would be a silent writer.
 */
 function createVerbSurface(tables) {
+	const hit = shells.get(tables);
+	if (hit !== void 0) return hit;
 	const flags = tables.flags;
 	const aliases = tables.aliases ?? {};
 	if ((tables.writingVerbs?.length ?? 0) > 0 && typeof tables.withWrite !== "function") throw new TypeError(`the command surface of ${JSON.stringify(tables.name)} names writing verbs but hands in no withWrite`);
@@ -6901,7 +7037,7 @@ function createVerbSurface(tables) {
 			if (cell.kind === "list") {
 				const values = [];
 				if (inline !== void 0) values.push(inline);
-				else while (index + 1 < argv.length && !looksLikeFlag(argv[index + 1])) values.push(argv[index += 1]);
+				else while (index + 1 < argv.length && tokenOf(argv[index + 1]).kind === "value") values.push(argv[index += 1]);
 				options[name] = values;
 				continue;
 			}
@@ -6934,7 +7070,8 @@ function createVerbSurface(tables) {
 		const tail = cell.kind === "flag" ? "" : cell.kind === "int" ? " <n>" : " <value>";
 		return `[${short}${cell.long}${tail}]`;
 	}
-	function usage() {
+	function usage(ctx) {
+		const blurb = typeof tables.blurb === "function" ? tables.blurb(ctx) : tables.blurb;
 		const rows = Object.keys(tables.specs).map((word) => {
 			const spec = tables.specs[word];
 			const positional = spec.positional.min === 0 ? "" : ` ${spec.positional.label}`;
@@ -6943,22 +7080,22 @@ function createVerbSurface(tables) {
 			return `  ${word}${positional}${flagCells.length > 0 ? ` ${flagCells}` : ""}${alias === void 0 ? "" : `   (also answers as \`${alias}\`)`}`;
 		});
 		const lines = [tables.head, ""];
-		if (tables.blurb !== void 0 && tables.blurb.length > 0) lines.push(...tables.blurb, "");
+		if (blurb !== void 0 && blurb.length > 0) lines.push(...blurb, "");
 		lines.push(...rows, "");
 		return lines.join(eol);
 	}
 	async function main(argv, ctx) {
 		const args = [...argv];
 		if (args.length === 0) {
-			if (tables.emptyArgv === "refuse") throw usageErrorOf(usage().replace(/(?:\r?\n)+$/u, ""));
-			return usage();
+			if (tables.emptyArgv === "refuse") throw usageErrorOf(usage(ctx).replace(/(?:\r?\n)+$/u, ""));
+			return usage(ctx);
 		}
 		const spoken = args[0];
-		if (spoken === "help" || spoken === "--help" || spoken === "-h") return usage();
+		if (spoken === "help" || spoken === "--help" || spoken === "-h") return usage(ctx);
 		const word = aliases[spoken] ?? spoken;
 		const runner = tables.runners[word];
 		if (runner === void 0) throw usageErrorOf(`unrecognized command "${spoken}" (run \`${tables.name} help\`)`);
-		if (args.length > 1 && (args[args.length - 1] === "--help" || args[args.length - 1] === "-h")) return usage();
+		if (args.length > 1 && (args[args.length - 1] === "--help" || args[args.length - 1] === "-h")) return usage(ctx);
 		const spec = tables.specs[word];
 		const parsed = parseArgs(normalizeShortFlags(args.slice(1), spec), spec);
 		const target = tables.contextOf === void 0 ? ctx : tables.contextOf(parsed, ctx);
@@ -6968,12 +7105,15 @@ function createVerbSurface(tables) {
 		}
 		return runner(parsed, target);
 	}
-	return {
+	const surface = {
 		main,
 		usage,
 		UsageError: SurfaceUsageError,
-		parseArgs
+		parseArgs,
+		usageError: (sentence) => usageErrorOf(sentence)
 	};
+	shells.set(tables, surface);
+	return surface;
 }
 // src/plugins/base.ts
 /**
@@ -8261,6 +8401,57 @@ const BASE$1 = pluginBase();
 function asNumber(value) {
 	return typeof value === "number" && !Number.isNaN(value) ? value : null;
 }
+/**
+* Whether one reading crosses the line in force: the line is the last number still acceptable, so
+* reading exactly the line is a crossing (`>=`). A half that is not a number is not a crossing — a
+* string is never guessed into a number and a boolean is a decision JSON spells out, the same
+* reading `asNumber` applies. One comparison in one place: the plugins that judge a metric against
+* its knob's line ask the context cell instead of each carrying a comparison of its own. Exported
+* pure so the stand-in context hands the very same comparison.
+*/
+function crossesLine(value, line) {
+	return typeof value === "number" && !Number.isNaN(value) && typeof line === "number" && !Number.isNaN(line) && value >= line;
+}
+/**
+* The one copy of a maintenance node's generated spec: the sections and the layout are the engine's,
+* the words that differ from one metric to the next are handed in by the plugin whose close judged
+* the crossing. The judgement never rides on the node: the spec says why the node was inserted, the
+* scope of the one pass, which skill owns it, and how done is counted — written by the tool, not by
+* the session that will run it later. No project function name, file path or line number appears
+* here beyond the landing path appended below: which files to touch is the node's own business, and
+* a guessed template is a template that lies. Exported pure so the stand-in context renders the very
+* same skeleton.
+*/
+function maintenanceSpecText(words, specPath) {
+	const reading = `${BASE$1.numberText(words.value)}${words.unit}`;
+	const line = `${BASE$1.numberText(words.line)}${words.unit}`;
+	return `# Maintenance node (generated by the tool)
+This node's spec is generated by a conduct plugin and copied verbatim; it says **why this node was inserted**, **the scope of this one pass**, **how to do it**, and **the completion rule fixed from the start**.
+
+## Why this node was inserted
+
+- metric: ${words.subject}\n- where this number comes from: ${words.where}\n- read at the close: **${reading}**\n- the line in force for this close: **${line}** (the \`${words.lineKnob}\` knob; it may be stated on the line, the project, the machine or a node, and the value the close read is the one that counts)
+- this plugin is project-level: maintenance debt belongs to no line and has no edge in the graph, so the ranking always pushes it to the bottom; the close therefore inserts it against the line in force for that close.
+
+## Scope
+
+- **this pass does one thing only**: pull this one metric back under the line. No adding plugins on the side, no refactoring on the side, no cleanup unrelated to this metric.
+- another metric crossing its line, or other work in the graph being more urgent, is outside this node's scope -- whoever crosses comes in for a pass of their own.
+- the size of the change follows the criterion: keep going while it fails, stop when it passes.
+
+## How to do it
+
+- \`method: ${words.method}\` (how to run it: \`<dshHome>/skills/${words.method}/SKILL.md\`, the skill root this tree places into, \`~/.dsh/skills\` unless the deployment pins \`DSH_HOME\`; that skill declares who runs it, and this spec only points at it)
+` + (words.howExtras ?? []).map((extra) => `${extra}\n`).join("") + `
+## Completion rule (mechanically judgeable)
+
+- ${words.criterion} ${line}.\n- how to see this number: ${words.remedy}.\n- if the criterion fails, do **not** report \`completed\`; report \`failed\` and write the number you read in \`-s\`, leaving this debt out in the open for a human.
+
+## Closing out
+
+Follow the "closing out" section of sw-conduct: get a freshly printed note form, then hand the ticket in -> \`settle\` the node -> commit and push -> \`dispatch\` the next cell.
+` + words.closingReading + `\n(this spec lands at: ${specPath})\n`;
+}
 /** The number reported inside a ticket (the outputs of a handoff ticket). */
 function fromSig(sig, key) {
 	if (!isJsonObject(sig)) return null;
@@ -8436,6 +8627,8 @@ function createContext(options) {
 			}
 			return out.sort();
 		},
+		crossesLine,
+		maintenanceSpec: (nodeId, words) => maintenanceSpecText(words, nodeSpecPath(paths, nodeId)),
 		capture: async (argv) => (await routeCommand(argv, folders, context, warnings, (await tables).routable)).text,
 		run: options.preview === true ? async (argv) => {
 			warnings.push(`WARNING: a rehearsal cannot run \`${argv.map(String).join(" ")}\`: the command's effect belongs to the timing itself`);
@@ -8613,463 +8806,6 @@ async function collectGates(timing, ctx, folders, warnings, preview = false, ass
 		reasons.push(answer);
 	}
 	return reasons;
-}
-// src/plugins/insertion.ts
-/** The record base every landing in this layer goes through: the same stateless object `ctx.base` is. */
-const BASE = pluginBase();
-/**
-* The core mechanism that turns an offer into a real node on the graph: set the node up, write its text, wire the
-* edges — "the declaration says what it wants, the mechanism says how it lands":
-*
-* 1. **the uuid**: `ledger.dag.add` mints and returns it in this process (no subprocess printing a uuid back: the
-*    dag namespace here is in the same process, and the return value carries the id directly). The node carries
-*    the offer's dedupe identity as its `inserted_by` cell — the one marker dedupe reads, one live node per
-*    identity;
-* 2. **the spec**: the generated text is written into the new node's `spec.md` — the node's session opens much
-*    later, and the text lands in the same step as the node;
-* 3. **the edges**: `after` (the node being closed) → the new node; and `before` (the node originally picked) is
-*    re-hung onto the new node. The old edge of `before` is taken off first (without tearing it the graph would
-*    cycle and the graph namespace would refuse), and that is exactly how an insertion voids this close's pick.
-*
-* **The spec text travels one way**: it is written into the new node's `spec.md` and nowhere else. The node's
-* record carries no cell for it, so nothing is handed to the graph namespace beside the title and the identity.
-* Coloring the node into its line's subgraph is the caller's step (the cycles namespace owns that record).
-*
-* The spec.md location is not spelled here: `paths.nodeSpecPath` is the one home of that spelling, so the
-* path an offer is told about and the path the text lands on cannot drift apart.
-*
-* An insertion is a graph edit and nothing more: it opens no session, does not move the line's hand and pins no
-* node. Every offer lands on its own and is contained on its own: one exploding offer spends only itself (one
-* WARNING line) and the rest still enter the graph.
-*/
-/** The placeholder in the spec text before the uuid exists. */
-const NEW_NODE = "%DUID%";
-/**
-* The config.json cells one route spells: the host as the plain word, the model as the one-host map
-* it was resolved for. A cell that resolved to nothing writes nothing — this is the "only a non-empty
-* override lands" half of the rule, kept beside the writer so the two cannot drift.
-*/
-function routeCellsOf(route) {
-	if (route === void 0) return {};
-	const cells = {};
-	if (route.host !== void 0 && route.host !== "") cells["host"] = route.host;
-	if (route.model !== void 0 && route.model !== "" && route.modelHost !== void 0 && route.modelHost !== "") cells["model"] = { [route.modelHost]: route.model };
-	return cells;
-}
-/**
-* The whole landing of one offer: `add` (the text is evaluated first, so a builder that explodes leaves
-* nothing behind) → writing spec.md → the edges. `closed` names what the insertion hangs behind: the close
-* seam names the one node being closed (with `targetId`, the node this close would have opened next, the
-* insertion splices itself in front of it); the drain seam names every sink of the subgraph it re-opens, so
-* the landed node reads as the line's downstream rather than a stray nothing owes.
-*/
-async function applyInsertion(root, dag, offer, closed, targetId, options = {}) {
-	const paths = recordPaths(root);
-	const described = await offer.specOf(NEW_NODE);
-	if (typeof described !== "string") throw new TypeError(`\`spec_of\` must return the node's text as a string, got ${typeof described}`);
-	const added = await dag.add({
-		title: offer.title,
-		inserted_by: offer.identity
-	});
-	options.onAdded?.(added.id);
-	const behind = closed === null ? [] : Array.isArray(closed) ? [...closed] : [closed];
-	if (behind.length > 0) await dag.link(added.id, behind);
-	if (behind.length === 1 && targetId !== null) {
-		await dag.unlink(targetId, behind[0]);
-		await dag.link(targetId, added.id);
-	}
-	const text = await offer.specOf(added.id);
-	if (typeof text !== "string") throw new TypeError(`\`spec_of\` must return the node's text as a string, got ${typeof text}`);
-	const specPath = nodeSpecPath(paths, added.id);
-	await BASE.atomicWrite(specPath, recordTextBytes(text));
-	const routeCells = routeCellsOf(options.route);
-	let landedRoute;
-	if (Object.keys(routeCells).length > 0) {
-		const configPath = nodeConfigPath(paths, added.id);
-		const read = await readJsonFile(configPath);
-		const data = read.kind === "present" && isJsonObject(read.value) ? { ...read.value } : {};
-		Object.assign(data, routeCells);
-		await atomicWriteJson(configPath, data);
-		landedRoute = options.route;
-	}
-	return {
-		plugin: offer.plugin,
-		nodeId: added.id,
-		title: offer.title,
-		identity: offer.identity,
-		specPath,
-		why: offer.why,
-		note: offer.note,
-		...landedRoute === void 0 ? {} : { route: landedRoute }
-	};
-}
-// src/plugin-events.ts
-const EVENT_VERSION = 1;
-const EVENT_SUFFIX = ".json";
-function parseEvent(raw) {
-	if (!isJsonObject(raw)) return null;
-	const record = raw;
-	if (record.v !== EVENT_VERSION) return null;
-	const kind = record.kind;
-	const cycle = record.cycle;
-	const plugin = record.plugin;
-	const targetHost = record.targetHost;
-	const reason = record.reason;
-	const node = record.node;
-	const at = record.at;
-	if (kind !== "skipped" && kind !== "fallback") return null;
-	if (typeof cycle !== "string" || cycle === "") return null;
-	if (typeof plugin !== "string" || plugin === "") return null;
-	if (typeof targetHost !== "string" || targetHost === "") return null;
-	if (reason !== "host_offline") return null;
-	if (typeof node !== "string") return null;
-	if (typeof at !== "string" || at === "") return null;
-	const actualHost = typeof record.actualHost === "string" && record.actualHost !== "" ? record.actualHost : void 0;
-	if (kind === "skipped" && actualHost !== void 0) return null;
-	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
-	return {
-		v: EVENT_VERSION,
-		kind,
-		cycle,
-		plugin,
-		targetHost,
-		...actualHost === void 0 ? {} : { actualHost },
-		reason: "host_offline",
-		node,
-		count,
-		at
-	};
-}
-/**
-* Overwrite the (cycle, plugin) slot with the latest degradation, incrementing `count` and
-* refreshing `at`; the kind may change between events, the slot is the same one either way.
-*/
-async function recordPluginEvent(projectRoot, input) {
-	const paths = recordPaths(projectRoot);
-	const file = pluginEventPath(paths, input.cycle, input.plugin);
-	return withLedgerLock(paths, async () => {
-		let prevCount = 0;
-		try {
-			const read = await readJsonFile(file);
-			const existing = read.kind === "present" ? parseEvent(read.value) : null;
-			if (existing !== null) prevCount = existing.count;
-		} catch {}
-		const next = {
-			v: EVENT_VERSION,
-			kind: input.kind,
-			cycle: input.cycle,
-			plugin: input.plugin,
-			targetHost: input.targetHost,
-			...input.kind === "fallback" && input.actualHost !== void 0 && input.actualHost !== "" ? { actualHost: input.actualHost } : {},
-			reason: "host_offline",
-			node: input.node,
-			count: prevCount + 1,
-			at: nowSeconds()
-		};
-		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
-		return next;
-	});
-}
-/**
-* Wash out one (cycle, plugin) slot — the auto-clear a clean trigger rides and the explicit
-* dismiss primitive a consumer calls. Fast-paths when no slot exists so a clean round takes no
-* ledger lock.
-*/
-async function dismissPluginEvent(projectRoot, cycleId, plugin) {
-	const paths = recordPaths(projectRoot);
-	const file = pluginEventPath(paths, cycleId, plugin);
-	if (!isFileThere(file)) return;
-	await withLedgerLock(paths, async () => {
-		await rm(file, { force: true });
-	});
-}
-/**
-* Read every valid degradation-event slot under `<record>/meta/plugin-events/`, sorted by cycle
-* then plugin. Missing directories or corrupted individual files are skipped silently.
-*/
-async function readPluginEvents(projectRoot) {
-	const paths = recordPaths(projectRoot);
-	let cycles;
-	try {
-		cycles = (await readdir(paths.pluginEventsDir)).sort();
-	} catch {
-		return [];
-	}
-	const out = [];
-	for (const cycle of cycles) {
-		let plugins;
-		try {
-			plugins = (await readdir(join(paths.pluginEventsDir, cycle))).sort();
-		} catch {
-			continue;
-		}
-		for (const name of plugins) {
-			if (!name.endsWith(EVENT_SUFFIX)) continue;
-			const plugin = name.slice(0, -5);
-			if (plugin === "") continue;
-			try {
-				const read = await readJsonFile(pluginEventPath(paths, cycle, plugin));
-				const parsed = read.kind === "present" ? parseEvent(read.value) : null;
-				if (parsed !== null) out.push(parsed);
-			} catch {}
-		}
-	}
-	return out;
-}
-// src/relay-faults.ts
-const FAULT_VERSION = 1;
-const FAULT_SUFFIX = ".json";
-/** The hard ceiling of one relay-fault `detail` line: beyond this the account is cut, not kept. */
-const RELAY_FAULT_DETAIL_LIMIT = 240;
-/**
-* The one shape a `detail` lands in: flattened to a single line — every newline, control
-* character or whitespace run collapsed to one space — then hard-truncated to the limit.
-*/
-function flattenRelayFaultDetail(detail) {
-	const flat = detail.replace(/[\p{C}\s]+/gu, " ").trim();
-	const chars = Array.from(flat);
-	return chars.length > 240 ? chars.slice(0, 240).join("") : flat;
-}
-function parseFault(raw, expectedNode) {
-	if (!isJsonObject(raw)) return null;
-	const record = raw;
-	if (record.v !== FAULT_VERSION) return null;
-	const node = record.node;
-	const cycle = record.cycle;
-	const code = record.code;
-	const source = record.source;
-	const at = record.at;
-	if (typeof node !== "string" || node === "") return null;
-	if (expectedNode !== void 0 && node !== expectedNode) return null;
-	if (typeof cycle !== "string" || cycle === "") return null;
-	if (typeof code !== "string" || code === "") return null;
-	if (typeof source !== "string" || source === "") return null;
-	if (typeof at !== "string" || at === "") return null;
-	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
-	return {
-		v: FAULT_VERSION,
-		node,
-		cycle,
-		code,
-		...typeof record.detail === "string" && record.detail !== "" ? { detail: record.detail } : {},
-		source,
-		...typeof record.host === "string" && record.host !== "" ? { host: record.host } : {},
-		count,
-		at
-	};
-}
-/**
-* Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
-*/
-async function recordRelayFault(projectRoot, input) {
-	const paths = recordPaths(projectRoot);
-	const file = relayFaultPath(paths, input.node);
-	const detail = input.detail === void 0 ? void 0 : flattenRelayFaultDetail(input.detail);
-	return withLedgerLock(paths, async () => {
-		let prevCount = 0;
-		try {
-			const read = await readJsonFile(file);
-			const existing = read.kind === "present" ? parseFault(read.value, input.node) : null;
-			if (existing !== null) prevCount = existing.count;
-		} catch {}
-		const next = {
-			v: FAULT_VERSION,
-			node: input.node,
-			cycle: input.cycle,
-			code: input.code,
-			...detail === void 0 || detail === "" ? {} : { detail },
-			source: input.source,
-			...input.host !== void 0 && input.host !== "" ? { host: input.host } : {},
-			count: prevCount + 1,
-			at: nowSeconds()
-		};
-		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
-		return next;
-	});
-}
-/**
-* Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
-* Fast-paths when no fault file exists so normal dispatches take no ledger lock.
-*/
-async function clearRelayFault(projectRoot, nodeId) {
-	const paths = recordPaths(projectRoot);
-	const file = relayFaultPath(paths, nodeId);
-	if (!isFileThere(file)) return;
-	await withLedgerLock(paths, async () => {
-		await rm(file, { force: true });
-	});
-}
-/**
-* Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
-* Missing directories or corrupted individual files are skipped silently.
-*/
-async function readRelayFaults(projectRoot) {
-	const paths = recordPaths(projectRoot);
-	let entries;
-	try {
-		entries = await readdir(paths.relayFaultsDir);
-	} catch {
-		return {};
-	}
-	const out = {};
-	for (const name of entries.sort()) {
-		if (!name.endsWith(FAULT_SUFFIX)) continue;
-		const nodeId = name.slice(0, -5);
-		if (nodeId === "") continue;
-		try {
-			const read = await readJsonFile(relayFaultPath(paths, nodeId));
-			const parsed = read.kind === "present" ? parseFault(read.value, nodeId) : null;
-			if (parsed !== null) out[nodeId] = parsed;
-		} catch {}
-	}
-	return out;
-}
-// src/plugins/routing.ts
-/** The three policy words, in the order the declaration's vocabulary states them. */
-const OFFLINE_POLICIES = [
-	"skip",
-	"fallback",
-	"wait"
-];
-const HOST_SUFFIX = "_host";
-const MODEL_SUFFIX = "_model";
-const OFFLINE_SUFFIX = "_on_offline";
-/** One knob cell's raw shape out of a declaration, or null when the name is not a knob of the folder. */
-function knobCellOf(folder, key) {
-	return cellOf(group(declOf(folder) ?? {}, "knobs")[key]);
-}
-/**
-* The routing trio one declaration carries, or null when it states none: the `*_host` cell has to be
-* a word, the `*_model` cell a route map, and the `*_on_offline` cell a word whose vocabulary holds
-* all three policies (a knob that cannot spell the policy is not the policy knob). A trio missing a
-* cell is honored cell by cell — the absent cell simply contributes nothing. The first knob of each
-* suffix wins, in declaration order.
-*/
-function routeKnobsOf(folder) {
-	const knobs = group(declOf(folder) ?? {}, "knobs");
-	const ending = (suffix) => Object.keys(knobs).find((key) => key.endsWith(suffix));
-	const host = ending(HOST_SUFFIX);
-	const model = ending(MODEL_SUFFIX);
-	const offline = ending(OFFLINE_SUFFIX);
-	if (host === void 0 && model === void 0 && offline === void 0) return null;
-	const shape = (key, want, every) => {
-		if (key === void 0) return false;
-		const cell = knobCellOf(folder, key);
-		if (cell === null || cell.kind !== want) return false;
-		if (every === void 0) return true;
-		const values = wordsCell(cell.values);
-		return values !== void 0 && every.every((word) => values.includes(word));
-	};
-	return {
-		host: shape(host, "word") ? host : "",
-		model: shape(model, "routes") ? model : "",
-		offline: shape(offline, "word", OFFLINE_POLICIES) ? offline : ""
-	};
-}
-/** A word value that is really a word, or undefined. */
-function wordOf(value) {
-	return typeof value === "string" && value.trim() !== "" ? value : void 0;
-}
-/** The policy word in force, read tolerantly: anything but the two named answers is the factory `skip`. */
-function policyOf(value, key) {
-	return {
-		policy: value === "fallback" ? "fallback" : value === "wait" ? "wait" : "skip",
-		key
-	};
-}
-/** The model one map states for one host, or undefined. */
-function modelFor(map, host, drivingHost) {
-	return routeForHostOf(map, host, drivingHost);
-}
-/**
-* One offer's route verdict. `apply` carries only the cells that actually resolved — a landing with
-* nothing to write is spelled `none` here, so the caller never passes an empty override down. The
-* offline question runs only for a target that is neither absent nor the driving host itself.
-*/
-async function resolveInsertRoute(input) {
-	const { root, cycleId, folder, ctx, declaredKnobs, homeDir, drivingHost, probe, warnings } = input;
-	const knobs = routeKnobsOf(folder);
-	if (knobs === null) return { kind: "none" };
-	const pluginHost = knobs.host === "" ? void 0 : wordOf(await ctx.knob(knobs.host));
-	const pluginModel = knobs.model === "" ? null : await ctx.knob(knobs.model);
-	const offline = knobs.offline === "" ? {
-		policy: "skip",
-		key: ""
-	} : policyOf(await ctx.knob(knobs.offline), knobs.offline);
-	const chain = await resolveConfig(root, {
-		homeDir,
-		declaredKnobs,
-		cycle: cycleId
-	});
-	const genericHost = wordOf(chain["host"]?.value);
-	const genericModel = chain["model"]?.value ?? null;
-	const target = pluginHost ?? genericHost;
-	const modelHost = target ?? drivingHost;
-	const model = modelHost === void 0 ? void 0 : modelFor(pluginModel, modelHost, drivingHost) ?? modelFor(genericModel, modelHost, drivingHost);
-	if (target !== void 0 && target !== drivingHost && probe !== void 0) {
-		if ((await hostOfflineOf(probe, target, root, model, warnings, folder.name)).offline) {
-			if (offline.policy === "skip") return {
-				kind: "skip",
-				target,
-				key: offline.key
-			};
-			if (offline.policy === "fallback") {
-				const fallbackModel = drivingHost === void 0 ? void 0 : modelFor(pluginModel, drivingHost, drivingHost) ?? modelFor(genericModel, drivingHost, drivingHost);
-				return {
-					kind: "fallback",
-					target,
-					key: offline.key,
-					route: {
-						...drivingHost === void 0 ? {} : { host: drivingHost },
-						...fallbackModel === void 0 || drivingHost === void 0 ? {} : {
-							modelHost: drivingHost,
-							model: fallbackModel
-						}
-					}
-				};
-			}
-		}
-	}
-	const route = {
-		...target === void 0 ? {} : { host: target },
-		...model === void 0 || modelHost === void 0 ? {} : {
-			modelHost,
-			model
-		}
-	};
-	if (route.host === void 0 && route.model === void 0) return { kind: "none" };
-	return {
-		kind: "apply",
-		route
-	};
-}
-/** Whether the target host answers: any `block` check is offline; a probe that raised is a seam fault, judged usable, and named on the warnings. */
-async function hostOfflineOf(probe, host, root, model, warnings, plugin) {
-	try {
-		return { offline: (await probe({
-			host,
-			workspaceRoot: root,
-			...model === void 0 ? { models: [] } : { models: [model] },
-			nodeIds: []
-		})).some((check) => check.severity === "block") };
-	} catch (error) {
-		warnings.push(warnLine(plugin, "could not probe its target host", error));
-		return { offline: false };
-	}
-}
-/** The policy cell a line names: the knob that stated it, or the factory word when none did. */
-function policyCellOf(key, policy) {
-	return key === "" ? `policy ${policy} (factory default)` : `${key}=${policy}`;
-}
-/** The recognizable line a skipped round leaves: the plugin, the offline host, the policy word. */
-function offlineSkipLine(plugin, verdict) {
-	return warnLine(plugin, "skipped this round's insert", `target host ${JSON.stringify(verdict.target)} is offline (${policyCellOf(verdict.key, "skip")})`);
-}
-/** The recognizable line a fallback leaves: the offline host, the policy word, and where the node really opens. */
-function offlineFallbackLine(plugin, verdict) {
-	const route = verdict.route;
-	const model = route.model === void 0 ? "" : ` with model ${JSON.stringify(route.model)}`;
-	return warnLine(plugin, "fell back to the driving host", `target host ${JSON.stringify(verdict.target)} is offline (${policyCellOf(verdict.key, "fallback")}); the node opens on ${JSON.stringify(route.host ?? "")}${model}`);
 }
 // src/plugins/assembly.ts
 /** Assemble the plugin directory of one project (or of one named plugin directory) for one use. */
@@ -10409,10 +10145,638 @@ function warningsOf(result) {
 function setWarnings(result, warnings) {
 	warningsByResult.set(result, warnings);
 }
+// src/plugins/insertion.ts
+/** The record base every landing in this layer goes through: the same stateless object `ctx.base` is. */
+const BASE = pluginBase();
+/**
+* The core mechanism that turns an offer into a real node on the graph: set the node up, write its text, wire the
+* edges — "the declaration says what it wants, the mechanism says how it lands":
+*
+* 1. **the uuid**: `ledger.dag.add` mints and returns it in this process (no subprocess printing a uuid back: the
+*    dag namespace here is in the same process, and the return value carries the id directly). The node carries
+*    the offer's dedupe identity as its `inserted_by` cell — the one marker dedupe reads, one live node per
+*    identity;
+* 2. **the spec**: the generated text is written into the new node's `spec.md` — the node's session opens much
+*    later, and the text lands in the same step as the node;
+* 3. **the edges**: `after` (the node being closed) → the new node; and `before` (the node originally picked) is
+*    re-hung onto the new node. The old edge of `before` is taken off first (without tearing it the graph would
+*    cycle and the graph namespace would refuse), and that is exactly how an insertion voids this close's pick.
+*
+* **The spec text travels one way**: it is written into the new node's `spec.md` and nowhere else. The node's
+* record carries no cell for it, so nothing is handed to the graph namespace beside the title and the identity.
+* Coloring the node into its line's subgraph is the caller's step (the cycles namespace owns that record).
+*
+* The spec.md location is not spelled here: `paths.nodeSpecPath` is the one home of that spelling, so the
+* path an offer is told about and the path the text lands on cannot drift apart.
+*
+* An insertion is a graph edit and nothing more: it opens no session, does not move the line's hand and pins no
+* node. Every offer lands on its own and is contained on its own: one exploding offer spends only itself (one
+* WARNING line) and the rest still enter the graph.
+*/
+/** The placeholder in the spec text before the uuid exists. */
+const NEW_NODE = "%DUID%";
+/**
+* The config.json cells one route spells: the host as the plain word, the model as the one-host map
+* it was resolved for. A cell that resolved to nothing writes nothing — this is the "only a non-empty
+* override lands" half of the rule, kept beside the writer so the two cannot drift.
+*/
+function routeCellsOf(route) {
+	if (route === void 0) return {};
+	const cells = {};
+	if (route.host !== void 0 && route.host !== "") cells["host"] = route.host;
+	if (route.model !== void 0 && route.model !== "" && route.modelHost !== void 0 && route.modelHost !== "") cells["model"] = { [route.modelHost]: route.model };
+	return cells;
+}
+/**
+* The whole landing of one offer: `add` (the text is evaluated first, so a builder that explodes leaves
+* nothing behind) → writing spec.md → the edges. `closed` names what the insertion hangs behind: the close
+* seam names the one node being closed (with `targetId`, the node this close would have opened next, the
+* insertion splices itself in front of it); the drain seam names every sink of the subgraph it re-opens, so
+* the landed node reads as the line's downstream rather than a stray nothing owes.
+*/
+async function applyInsertion(root, dag, offer, closed, targetId, options = {}) {
+	const paths = recordPaths(root);
+	const described = await offer.specOf(NEW_NODE);
+	if (typeof described !== "string") throw new TypeError(`\`spec_of\` must return the node's text as a string, got ${typeof described}`);
+	const added = await dag.add({
+		title: offer.title,
+		inserted_by: offer.identity
+	});
+	options.onAdded?.(added.id);
+	const behind = closed === null ? [] : Array.isArray(closed) ? [...closed] : [closed];
+	if (behind.length > 0) await dag.link(added.id, behind);
+	if (behind.length === 1 && targetId !== null) {
+		await dag.unlink(targetId, behind[0]);
+		await dag.link(targetId, added.id);
+	}
+	const text = await offer.specOf(added.id);
+	if (typeof text !== "string") throw new TypeError(`\`spec_of\` must return the node's text as a string, got ${typeof text}`);
+	const specPath = nodeSpecPath(paths, added.id);
+	await BASE.atomicWrite(specPath, recordTextBytes(text));
+	const routeCells = routeCellsOf(options.route);
+	let landedRoute;
+	if (Object.keys(routeCells).length > 0) {
+		const configPath = nodeConfigPath(paths, added.id);
+		const read = await readJsonFile(configPath);
+		const data = read.kind === "present" && isJsonObject(read.value) ? { ...read.value } : {};
+		Object.assign(data, routeCells);
+		await atomicWriteJson(configPath, data);
+		landedRoute = options.route;
+	}
+	return {
+		plugin: offer.plugin,
+		nodeId: added.id,
+		title: offer.title,
+		identity: offer.identity,
+		specPath,
+		why: offer.why,
+		note: offer.note,
+		...landedRoute === void 0 ? {} : { route: landedRoute }
+	};
+}
+// src/plugins/routing.ts
+/** The three policy words, in the order the declaration's vocabulary states them. */
+const OFFLINE_POLICIES = [
+	"skip",
+	"fallback",
+	"wait"
+];
+const HOST_SUFFIX = "_host";
+const MODEL_SUFFIX = "_model";
+const OFFLINE_SUFFIX = "_on_offline";
+/** One knob cell's raw shape out of a declaration, or null when the name is not a knob of the folder. */
+function knobCellOf(folder, key) {
+	return cellOf(group(declOf(folder) ?? {}, "knobs")[key]);
+}
+/**
+* The routing trio one declaration carries, or null when it states none: the `*_host` cell has to be
+* a word, the `*_model` cell a route map, and the `*_on_offline` cell a word whose vocabulary holds
+* all three policies (a knob that cannot spell the policy is not the policy knob). A trio missing a
+* cell is honored cell by cell — the absent cell simply contributes nothing. The first knob of each
+* suffix wins, in declaration order.
+*/
+function routeKnobsOf(folder) {
+	const knobs = group(declOf(folder) ?? {}, "knobs");
+	const ending = (suffix) => Object.keys(knobs).find((key) => key.endsWith(suffix));
+	const host = ending(HOST_SUFFIX);
+	const model = ending(MODEL_SUFFIX);
+	const offline = ending(OFFLINE_SUFFIX);
+	if (host === void 0 && model === void 0 && offline === void 0) return null;
+	const shape = (key, want, every) => {
+		if (key === void 0) return false;
+		const cell = knobCellOf(folder, key);
+		if (cell === null || cell.kind !== want) return false;
+		if (every === void 0) return true;
+		const values = wordsCell(cell.values);
+		return values !== void 0 && every.every((word) => values.includes(word));
+	};
+	return {
+		host: shape(host, "word") ? host : "",
+		model: shape(model, "routes") ? model : "",
+		offline: shape(offline, "word", OFFLINE_POLICIES) ? offline : ""
+	};
+}
+/** A word value that is really a word, or undefined. */
+function wordOf(value) {
+	return typeof value === "string" && value.trim() !== "" ? value : void 0;
+}
+/** The policy word in force, read tolerantly: anything but the two named answers is the factory `skip`. */
+function policyOf(value, key) {
+	return {
+		policy: value === "fallback" ? "fallback" : value === "wait" ? "wait" : "skip",
+		key
+	};
+}
+/** The model one map states for one host, or undefined. */
+function modelFor(map, host, drivingHost) {
+	return routeForHostOf(map, host, drivingHost);
+}
+/**
+* One offer's route verdict. `apply` carries only the cells that actually resolved — a landing with
+* nothing to write is spelled `none` here, so the caller never passes an empty override down. The
+* offline question runs only for a target that is neither absent nor the driving host itself.
+*/
+async function resolveInsertRoute(input) {
+	const { root, cycleId, folder, ctx, declaredKnobs, homeDir, drivingHost, probe, warnings } = input;
+	const knobs = routeKnobsOf(folder);
+	if (knobs === null) return { kind: "none" };
+	const pluginHost = knobs.host === "" ? void 0 : wordOf(await ctx.knob(knobs.host));
+	const pluginModel = knobs.model === "" ? null : await ctx.knob(knobs.model);
+	const offline = knobs.offline === "" ? {
+		policy: "skip",
+		key: ""
+	} : policyOf(await ctx.knob(knobs.offline), knobs.offline);
+	const chain = await resolveConfig(root, {
+		homeDir,
+		declaredKnobs,
+		cycle: cycleId
+	});
+	const genericHost = wordOf(chain["host"]?.value);
+	const genericModel = chain["model"]?.value ?? null;
+	const target = pluginHost ?? genericHost;
+	const modelHost = target ?? drivingHost;
+	const model = modelHost === void 0 ? void 0 : modelFor(pluginModel, modelHost, drivingHost) ?? modelFor(genericModel, modelHost, drivingHost);
+	if (target !== void 0 && target !== drivingHost && probe !== void 0) {
+		if ((await hostOfflineOf(probe, target, root, model, warnings, folder.name)).offline) {
+			if (offline.policy === "skip") return {
+				kind: "skip",
+				target,
+				key: offline.key
+			};
+			if (offline.policy === "fallback") {
+				const fallbackModel = drivingHost === void 0 ? void 0 : modelFor(pluginModel, drivingHost, drivingHost) ?? modelFor(genericModel, drivingHost, drivingHost);
+				return {
+					kind: "fallback",
+					target,
+					key: offline.key,
+					route: {
+						...drivingHost === void 0 ? {} : { host: drivingHost },
+						...fallbackModel === void 0 || drivingHost === void 0 ? {} : {
+							modelHost: drivingHost,
+							model: fallbackModel
+						}
+					}
+				};
+			}
+		}
+	}
+	const route = {
+		...target === void 0 ? {} : { host: target },
+		...model === void 0 || modelHost === void 0 ? {} : {
+			modelHost,
+			model
+		}
+	};
+	if (route.host === void 0 && route.model === void 0) return { kind: "none" };
+	return {
+		kind: "apply",
+		route
+	};
+}
+/** Whether the target host answers: any `block` check is offline; a probe that raised is a seam fault, judged usable, and named on the warnings. */
+async function hostOfflineOf(probe, host, root, model, warnings, plugin) {
+	try {
+		return { offline: (await probe({
+			host,
+			workspaceRoot: root,
+			...model === void 0 ? { models: [] } : { models: [model] },
+			nodeIds: []
+		})).some((check) => check.severity === "block") };
+	} catch (error) {
+		warnings.push(warnLine(plugin, "could not probe its target host", error));
+		return { offline: false };
+	}
+}
+/** The policy cell a line names: the knob that stated it, or the factory word when none did. */
+function policyCellOf(key, policy) {
+	return key === "" ? `policy ${policy} (factory default)` : `${key}=${policy}`;
+}
+/** The recognizable line a skipped round leaves: the plugin, the offline host, the policy word. */
+function offlineSkipLine(plugin, verdict) {
+	return warnLine(plugin, "skipped this round's insert", `target host ${JSON.stringify(verdict.target)} is offline (${policyCellOf(verdict.key, "skip")})`);
+}
+/** The recognizable line a fallback leaves: the offline host, the policy word, and where the node really opens. */
+function offlineFallbackLine(plugin, verdict) {
+	const route = verdict.route;
+	const model = route.model === void 0 ? "" : ` with model ${JSON.stringify(route.model)}`;
+	return warnLine(plugin, "fell back to the driving host", `target host ${JSON.stringify(verdict.target)} is offline (${policyCellOf(verdict.key, "fallback")}); the node opens on ${JSON.stringify(route.host ?? "")}${model}`);
+}
+// src/slot-store.ts
+/**
+* Record one slot: the ledger lock held through the whole read → count+1 → atomic write, the
+* previous slot's own parse judging what it reads (a shape that is not this record's is no
+* previous), the caller's construction building the record that lands and is handed back.
+*/
+async function recordSlot(paths, file, parse, construct) {
+	return withLedgerLock(paths, async () => {
+		let previousCount = 0;
+		try {
+			const read = await readJsonFile(file);
+			const existing = read.kind === "present" ? parse(read.value) : null;
+			if (existing !== null) previousCount = existing.count;
+		} catch {}
+		const next = construct(previousCount);
+		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
+		return next;
+	});
+}
+/**
+* Clear one slot. Fast-paths when no slot exists so a clean round takes no ledger lock, and the
+* removal under the lock is the foundation's own removal protocol (see the module head).
+*/
+async function clearSlot(paths, file) {
+	if (!isFileThere(file)) return;
+	await withLedgerLock(paths, async () => {
+		await unlinkWithRetry(file);
+	});
+}
+/**
+* Read every valid slot under one directory, in name order, keyed by the file name with its
+* suffix cut (the slot's key). Missing directories read as empty; corrupted individual files are
+* skipped silently. The parse takes the key beside the raw value — a store that binds a slot to
+* its own name (the relay faults' per-node binding) checks it there.
+*/
+async function readSlotDir(dir, suffix, parse) {
+	let entries;
+	try {
+		entries = await readdir(dir);
+	} catch {
+		return [];
+	}
+	const out = [];
+	for (const name of entries.sort()) {
+		if (!name.endsWith(suffix)) continue;
+		const key = name.slice(0, -suffix.length);
+		if (key === "") continue;
+		try {
+			const read = await readJsonFile(join(dir, name));
+			const parsed = read.kind === "present" ? parse(read.value, key) : null;
+			if (parsed !== null) out.push(parsed);
+		} catch {}
+	}
+	return out;
+}
+// src/plugin-events.ts
+const EVENT_VERSION = 1;
+const EVENT_SUFFIX = ".json";
+function parseEvent(raw) {
+	if (!isJsonObject(raw)) return null;
+	const record = raw;
+	if (record.v !== EVENT_VERSION) return null;
+	const kind = record.kind;
+	const cycle = record.cycle;
+	const plugin = record.plugin;
+	const targetHost = record.targetHost;
+	const reason = record.reason;
+	const node = record.node;
+	const at = record.at;
+	if (kind !== "skipped" && kind !== "fallback") return null;
+	if (typeof cycle !== "string" || cycle === "") return null;
+	if (typeof plugin !== "string" || plugin === "") return null;
+	if (typeof targetHost !== "string" || targetHost === "") return null;
+	if (reason !== "host_offline") return null;
+	if (typeof node !== "string") return null;
+	if (typeof at !== "string" || at === "") return null;
+	const actualHost = typeof record.actualHost === "string" && record.actualHost !== "" ? record.actualHost : void 0;
+	if (kind === "skipped" && actualHost !== void 0) return null;
+	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
+	return {
+		v: EVENT_VERSION,
+		kind,
+		cycle,
+		plugin,
+		targetHost,
+		...actualHost === void 0 ? {} : { actualHost },
+		reason: "host_offline",
+		node,
+		count,
+		at
+	};
+}
+/**
+* Overwrite the (cycle, plugin) slot with the latest degradation, incrementing `count` and
+* refreshing `at`; the kind may change between events, the slot is the same one either way. The
+* ledger lock, the counter read and the atomic landing are the slot store's one protocol.
+*/
+async function recordPluginEvent(projectRoot, input) {
+	const paths = recordPaths(projectRoot);
+	return recordSlot(paths, pluginEventPath(paths, input.cycle, input.plugin), parseEvent, (previousCount) => ({
+		v: EVENT_VERSION,
+		kind: input.kind,
+		cycle: input.cycle,
+		plugin: input.plugin,
+		targetHost: input.targetHost,
+		...input.kind === "fallback" && input.actualHost !== void 0 && input.actualHost !== "" ? { actualHost: input.actualHost } : {},
+		reason: "host_offline",
+		node: input.node,
+		count: previousCount + 1,
+		at: nowSeconds()
+	}));
+}
+/**
+* Wash out one (cycle, plugin) slot — the auto-clear a clean trigger rides and the explicit
+* dismiss primitive a consumer calls. The fast path and the locked removal are the slot store's
+* clear (`clearSlot`): a clean round takes no ledger lock, and the removal is the foundation's
+* own retry protocol.
+*/
+async function dismissPluginEvent(projectRoot, cycleId, plugin) {
+	const paths = recordPaths(projectRoot);
+	await clearSlot(paths, pluginEventPath(paths, cycleId, plugin));
+}
+/**
+* Read every valid degradation-event slot under `<record>/meta/plugin-events/`, sorted by cycle
+* then plugin. Missing directories or corrupted individual files are skipped silently. The
+* per-cycle directory reading is the slot store's enumeration; this loop is only the store's
+* second axis (one directory of slots per cycle).
+*/
+async function readPluginEvents(projectRoot) {
+	const paths = recordPaths(projectRoot);
+	let cycles;
+	try {
+		cycles = (await readdir(paths.pluginEventsDir)).sort();
+	} catch {
+		return [];
+	}
+	const out = [];
+	for (const cycle of cycles) {
+		const events = await readSlotDir(join(paths.pluginEventsDir, cycle), EVENT_SUFFIX, parseEvent);
+		out.push(...events);
+	}
+	return out;
+}
+// src/conductor/seam.ts
+/** Build the seam landing one conductor context lands its offers through. */
+function createSeamLanding(deps) {
+	const { root, dag, cycles, options } = deps;
+	async function landOffers(cycleId, offers, anchors, ctx, folders, warnings, onInserted) {
+		const declaredKnobs = declaredKnobSpecs(folders);
+		const byName = new Map(folders.map((folder) => [folder.name, folder]));
+		for (const offer of offers) {
+			const landed = [];
+			try {
+				const folder = byName.get(offer.plugin);
+				let route;
+				let degraded = false;
+				if (folder !== void 0) {
+					const verdict = await resolveInsertRoute({
+						root,
+						cycleId,
+						folder,
+						ctx,
+						declaredKnobs,
+						homeDir: options.homeDir,
+						...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost },
+						...options.preflightHost === void 0 ? {} : { probe: options.preflightHost },
+						warnings
+					});
+					if (verdict.kind === "skip") {
+						warnings.push(offlineSkipLine(offer.plugin, verdict));
+						await notePluginEvent({
+							kind: "skipped",
+							cycle: cycleId,
+							plugin: offer.plugin,
+							targetHost: verdict.target,
+							node: eventNodeOf(anchors)
+						});
+						continue;
+					}
+					if (verdict.kind === "fallback") {
+						warnings.push(offlineFallbackLine(offer.plugin, verdict));
+						degraded = true;
+						await notePluginEvent({
+							kind: "fallback",
+							cycle: cycleId,
+							plugin: offer.plugin,
+							targetHost: verdict.target,
+							...verdict.route.host === void 0 ? {} : { actualHost: verdict.route.host },
+							node: eventNodeOf(anchors)
+						});
+					}
+					if (verdict.kind === "apply" || verdict.kind === "fallback") route = verdict.route;
+				}
+				const applied = await applyInsertion(root, dag, offer, anchors.closed, anchors.target, {
+					onAdded: (id) => {
+						onInserted();
+						landed.push(id);
+					},
+					...route === void 0 ? {} : { route }
+				});
+				await cycles.attach(cycleId, applied.nodeId);
+				if (!degraded) await washPluginEvent(cycleId, offer.plugin);
+			} catch (error) {
+				for (const id of landed) try {
+					await cycles.attach(cycleId, id);
+				} catch (attachError) {
+					warnings.push(`WARNING: coloring landed node ${short$1(id)} into cycle "${cycleId}" failed: ${messageOf(attachError)}`);
+				}
+				warnings.push(warnLine(offer.plugin, "failed", error));
+			}
+		}
+	}
+	/**
+	* The degradation-event write as the landing rides it: a refusal of the machine-local slot is
+	* never the settle's own error — the recognizable WARNING line is the round's account, and the
+	* slot is bounded observability beside it.
+	*/
+	async function notePluginEvent(input) {
+		try {
+			await recordPluginEvent(root, input);
+		} catch {}
+	}
+	/** The slot wash a clean trigger rides, under the same never-throwing reading. */
+	async function washPluginEvent(cycleId, plugin) {
+		try {
+			await dismissPluginEvent(root, cycleId, plugin);
+		} catch {}
+	}
+	/**
+	* The node whose close asked one offer, as the event's `node` cell names it: the close seam's
+	* single closed node, or — the drain seam hangs its insertions behind every sink — the first
+	* sink in the reading's order.
+	*/
+	function eventNodeOf(anchors) {
+		if (typeof anchors.closed === "string") return anchors.closed;
+		return anchors.closed?.[0] ?? "";
+	}
+	return { landOffers };
+}
+// src/relay-faults.ts
+const FAULT_VERSION = 1;
+const FAULT_SUFFIX = ".json";
+/** The hard ceiling of one relay-fault `detail` line: beyond this the account is cut, not kept. */
+const RELAY_FAULT_DETAIL_LIMIT = 240;
+/**
+* The one shape a `detail` lands in: flattened to a single line — every newline, control
+* character or whitespace run collapsed to one space — then hard-truncated to the limit.
+*/
+function flattenRelayFaultDetail(detail) {
+	const flat = detail.replace(/[\p{C}\s]+/gu, " ").trim();
+	const chars = Array.from(flat);
+	return chars.length > 240 ? chars.slice(0, 240).join("") : flat;
+}
+function parseFault(raw, expectedNode) {
+	if (!isJsonObject(raw)) return null;
+	const record = raw;
+	if (record.v !== FAULT_VERSION) return null;
+	const node = record.node;
+	const cycle = record.cycle;
+	const code = record.code;
+	const source = record.source;
+	const at = record.at;
+	if (typeof node !== "string" || node === "") return null;
+	if (expectedNode !== void 0 && node !== expectedNode) return null;
+	if (typeof cycle !== "string" || cycle === "") return null;
+	if (typeof code !== "string" || code === "") return null;
+	if (typeof source !== "string" || source === "") return null;
+	if (typeof at !== "string" || at === "") return null;
+	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
+	return {
+		v: FAULT_VERSION,
+		node,
+		cycle,
+		code,
+		...typeof record.detail === "string" && record.detail !== "" ? { detail: record.detail } : {},
+		source,
+		...typeof record.host === "string" && record.host !== "" ? { host: record.host } : {},
+		count,
+		at
+	};
+}
+/**
+* Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
+* The ledger lock, the counter read and the atomic landing are the slot store's one protocol.
+*/
+async function recordRelayFault(projectRoot, input) {
+	const paths = recordPaths(projectRoot);
+	const file = relayFaultPath(paths, input.node);
+	const detail = input.detail === void 0 ? void 0 : flattenRelayFaultDetail(input.detail);
+	return recordSlot(paths, file, (raw) => parseFault(raw, input.node), (previousCount) => ({
+		v: FAULT_VERSION,
+		node: input.node,
+		cycle: input.cycle,
+		code: input.code,
+		...detail === void 0 || detail === "" ? {} : { detail },
+		source: input.source,
+		...input.host !== void 0 && input.host !== "" ? { host: input.host } : {},
+		count: previousCount + 1,
+		at: nowSeconds()
+	}));
+}
+/**
+* Wash out the node's relay-fault slot once a dispatch succeeds or the node settles. Fast-paths
+* when no fault file exists so normal dispatches take no ledger lock; the removal is the slot
+* store's clear (the foundation's `unlinkWithRetry` under the ledger lock).
+*/
+async function clearRelayFault(projectRoot, nodeId) {
+	const paths = recordPaths(projectRoot);
+	await clearSlot(paths, relayFaultPath(paths, nodeId));
+}
+/**
+* The wash a success rides, in its never-failing spelling: a clear the disk refuses (a brief
+* Windows standoff past the retry cadence) folds into one WARNING line on the warnings the caller
+* is already carrying — the slot is machine-local observability beside the receipt or the settled
+* record, never a failure of the call that succeeded, and the next clean trigger of the same node
+* washes it. The one construction behind the dispatch's wash and the settle's, so a wording change
+* lands once.
+*/
+async function washRelayFault(root, nodeId, warnings) {
+	try {
+		await clearRelayFault(root, nodeId);
+	} catch (error) {
+		warnings.push(`WARNING: relay fault clear for ${short$1(nodeId)} failed: ${messageOf(error)}`);
+	}
+}
+/**
+* Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
+* Missing directories or corrupted individual files are skipped silently.
+*/
+async function readRelayFaults(projectRoot) {
+	const faults = await readSlotDir(recordPaths(projectRoot).relayFaultsDir, FAULT_SUFFIX, parseFault);
+	const out = {};
+	for (const fault of faults) out[fault.node] = fault;
+	return out;
+}
+// src/conductor/observe.ts
+/** Build the observer one conductor context records its advance failures through. */
+function createFaultObserver(root, drivingHost) {
+	async function noteDispatchFault(cycleId, nodeId, error) {
+		try {
+			await recordRelayFault(root, {
+				node: nodeId,
+				cycle: cycleId,
+				code: isRecordError(error) ? error.code : "dispatch-failed",
+				detail: messageOf(error),
+				source: "advance",
+				...drivingHost === void 0 ? {} : { host: drivingHost }
+			});
+		} catch {}
+	}
+	return { noteDispatchFault };
+}
 // src/conductor/context.ts
+/**
+* Whether a pid names a process this machine still has: signal 0 asks existence, not permission —
+* a process that answers at all (even one this one may not signal) keeps its claim.
+*/
+function holderAlive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return errorCodeOf(error) !== "ESRCH";
+	}
+}
+/**
+* Whether a `dispatching` placeholder names a holder still able to finish its claim. The first
+* word of the content is the holder's pid (`claimDispatch`'s own landing): a pid this machine no
+* longer finds is a dispatcher that died between winning the placeholder and landing its claim,
+* and content without a readable pid has no one a liveness probe could clear — both read as a
+* leftover a person would have had to delete by hand. On read errors, only `ENOENT` (the
+* placeholder vanished before it could be read) reads as gone; any other read failure (`EBUSY`,
+* `EACCES`, `EPERM`, ...) fails closed and keeps the claim so a transient disk error cannot open
+* a duplicate session.
+*/
+async function placeholderHolderGone(file) {
+	let text;
+	try {
+		text = utf8Text(await readFile(file));
+	} catch (error) {
+		return errorCodeOf(error) === "ENOENT";
+	}
+	const pid = Number.parseInt(text.trim().split(/\s+/u)[0] ?? "", 10);
+	if (!Number.isInteger(pid) || pid <= 0) return true;
+	return !holderAlive(pid);
+}
 /** Build the per-root context the conductor verb groups are wired over. */
 function createConductorContext(root, executor, options, paths, dag, cycles) {
 	const chainOptions = { homeDir: options.homeDir };
+	const { landOffers } = createSeamLanding({
+		root,
+		dag,
+		cycles,
+		options
+	});
+	const { noteDispatchFault } = createFaultObserver(root, options.drivingHost);
 	async function resolveCycle(targetCycle) {
 		const ledger = await readStateLedger(paths);
 		if (targetCycle !== void 0) return cycleRecordOrRefuse(paths, ledger, targetCycle);
@@ -10421,8 +10785,11 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		if (pick.kind === "several") throw new RecordError("cycle_not_found", paths.stateJson, `${severalRunningCyclesSentence(pick.ids)} (name one with { cycle }); nothing was changed`);
 		return pick.cycle;
 	}
-	function heldNodeId(cycle, targetNode) {
-		if (targetNode !== void 0 && targetNode !== "") return targetNode;
+	async function heldNodeId(cycle, targetNode) {
+		if (targetNode !== void 0 && targetNode !== "") {
+			const { nodes } = await readNodeTable(paths);
+			return resolveNodeKey(targetNode, nodes) ?? targetNode;
+		}
 		const [first] = cycleHoldingIds(cycle);
 		if (first !== void 0) return first;
 		throw new Error(`cycle "${String(cycle.id ?? "")}" holds no node to act on; name one with { node }`);
@@ -10439,10 +10806,31 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		const opened = session.sessionId === void 0 ? "the session" : `session ${session.sessionId}`;
 		return new Error(`the \`started\` claim for ${short$1(nodeId)} could not be written (${reason}). ${opened} is out already, but the claim that says so is missing: dispatching this cell again would open a second session. Write the claim before anything else.`, { cause: error });
 	}
+	async function claimDispatch(cycleId, nodeId) {
+		const marker = startedMarkerPath(paths, cycleId, nodeId);
+		const placeholder = dispatchingMarkerPath(paths, cycleId, nodeId);
+		return withLedgerLock(paths, async () => {
+			if (isFileThere(marker)) return false;
+			if (isFileThere(placeholder)) {
+				if (!await placeholderHolderGone(placeholder)) return false;
+				await unlinkWithRetry(placeholder);
+			}
+			try {
+				await exclusiveCreateBytes(placeholder, textBytes(`${process.pid} dispatching ${nowSeconds()}\n`));
+			} catch (error) {
+				if (isExistingPath(error)) return false;
+				throw error;
+			}
+			return true;
+		});
+	}
+	async function withdrawDispatchClaim(cycleId, nodeId) {
+		await tryUnlinkWithRetry(dispatchingMarkerPath(paths, cycleId, nodeId));
+	}
 	async function dispatchScene(input) {
 		const cycle = await resolveCycle(input?.cycle);
 		const cycleId = String(cycle.id ?? "");
-		const nodeId = heldNodeId(cycle, input?.node);
+		const nodeId = await heldNodeId(cycle, input?.node);
 		const known = await dag.get(nodeId);
 		if (known === null) throw new Error(`node ${nodeId} not found`);
 		return {
@@ -10501,111 +10889,9 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
 		};
 	}
-	async function landOffers(cycleId, offers, anchors, ctx, folders, warnings, onInserted) {
-		const declaredKnobs = declaredKnobSpecs(folders);
-		const byName = new Map(folders.map((folder) => [folder.name, folder]));
-		for (const offer of offers) {
-			const landed = [];
-			try {
-				const folder = byName.get(offer.plugin);
-				let route;
-				let degraded = false;
-				if (folder !== void 0) {
-					const verdict = await resolveInsertRoute({
-						root,
-						cycleId,
-						folder,
-						ctx,
-						declaredKnobs,
-						homeDir: options.homeDir,
-						...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost },
-						...options.preflightHost === void 0 ? {} : { probe: options.preflightHost },
-						warnings
-					});
-					if (verdict.kind === "skip") {
-						warnings.push(offlineSkipLine(offer.plugin, verdict));
-						await notePluginEvent({
-							kind: "skipped",
-							cycle: cycleId,
-							plugin: offer.plugin,
-							targetHost: verdict.target,
-							node: eventNodeOf(anchors)
-						});
-						continue;
-					}
-					if (verdict.kind === "fallback") {
-						warnings.push(offlineFallbackLine(offer.plugin, verdict));
-						degraded = true;
-						await notePluginEvent({
-							kind: "fallback",
-							cycle: cycleId,
-							plugin: offer.plugin,
-							targetHost: verdict.target,
-							...verdict.route.host === void 0 ? {} : { actualHost: verdict.route.host },
-							node: eventNodeOf(anchors)
-						});
-					}
-					if (verdict.kind === "apply" || verdict.kind === "fallback") route = verdict.route;
-				}
-				const applied = await applyInsertion(root, dag, offer, anchors.closed, anchors.target, {
-					onAdded: (id) => {
-						onInserted();
-						landed.push(id);
-					},
-					...route === void 0 ? {} : { route }
-				});
-				await cycles.attach(cycleId, applied.nodeId);
-				if (!degraded) await washPluginEvent(cycleId, offer.plugin);
-			} catch (error) {
-				for (const id of landed) await cycles.attach(cycleId, id);
-				warnings.push(warnLine(offer.plugin, "failed", error));
-			}
-		}
-	}
-	/**
-	* The degradation-event write as the landing rides it: a refusal of the machine-local slot is
-	* never the settle's own error — the recognizable WARNING line is the round's account, and the
-	* slot is bounded observability beside it.
-	*/
-	async function notePluginEvent(input) {
-		try {
-			await recordPluginEvent(root, input);
-		} catch {}
-	}
-	/** The slot wash a clean trigger rides, under the same never-throwing reading. */
-	async function washPluginEvent(cycleId, plugin) {
-		try {
-			await dismissPluginEvent(root, cycleId, plugin);
-		} catch {}
-	}
-	/**
-	* The node whose close asked one offer, as the event's `node` cell names it: the close seam's
-	* single closed node, or — the drain seam hangs its insertions behind every sink — the first
-	* sink in the reading's order.
-	*/
-	function eventNodeOf(anchors) {
-		if (typeof anchors.closed === "string") return anchors.closed;
-		return anchors.closed?.[0] ?? "";
-	}
-	/**
-	* The core's own relay-fault write on an advance dispatch failure: whichever host drives this
-	* process, the failure of one cell's opening lands in that node's slot with the core's one
-	* source word, and the writer flattens and truncates the detail before it lands.
-	*/
-	async function noteDispatchFault(cycleId, nodeId, error) {
-		try {
-			await recordRelayFault(root, {
-				node: nodeId,
-				cycle: cycleId,
-				code: isRecordError(error) ? error.code : "dispatch-failed",
-				detail: messageOf(error),
-				source: "advance",
-				...options.drivingHost === void 0 ? {} : { host: options.drivingHost }
-			});
-		} catch {}
-	}
-	const settleNode = async (input) => {
+	const settleNode = async (input, onSettledNode) => {
 		const { cycleId, nodeId } = await settleScene(input);
+		onSettledNode?.(nodeId);
 		return withLedgerLock(paths, async () => {
 			const line = await resolveCycle(cycleId);
 			const ticket = await readHandoffTicket(paths, cycleId, nodeId);
@@ -10734,6 +11020,8 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		nothingToSettle,
 		writeStartedMarker,
 		claimMissingError,
+		claimDispatch,
+		withdrawDispatchClaim,
 		dispatchScene,
 		refuseBlockedSchedule,
 		settleScene,
@@ -11042,14 +11330,34 @@ function conductorDispatchVerbs(ctx) {
 				...host === void 0 ? {} : { host },
 				...dryRun ? { dryRun: true } : {}
 			};
-			const session = await executor.dispatch(request);
+			let claimed = false;
+			if (!dryRun) {
+				claimed = await ctx.claimDispatch(cycleId, nodeId);
+				if (!claimed) return {
+					action: "already_open",
+					cycle: cycleId,
+					node_id: nodeId,
+					node_title: nodeTitle,
+					prompt: launchPromptPath(paths, cycleId, nodeId),
+					prompt_text: promptTextOf(nodeId)
+				};
+			}
+			let session;
+			try {
+				session = await executor.dispatch(request);
+			} catch (error) {
+				if (claimed) await ctx.withdrawDispatchClaim(cycleId, nodeId);
+				throw error;
+			}
 			if (!dryRun) {
 				try {
 					await ctx.writeStartedMarker(cycleId, nodeId);
 				} catch (error) {
+					await ctx.withdrawDispatchClaim(cycleId, nodeId);
 					throw ctx.claimMissingError(nodeId, session, error);
 				}
-				await clearRelayFault(root, nodeId);
+				await ctx.withdrawDispatchClaim(cycleId, nodeId);
+				await washRelayFault(root, nodeId, warnings);
 			}
 			const receipt = {
 				action: "opened",
@@ -11109,9 +11417,15 @@ function conductorSettleVerbs(ctx) {
 	const { root, options, cycles } = ctx;
 	return {
 		settle: async (input) => {
-			const settled = await ctx.settleNode(input);
-			const settledNode = input?.node;
-			if (typeof settledNode === "string" && settledNode !== "") await clearRelayFault(root, settledNode);
+			let settledNodeId;
+			const settled = await ctx.settleNode(input, (nodeId) => {
+				settledNodeId = nodeId;
+			});
+			if (settledNodeId !== void 0) {
+				const warnings = [...warningsOf(settled)];
+				await washRelayFault(root, settledNodeId, warnings);
+				setWarnings(settled, warnings);
+			}
 			return settled;
 		},
 		settlePreview: async (input) => {
@@ -11151,12 +11465,16 @@ function conductorSettleVerbs(ctx) {
 			};
 		},
 		close: async (input) => {
-			const settled = await ctx.settleNode(input);
-			if (typeof input?.node === "string" && input.node !== "") await clearRelayFault(root, input.node);
+			let settledNodeId;
+			const settled = await ctx.settleNode(input, (nodeId) => {
+				settledNodeId = nodeId;
+			});
+			const warnings = [...warningsOf(settled)];
+			if (settledNodeId !== void 0) await washRelayFault(root, settledNodeId, warnings);
 			const cycleId = String(settled.id ?? "");
 			await ctx.applySteps(cycleId, { openSessions: false });
 			const after = await cycles.show(cycleId);
-			setWarnings(after, warningsOf(settled));
+			setWarnings(after, warnings);
 			return after;
 		}
 	};
@@ -11178,11 +11496,16 @@ function conductorHandoffVerbs(ctx) {
 			const outputs = input.outputs ?? {};
 			if (!isJsonObject(outputs)) throw new TypeError("conductor.handoff outputs must be a JSON object");
 			const cycle = await ctx.resolveCycle(cycleId);
-			if (!cycleHoldingIds(cycle).includes(nodeId)) throw notHoldingError(paths, cycle, nodeId, "; nothing was written. A node this line already closed out is the usual reason: put it back in play and pin the line on it again.");
-			return writeHandoffTicket(paths, cycleId, nodeId, {
-				status,
-				summary,
-				outputs
+			const resolvedNodeId = await ctx.heldNodeId(cycle, nodeId);
+			if (!cycleHoldingIds(cycle).includes(resolvedNodeId)) throw notHoldingError(paths, cycle, resolvedNodeId, "; nothing was written. A node this line already closed out is the usual reason: put it back in play and pin the line on it again.");
+			return withLedgerLock(paths, async () => {
+				const line = await ctx.resolveCycle(cycleId);
+				if (!cycleHoldingIds(line).includes(resolvedNodeId)) throw notHoldingError(paths, line, resolvedNodeId, "; nothing was written. A node this line already closed out is the usual reason: put it back in play and pin the line on it again.");
+				return writeHandoffTicket(paths, cycleId, resolvedNodeId, {
+					status,
+					summary,
+					outputs
+				});
 			});
 		},
 		handoffForm: async (input) => {
@@ -11822,6 +12145,8 @@ function standInContext(decl, project) {
 		knob: (name) => Promise.resolve(values.get(name) ?? null),
 		reading: (key) => Promise.resolve(numbers.get(key) ?? null),
 		nodesInsertedBy: () => [],
+		crossesLine,
+		maintenanceSpec: (nodeId, words) => maintenanceSpecText(words, join(project, "stand-in", `${nodeId}.md`)),
 		capture: () => Promise.resolve(""),
 		run: () => Promise.resolve(true),
 		specPath: (nodeId) => join(project, "stand-in", `${nodeId}.md`),
@@ -14084,15 +14409,7 @@ const configSetVerb = run("config set", async (call) => {
 			return { stdout: `CONFIG: ${key} = ${shownValue(whole)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
 		}
 		if (host === void 0 || host === "") throw new Error(`config set ${key} needs the host this route belongs to: pass --host <name> (a route is a word only the host that serves it can read, so one value cannot stand for every host)`);
-		const held = (await layerValuesOf(root, target.at, { homeDir: io.homeDir }))[key];
-		const map = {};
-		if (isJsonObject(held)) {
-			for (const [name, route] of Object.entries(held)) if (typeof route === "string") map[name] = route;
-		}
-		await superworker.config.set(key, {
-			...map,
-			[host]: raw
-		}, target.at);
+		await superworker.config.setRoute(key, host, raw, target.at);
 		const reading = await superworker.config.get(key, target.at);
 		return { stdout: `CONFIG: ${key}[${host}] = ${pyScalar(raw)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
 	}
@@ -14108,15 +14425,9 @@ const configUnsetVerb = run("config unset", async (call) => {
 	const kind = namedHost === "" ? void 0 : await knobKindOf(root, io, key);
 	if (namedHost !== "") refuseHostOnScalar(key, kind, values, "unset");
 	if (namedHost !== "" && kind === "routes") {
-		const held = (await layerValuesOf(root, target.at, { homeDir: io.homeDir }))[key];
-		if (isJsonObject(held)) {
-			const kept = {};
-			for (const [name, route] of Object.entries(held)) if (name !== namedHost && typeof route === "string") kept[name] = route;
-			if (Object.keys(kept).length === 0) await superworker.config.unset(key, target.at);
-			else await superworker.config.set(key, kept, target.at);
-			const after = await superworker.config.get(key, target.at);
-			return { stdout: `CONFIG: ${key}[${namedHost}] dropped from ${layerLabel(target.layer, values.cycle, values.node)}\nCONFIG: effective ${key} = ${shownValue(after.value)} (from ${sourceText(after, values.cycle, values.node)})` };
-		}
+		await superworker.config.unsetRoute(key, namedHost, target.at);
+		const after = await superworker.config.get(key, target.at);
+		return { stdout: `CONFIG: ${key}[${namedHost}] dropped from ${layerLabel(target.layer, values.cycle, values.node)}\nCONFIG: effective ${key} = ${shownValue(after.value)} (from ${sourceText(after, values.cycle, values.node)})` };
 	}
 	await superworker.config.unset(key, target.at);
 	const reading = await superworker.config.get(key, target.at);

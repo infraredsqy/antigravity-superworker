@@ -213,8 +213,8 @@ interface ConfigReading {
   readonly sources?: Readonly<Record<string, ConfigSource>>;
 }
 /**
- * The config namespace: reading and writing along one settings chain, these five verbs. Each takes an
- * optional directory to work in (the handle's project root when left out).
+ * The config namespace: reading and writing along one settings chain, these seven verbs. Each takes
+ * an optional directory to work in (the handle's project root when left out).
  */
 interface ConfigNamespace {
   /** Read one setting up to the named layer (the two wide layers when no layer is named); the value and its source. */
@@ -223,6 +223,21 @@ interface ConfigNamespace {
   set(key: string, value: ConfigValue, at: ConfigLayer, dir?: string): Promise<void>;
   /** Take one setting off exactly the named layer, so the next layer shows through. */
   unset(key: string, at: ConfigLayer, dir?: string): Promise<void>;
+  /**
+   * Lay one host's route onto exactly the named layer's `routes` cell, keeping the other hosts'
+   * entries: the layer's own cell is read, that one key is laid on and the cell is written back —
+   * read, merge and write inside the same lock `set` holds, so two calls each naming one host queue
+   * behind one another and both entries land. A cell that states nothing (or a legacy bare word)
+   * merges over an empty map, and a knob that takes no map is refused at the door.
+   */
+  setRoute(key: string, host: string, route: string, at: ConfigLayer, dir?: string): Promise<void>;
+  /**
+   * Take one host's entry off exactly the named layer's `routes` cell, keeping the others, under the
+   * same lock `unset` holds. When the last entry goes the cell itself comes off the layer (an empty
+   * map on disk is a hand edit with no meaning to honour), and a cell that stated nothing lands
+   * there as well — taking one host's entry off an absent cell reads the same as taking the cell off.
+   */
+  unsetRoute(key: string, host: string, at: ConfigLayer, dir?: string): Promise<void>;
   /** Every setting with the value in force and its source, up to the named layer. */
   list(at?: ConfigLayer, dir?: string): Promise<Record<string, ConfigReading>>;
   /**
@@ -1392,7 +1407,9 @@ interface DoctorReport {
 /**
  * Per-node latest background relay fault: one ephemeral machine-local file under
  * `<record>/meta/relay-faults/<node>.json` that records why the last automated handoff or recovery
- * failed, without appending history or bloating `ideas.json` / `state.json`.
+ * failed, without appending history or bloating `ideas.json` / `state.json`. This module keeps the
+ * record's shape and its parse; the disk protocol — lock, read → count+1 → atomic write, fast-path
+ * clear, skip-corrupted enumeration — is the slot store's one reading (`slot-store.ts`).
  */
 interface RelayFaultRecord {
   readonly v: 1;
@@ -1427,11 +1444,13 @@ export declare const RELAY_FAULT_DETAIL_LIMIT = 240;
 export declare function flattenRelayFaultDetail(detail: string): string;
 /**
  * Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
+ * The ledger lock, the counter read and the atomic landing are the slot store's one protocol.
  */
 export declare function recordRelayFault(projectRoot: string, input: RelayFaultInput): Promise<RelayFaultRecord>;
 /**
- * Wash out the node's relay-fault slot once a dispatch succeeds or the node settles.
- * Fast-paths when no fault file exists so normal dispatches take no ledger lock.
+ * Wash out the node's relay-fault slot once a dispatch succeeds or the node settles. Fast-paths
+ * when no fault file exists so normal dispatches take no ledger lock; the removal is the slot
+ * store's clear (the foundation's `unlinkWithRetry` under the ledger lock).
  */
 export declare function clearRelayFault(projectRoot: string, nodeId: string): Promise<void>;
 /**
@@ -1686,8 +1705,15 @@ interface VerbSurfaceTables<C> {
   readonly writingVerbs?: readonly string[];
   /** The record's own lock, held through one writing verb's run; required when `writingVerbs` is given. */
   readonly withWrite?: (ctx: C, body: () => Promise<unknown>) => Promise<unknown>;
-  /** The lines between the head and the verb rows on the usage page (what the record is and where it lives). */
-  readonly blurb?: readonly string[];
+  /**
+   * The lines between the head and the verb rows on the usage page (what the record is and where it
+   * lives). A word whose page names the record's own landing hands a **renderer** here instead of
+   * lines: it is called at every render with the context the surface is serving, so the page follows
+   * the project the current line acts on rather than the first one a long-lived process happened to
+   * see. (The surface itself is assembled once per tables — see `createVerbSurface` — so lines frozen
+   * at assembly time would bake that first project in.)
+   */
+  readonly blurb?: readonly string[] | ((ctx: C) => readonly string[]);
   /**
    * The checks one writing verb's line passes on its own content, run after the line is parsed and
    * **before** that verb's lock is taken. They are the plugin's own reading of what a whole line
@@ -1738,12 +1764,18 @@ declare class UsageError extends Error {
 interface VerbSurface<C> {
   /** The command's entry point: the first entry of argv is the verb (a `keep_name: false` declaration has the host take the word off). */
   main(argv: readonly string[], ctx: C): Promise<unknown>;
-  /** The usage page: the verbs and their flags, derived from the one table, with old spellings named on the row they route to. */
-  usage(): string;
+  /**
+   * The usage page: the verbs and their flags, derived from the one table, with old spellings named on
+   * the row they route to. A word whose `blurb` is a renderer hands the context the page is to
+   * describe; `main` always does, so its help answers follow the project the line in hand acts on.
+   */
+  usage(ctx?: C): string;
   /** The refusal class of this surface's word, already carrying its usage head: `new UsageError(sentence)` is a refusal about the line, `code: 2`. */
   readonly UsageError: new (sentence: string) => UsageError;
   /** Split one line's rest into flags and positionals; a token the verb does not know is refused on the spot. */
   parseArgs(argv: readonly string[], spec: VerbSpec): ParsedVerbArgs;
+  /** This word's own refusal, the head already bound: `usageError(sentence)` is what the surface's parser throws, spelled with the sentence alone. */
+  usageError(sentence: string): UsageError;
 }
 /**
  * The record base a plugin's own layer takes its mechanics from, handed in on the host context
@@ -2052,6 +2084,37 @@ interface PluginInsertTarget {
   readonly title?: string;
 }
 /**
+ * The words one maintenance spec is rendered from: what the plugin's close judged (the metric, the
+ * read, the line and its knob, the method that owns the work), the mechanical completion rule, and
+ * the plugin's own closing paragraph (how the next close reads the debt back). The sections and the
+ * layout are the engine's (`ctx.maintenanceSpec`); these are only the words that differ from one
+ * metric to the next.
+ */
+interface PluginMaintenanceWords {
+  /** The metric's own name for itself, as the reader sees it. */
+  readonly subject: string;
+  /** Where this number comes from (the metric's `where` cell). */
+  readonly where: string;
+  /** The number read at the close. */
+  readonly value: number;
+  /** The unit the number is read in (`''` when the metric carries none). */
+  readonly unit: string;
+  /** The line in force for this close. */
+  readonly line: number;
+  /** The knob the line was read from. */
+  readonly lineKnob: string;
+  /** The skill method that owns the work. */
+  readonly method: string;
+  /** The mechanical completion rule: what the next close must read. */
+  readonly criterion: string;
+  /** How to see the number the completion rule judges. */
+  readonly remedy: string;
+  /** The plugin's own closing-out paragraph: how the next close reads the number back. */
+  readonly closingReading: string;
+  /** Extra bullets under "How to do it" — this plugin's own policy words, whole lines without their line break; none by default. */
+  readonly howExtras?: readonly string[];
+}
+/**
  * The host context: everything a plugin can see at one timing, and nothing outside this surface.
  * What it gets is the scene the caller has already read — the line record, the node in hand, the ticket, the
  * graph snapshot — and not the path of the record directory, nor any gate that would read the records again;
@@ -2094,6 +2157,23 @@ interface PluginContext {
   reading(key: string): Promise<number | null>;
   /** The ids of the unresolved nodes (`todo` or `shelved`) that one plugin identity inserted (the `inserted_by` cell), handed back sorted. */
   nodesInsertedBy(identity: string): string[];
+  /**
+   * Whether one reading crosses the line in force: the line is the last number still acceptable, so
+   * reading exactly the line is a crossing (the comparison is `>=`). A half that is not a number is
+   * not a crossing — a string is never guessed into a number and a boolean is a decision JSON spells
+   * out, the same reading `reading` applies. One comparison in one place: the plugins that judge a
+   * metric against its knob's line ask here instead of each carrying a comparison of its own.
+   */
+  crossesLine(value: unknown, line: unknown): boolean;
+  /**
+   * The one copy of a maintenance node's generated spec: why the node exists, the scope of this one
+   * pass, which skill owns it, and how done is counted. The sections and the landing path (this
+   * tree's own layout, for the node id handed in) are the engine's; the plugin hands the words that
+   * differ from one metric to the next. Written by the tool, not by the session that will run the
+   * node later — the judgement is mechanical by design, so the node is not handed the judgement
+   * along with it.
+   */
+  maintenanceSpec(nodeId: string, words: PluginMaintenanceWords): string;
   /** Run one plugin command in this process and hand back the text it answers; null when there is no answer (no such command, a failure, not text). */
   capture(argv: readonly string[]): Promise<string | null>;
   /**
@@ -2958,7 +3038,9 @@ export declare function formatRosterLines(roster: RosterDocument): string[];
  * `<record>/meta/plugin-events/<cycle>/<plugin>.json` that records the last time a plugin's
  * insert was skipped or fell back because its routed host answered no preflight. One slot per
  * pair, overwritten in place — never appended to — so repeated events only grow `count` and
- * refresh `at`, and the store stays bounded no matter how often a line closes.
+ * refresh `at`, and the store stays bounded no matter how often a line closes. This module keeps
+ * the record's shape and its parse; the disk protocol — lock, read → count+1 → atomic write,
+ * fast-path clear, skip-corrupted enumeration — is the slot store's one reading (`slot-store.ts`).
  *
  * A degradation is not a dispatch fault: it never enters `meta/relay-faults/`. It rides its own
  * store so a notification consumer later has a clean data plane, and the fields are closed —
@@ -2994,18 +3076,22 @@ interface PluginEventInput {
 }
 /**
  * Overwrite the (cycle, plugin) slot with the latest degradation, incrementing `count` and
- * refreshing `at`; the kind may change between events, the slot is the same one either way.
+ * refreshing `at`; the kind may change between events, the slot is the same one either way. The
+ * ledger lock, the counter read and the atomic landing are the slot store's one protocol.
  */
 export declare function recordPluginEvent(projectRoot: string, input: PluginEventInput): Promise<PluginEventRecord>;
 /**
  * Wash out one (cycle, plugin) slot — the auto-clear a clean trigger rides and the explicit
- * dismiss primitive a consumer calls. Fast-paths when no slot exists so a clean round takes no
- * ledger lock.
+ * dismiss primitive a consumer calls. The fast path and the locked removal are the slot store's
+ * clear (`clearSlot`): a clean round takes no ledger lock, and the removal is the foundation's
+ * own retry protocol.
  */
 export declare function dismissPluginEvent(projectRoot: string, cycleId: string, plugin: string): Promise<void>;
 /**
  * Read every valid degradation-event slot under `<record>/meta/plugin-events/`, sorted by cycle
- * then plugin. Missing directories or corrupted individual files are skipped silently.
+ * then plugin. Missing directories or corrupted individual files are skipped silently. The
+ * per-cycle directory reading is the slot store's enumeration; this loop is only the store's
+ * second axis (one directory of slots per cycle).
  */
 export declare function readPluginEvents(projectRoot: string): Promise<PluginEventRecord[]>;
 export { type AddedNode, type AdvanceFailure, type AdvanceReceipt, everyRow as COMMANDS, type CleanTempEntry, type CleanTempOptions, type CleanTempReport, type ConductorAdvanceInput, type ConductorDispatchInput, type ConductorDoctorOptions, type ConductorHandoffInput, type ConductorNamespace, type ConductorNamespaceOptions, type ConductorPluginCommandInput, type ConductorTarget, type ConfigDefault, type ConfigLayer, type ConfigLayerName, type ConfigNamespace, type ConfigReading, type ConfigSource, type ConfigValue, type CycleCloseInput, type CycleCreateInput, type CycleHolder, type CycleHolding, type CyclePathStep, type CyclePolicies, type CyclePolicySet, type CyclePolicyValue, type CyclePreflightHostReport, type CyclePreflightOptions, type CyclePreflightReport, type CycleRecord, type CycleStanding, type CycleStandingSignal, type CycleStandingStep, type CycleStartInput, type CyclesNamespace, type DagAddInput, type DagAddManyOptions, type DagAddManyRow, type DagInfo, type DagInfoEdge, type DagInfoOptions, type DagListFilter, type DagNamespace, type DagRemoveOptions, type DagSearchHit, type DagSearchOptions, type DagSplitReading, type DagUpdateInput, type DagValidationReport, type DiscoveredHost, type DispatchPreview, type DispatchReceipt, type DispatchRequest, type DoctorCheck, type DoctorReport, type ExcludeReading, type Executor, groupRows as GROUPS, type HandoffForm, type HandoffFormReading, type HandoffRecord, type HostCapability, type HostModel, type HostModelsReading, type HostPreflightCheck, type HostPreflightInput, type HostPreflightProbe, type HostsProbe, type InitPresetReading, type InitReport, type IssueDecision, type IssueLedger, type IssueRecord, type IssueSeverity, type IssueSource, type IssueStatus, type KnobSpec, type KnownGeneration, type LedgerInitOptions, type LedgerMigrateOptions, type LedgerNamespace, type LedgerRegisterOptions, type MergeDriverReading, type MicroTimestamp, type MigrationReading, type MigrationRefusal, type MigrationReport, type NextPlan, type NodeContext, type NodeContextEntry, type NodeMode, type NodeRecord, type NodeResult, type NodeStatus, type NodeSummary, type NodeWeight, type NormalizedOffer, type OpenedSession, type ParsedVerbArgs, type PluginAction, type PluginBase, type PluginCommandAnswer, type PluginCommandCell, type PluginCommandEntry, type PluginContext, type PluginDeclaration, type PluginEventInput, type PluginEventRecord, type PluginFolder, type PluginGraphSnapshot, type PluginImplModule, type PluginInsertTarget, type PluginKnobCell, type PluginKnobKind, type PluginMetricCell, type PluginOffer, type PluginReadingCell, type PluginReadingEntry, type PluginScan, type PluginSkillFolder, type PluginSourceCell, type PluginTiming, type PreflightSeverity, type PreparedDispatch, type PreparedNode, type PresetValue, type ProbedHost, type RecordLocations, type RecordLockOptions, type RecordOpenOptions, type RecordPaths, type RelayFaultInput, type RelayFaultRecord, type RosterDocument, type RosterEntry, type RouteSessionReading, type SecondsTimestamp, type SessionHost, type SessionNoteEntry, type SessionNoteRecord, type SessionNoteRole, type SessionNoteSummary, type SessionShow, type SessionsNamespace, type SettlePreview, type SettlePreviewSeam, type SimulationScript, type StarterPresetName, type StarterPresetStanding, type Superworker, type UsageError, type VerbFlagCell, type VerbFlagKind, type VerbRunner, type VerbSpec, type VerbSurface, type VerbSurfaceTables, type WordsIO, type WordsIndex };

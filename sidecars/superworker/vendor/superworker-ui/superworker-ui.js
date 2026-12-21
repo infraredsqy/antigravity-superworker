@@ -11395,31 +11395,119 @@ var SuperworkerUI = (function(exports) {
 		module.exports = require_react_dom_client_production();
 	}));
 	//#endregion
+	//#region src/model/fields.ts
+	function text(value) {
+		return typeof value === "string" && value.length > 0 ? value : void 0;
+	}
+	function asRecord(value) {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) return void 0;
+		return value;
+	}
+	function asList(value) {
+		return Array.isArray(value) ? value : [];
+	}
+	function toMoment(raw) {
+		if (typeof raw !== "string" || raw.length === 0) return null;
+		const ms = Date.parse(raw);
+		return Number.isNaN(ms) ? null : new Date(ms);
+	}
+	function momentTextOrder(left, right) {
+		const leftAt = toMoment(left);
+		const rightAt = toMoment(right);
+		if (leftAt !== null && rightAt !== null) return leftAt.getTime() - rightAt.getTime();
+		if (leftAt !== null) return 1;
+		if (rightAt !== null) return -1;
+		return left === right ? 0 : left < right ? -1 : 1;
+	}
+	function toEpoch(raw) {
+		if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+		if (typeof raw === "string" && raw.length > 0) {
+			const ms = Date.parse(raw);
+			if (!Number.isNaN(ms)) return ms;
+		}
+		return null;
+	}
+	function toEpochStrict(raw) {
+		return typeof raw === "number" && Number.isFinite(raw) ? raw : void 0;
+	}
+	function happenedAt(moment, at) {
+		return moment !== null && moment.getTime() <= at.getTime();
+	}
+	function cutAt(moment, at) {
+		return happenedAt(moment, at) ? moment : null;
+	}
+	function writtenBy(moment, at) {
+		return moment === null || moment.getTime() <= at.getTime();
+	}
+	function secondsBetween(from, to) {
+		if (from === null || to === null) return null;
+		return Math.round((to.getTime() - from.getTime()) / 1e3);
+	}
+	function field(key, value) {
+		const out = {};
+		if (value !== void 0 && value !== null) out[key] = value;
+		return out;
+	}
+	//#endregion
 	//#region src/model/graph.ts
 	function depthsOf(ids, up) {
 		const inside = new Set(ids);
-		const depth = new Map();
-		const walking = new Set();
-		const walk = (id) => {
-			const held = depth.get(id);
-			if (held !== void 0) return held;
-			if (walking.has(id)) return 0;
-			walking.add(id);
-			let deepest = 0;
-			for (const prerequisite of up.get(id) ?? []) {
-				if (!inside.has(prerequisite)) continue;
-				deepest = Math.max(deepest, walk(prerequisite) + 1);
+		const links = new Map();
+		for (const id of ids) links.set(id, asList(up.get(id)).filter((prerequisite) => inside.has(prerequisite)));
+		const reaches = new Map();
+		for (const id of ids) {
+			const seen = new Set();
+			const pending = [...links.get(id) ?? []];
+			while (pending.length > 0) {
+				const next = pending.pop();
+				if (seen.has(next)) continue;
+				seen.add(next);
+				pending.push(...links.get(next) ?? []);
 			}
-			walking.delete(id);
-			depth.set(id, deepest);
+			reaches.set(id, seen);
+		}
+		const seatOf = new Map();
+		for (const [seat, id] of ids.entries()) seatOf.set(id, seat);
+		const loopOf = new Map();
+		for (const id of ids) {
+			const seen = reaches.get(id);
+			if (seen === void 0 || !seen.has(id)) continue;
+			let key = id;
+			for (const other of seen) {
+				const back = reaches.get(other);
+				const seat = seatOf.get(other);
+				if (back === void 0 || !back.has(id) || seat === void 0) continue;
+				if (seat < (seatOf.get(key) ?? Number.MAX_SAFE_INTEGER)) key = other;
+			}
+			loopOf.set(id, key);
+		}
+		const feeds = new Map();
+		for (const id of ids) {
+			const own = loopOf.get(id) ?? id;
+			const held = feeds.get(own) ?? new Set();
+			for (const prerequisite of links.get(id) ?? []) {
+				const from = loopOf.get(prerequisite) ?? prerequisite;
+				if (from !== own) held.add(from);
+			}
+			feeds.set(own, held);
+		}
+		const layerOf = new Map();
+		const walk = (own) => {
+			const held = layerOf.get(own);
+			if (held !== void 0) return held;
+			let deepest = 0;
+			for (const from of feeds.get(own) ?? []) deepest = Math.max(deepest, walk(from) + 1);
+			layerOf.set(own, deepest);
 			return deepest;
 		};
-		for (const id of ids) walk(id);
+		for (const id of ids) walk(loopOf.get(id) ?? id);
+		const depth = new Map();
+		for (const id of ids) depth.set(id, layerOf.get(loopOf.get(id) ?? id) ?? 0);
 		return depth;
 	}
 	function readGraph(nodes) {
 		const depends = new Map();
-		for (const node of nodes) depends.set(node.id, node.dependencies);
+		for (const node of nodes) depends.set(node.id, asList(node.dependencies));
 		const depth = depthsOf(nodes.map((node) => node.id), depends);
 		let maxDepth = -1;
 		for (const node of nodes) maxDepth = Math.max(maxDepth, depth.get(node.id) ?? 0);
@@ -11429,7 +11517,7 @@ var SuperworkerUI = (function(exports) {
 		const edges = [];
 		for (const node of nodes) {
 			const to = node.id;
-			for (const from of node.dependencies) {
+			for (const from of asList(node.dependencies)) {
 				if (!depends.has(from)) continue;
 				edges.push({
 					from,
@@ -11470,46 +11558,6 @@ var SuperworkerUI = (function(exports) {
 	function appendOnce(into, key, value) {
 		const bucket = bucketOf$1(into, key);
 		if (!bucket.includes(value)) bucket.push(value);
-	}
-	//#endregion
-	//#region src/model/fields.ts
-	function text(value) {
-		return typeof value === "string" && value.length > 0 ? value : void 0;
-	}
-	function asRecord(value) {
-		if (typeof value !== "object" || value === null || Array.isArray(value)) return void 0;
-		return value;
-	}
-	function toMoment(raw) {
-		if (typeof raw !== "string" || raw.length === 0) return null;
-		const ms = Date.parse(raw);
-		return Number.isNaN(ms) ? null : new Date(ms);
-	}
-	function toEpoch(raw) {
-		if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-		if (typeof raw === "string" && raw.length > 0) {
-			const ms = Date.parse(raw);
-			if (!Number.isNaN(ms)) return ms;
-		}
-		return null;
-	}
-	function happenedAt(moment, at) {
-		return moment !== null && moment.getTime() <= at.getTime();
-	}
-	function cutAt(moment, at) {
-		return happenedAt(moment, at) ? moment : null;
-	}
-	function writtenBy(moment, at) {
-		return moment === null || moment.getTime() <= at.getTime();
-	}
-	function secondsBetween(from, to) {
-		if (from === null || to === null) return null;
-		return Math.round((to.getTime() - from.getTime()) / 1e3);
-	}
-	function field(key, value) {
-		const out = {};
-		if (value !== void 0 && value !== null) out[key] = value;
-		return out;
 	}
 	//#endregion
 	//#region src/model/instructions.ts
@@ -11619,7 +11667,7 @@ var SuperworkerUI = (function(exports) {
 				discoveredAt,
 				updatedAt,
 				checkCount: typeof entry.check_count === "number" ? entry.check_count : null,
-				files: [...entry.files ?? []],
+				files: [...asList(entry.files)],
 				payable,
 				...field("title", text(entry.title)),
 				...field("severity", severity),
@@ -11843,12 +11891,12 @@ var SuperworkerUI = (function(exports) {
 		});
 		const completed = new Set(seeds.filter((seed) => seed.state === "completed").map((seed) => seed.id));
 		const dependents = new Map();
-		for (const [id, node] of Object.entries(source)) for (const dependency of node.dependencies ?? []) append(dependents, dependency, id);
+		for (const [id, node] of Object.entries(source)) for (const dependency of asList(node.dependencies)) append(dependents, dependency, id);
 		const seedById = new Map(seeds.map((seed) => [seed.id, seed]));
 		return seeds.map((seed) => ({
 			...seed,
 			dependentPickedUpAt: pickedUpAtOf(seed.id, dependents, seedById),
-			openDependencies: (seed.node.dependencies ?? []).filter((dependency) => !completed.has(dependency))
+			openDependencies: asList(seed.node.dependencies).filter((dependency) => !completed.has(dependency))
 		}));
 	}
 	function pickedUpAtOf(id, dependents, seedById) {
@@ -11917,7 +11965,7 @@ var SuperworkerUI = (function(exports) {
 			state,
 			running,
 			ready: state === "todo" && openDependencies.length === 0 && !running,
-			dependencies: [...node.dependencies ?? []],
+			dependencies: [...asList(node.dependencies)],
 			openDependencies,
 			heldBy: heldByIDs,
 			ownedBy: [...ownedBy],
@@ -12003,7 +12051,7 @@ var SuperworkerUI = (function(exports) {
 		const id = text(cycle.id) ?? "";
 		const steps = [];
 		const path = [];
-		for (const step of cycle.path ?? []) {
+		for (const step of asList(cycle.path)) {
 			const cut = cutStep(step, id, at);
 			if (cut === null) continue;
 			steps.push(cut);
@@ -12024,16 +12072,14 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	function subgraphOf(cycle) {
-		const nodes = cycle.nodes;
-		if (!Array.isArray(nodes)) return [];
 		const out = [];
-		for (const id of nodes) if (typeof id === "string" && id !== "" && !out.includes(id)) out.push(id);
+		for (const id of asList(cycle.nodes)) if (typeof id === "string" && id !== "" && !out.includes(id)) out.push(id);
 		return out;
 	}
 	function readHolding(cycle, at) {
 		const id = text(cycle.id) ?? "";
 		const out = [];
-		for (const entry of cycle.holding ?? []) {
+		for (const entry of asList(cycle.holding)) {
 			const holding = holdingOf(entry, at);
 			if (holding !== null) out.push({
 				cycleId: id,
@@ -12173,7 +12219,7 @@ var SuperworkerUI = (function(exports) {
 			const session = ref.session;
 			if (typeof session !== "string" || session.length === 0) continue;
 			const at = typeof ref.at === "string" ? ref.at : "";
-			if (best === void 0 || at >= best.at) best = {
+			if (best === void 0 || momentTextOrder(at, best.at) >= 0) best = {
 				session,
 				at
 			};
@@ -12619,7 +12665,7 @@ var SuperworkerUI = (function(exports) {
 			const type = text(event.type);
 			if (type === void 0) continue;
 			const data = asRecord(event.data);
-			const at = typeof event.time === "number" && Number.isFinite(event.time) ? event.time : void 0;
+			const at = toEpochStrict(event.time);
 			if (type === "user/message") foldInput(data, rows, at);
 			else if (type === "assistant/message") foldAssistant(data, rows, at);
 			else if (type === "tool/call") foldCall(data, rows, runCalls, at);
@@ -12661,13 +12707,13 @@ var SuperworkerUI = (function(exports) {
 		let turnedAt = null;
 		let ending;
 		for (const event of events ?? []) {
-			const time = event.time;
-			if (typeof time === "number" && Number.isFinite(time)) {
+			const time = toEpochStrict(event.time);
+			if (time !== void 0) {
 				if (low === void 0 || time < low) low = time;
 				if (high === void 0 || time > high) high = time;
 			}
 			if (text(event.type) !== "turn/end") continue;
-			if (typeof time === "number" && Number.isFinite(time)) turnedAt = time;
+			if (time !== void 0) turnedAt = time;
 			const reason = asRecord(asRecord(event.data)?.reason);
 			const kind = text(reason?.kind);
 			if (kind === void 0) continue;
@@ -12836,8 +12882,8 @@ var SuperworkerUI = (function(exports) {
 		const spoken = derivedIn(ctx.derived, id).turnedAt;
 		const mine = ctx.links.of.get(id);
 		if (mine === void 0) return false;
-		for (const child of ctx.rowIds) {
-			if (child === id || isLegOf(child, ctx) || !mine.has(child)) continue;
+		for (const child of mine) {
+			if (child === id || isLegOf(child, ctx)) continue;
 			if (ctx.rows[child]?.running === true) return true;
 			const ended = derivedIn(ctx.derived, child).turnedAt;
 			if (ended !== null && (spoken === null || ended >= spoken)) return true;
@@ -13036,12 +13082,13 @@ var SuperworkerUI = (function(exports) {
 		return toEpoch(row?.updatedAt) ?? 0;
 	}
 	function latestOf(ids, rows, order) {
+		const seatOf = new Map(order.map((id, seat) => [id, seat]));
 		let best;
 		let bestMoment = Number.NEGATIVE_INFINITY;
 		let bestAt = Number.NEGATIVE_INFINITY;
 		for (const id of ids) {
 			const moment = movedAtOf(rows[id]);
-			const at = order.indexOf(id);
+			const at = seatOf.get(id) ?? -1;
 			if (best === void 0 || moment > bestMoment || moment === bestMoment && at > bestAt) {
 				best = id;
 				bestMoment = moment;
@@ -13066,8 +13113,7 @@ var SuperworkerUI = (function(exports) {
 		}
 		const candidates = [...named].filter((id) => rows[id] !== void 0);
 		const self = text(input.ownSession);
-		if (self !== void 0 && named.has(self)) {
-			if (rows[self] === void 0) return void 0;
+		if (self !== void 0 && named.has(self) && rows[self] !== void 0) {
 			const worked = candidates.some((id) => id !== self && rows[id]?.running === true);
 			if (!(left(self) && worked)) return {
 				id: self,
@@ -13200,9 +13246,10 @@ var SuperworkerUI = (function(exports) {
 			if (!node.ownedBy.every((id) => over.has(id))) continue;
 			ofCell.set(node.id, cycle.id);
 		}
-		const colorsIn = (cycleId) => project.nodes.some((node) => node.ownedBy.includes(cycleId));
+		const colorsIn = new Set();
+		for (const node of project.nodes) for (const cycleId of node.ownedBy) colorsIn.add(cycleId);
 		for (const cycle of archived) {
-			if (colorsIn(cycle.id)) continue;
+			if (colorsIn.has(cycle.id)) continue;
 			for (const step of cycle.path) {
 				const id = step.node;
 				if (id === void 0 || ofCell.has(id)) continue;
@@ -13241,12 +13288,19 @@ var SuperworkerUI = (function(exports) {
 			measuredCells
 		};
 	}
+	const foldMemo = new WeakMap();
 	function foldOf(project) {
+		const held = foldMemo.get(project);
+		if (held !== void 0) return held;
 		const archived = project.cycles.filter((cycle) => cycle.state === "archived");
-		if (archived.length === 0) return {
+		const folded = archived.length === 0 ? {
 			milestones: [],
 			work: []
-		};
+		} : foldArchived(project, archived);
+		foldMemo.set(project, folded);
+		return folded;
+	}
+	function foldArchived(project, archived) {
 		const { work, ofCell } = ownershipOf(project, archived);
 		const byId = new Map(archived.map((cycle) => [cycle.id, cycle]));
 		const up = new Map();
@@ -13343,23 +13397,21 @@ var SuperworkerUI = (function(exports) {
 		}
 		return project.nodes.filter((node) => kept.has(node.id));
 	}
+	function lensCyclesOf(project) {
+		return [...project.cycles.filter((cycle) => cycle.state !== "archived"), ...byDelivery(readMilestones(project)).flatMap((milestone) => {
+			const cycle = project.cycleById[milestone.cycleId];
+			return cycle === void 0 ? [] : [cycle];
+		})];
+	}
 	function lensRowsOf(project) {
 		const count = new Map();
 		for (const node of project.nodes) for (const owner of ownersOf(node)) count.set(owner, (count.get(owner) ?? 0) + 1);
+		const folded = new Map(readMilestones(project).map((milestone) => [milestone.cycleId, milestone.count]));
 		const row = (cycle) => ({
 			cycle,
-			count: count.get(cycle.id) ?? 0
+			count: count.get(cycle.id) ?? folded.get(cycle.id) ?? 0
 		});
-		const open = project.cycles.filter((cycle) => cycle.state !== "archived").map(row);
-		const delivered = byDelivery(readMilestones(project)).flatMap((milestone) => {
-			const cycle = project.cycles.find((one) => one.id === milestone.cycleId);
-			if (cycle === void 0) return [];
-			return [{
-				cycle,
-				count: count.get(cycle.id) ?? milestone.count
-			}];
-		});
-		return [...open, ...delivered].filter((one) => one.count > 0);
+		return lensCyclesOf(project).map(row).filter((one) => one.count > 0);
 	}
 	function behindOf(project, scope) {
 		if (scope !== null) return new Set();
@@ -13402,12 +13454,8 @@ var SuperworkerUI = (function(exports) {
 	//#region src/model/detail-groups.ts
 	function detailGroupsOf(project) {
 		const byRank = (nodes) => [...nodes].sort((left, right) => rankOf(left) - rankOf(right));
-		const delivered = byDelivery(readMilestones(project));
-		const deliveredAt = new Map(delivered.map((milestone) => [milestone.cycleId, milestone.completedAt]));
-		const ordered = [...project.cycles.filter((cycle) => cycle.state !== "archived"), ...delivered.flatMap((milestone) => {
-			const cycle = project.cycleById[milestone.cycleId];
-			return cycle === void 0 ? [] : [cycle];
-		})];
+		const deliveredAt = new Map(readMilestones(project).map((milestone) => [milestone.cycleId, milestone.completedAt]));
+		const ordered = lensCyclesOf(project);
 		const claimed = new Set();
 		for (const cycle of ordered) for (const node of project.nodes) if (belongsTo(node, cycle.id)) claimed.add(node.id);
 		const groups = [];
@@ -13574,14 +13622,14 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	//#endregion
-	//#region src/host/settings-fields.ts
-	const PLUGGABLE_PLUGIN_IDS = [
+	//#region src/client/shared/view-rows.ts
+	const VIEW_IDS = [
+		"overview",
+		"nodes",
 		"issue",
-		"instruction",
+		"notes",
 		"spark",
-		"review",
-		"file-split",
-		"test-audit"
+		"config"
 	];
 	const PLUGIN_VIEW_MAP = {
 		issue: "issue",
@@ -13596,6 +13644,57 @@ var SuperworkerUI = (function(exports) {
 		}
 		return hidden;
 	}
+	const ANCHOR_VIEW_IDS = [
+		"overview",
+		"nodes",
+		"issue"
+	];
+	const CONFIG_VIEW_ID = "config";
+	const TAB_VIEW_IDS = VIEW_IDS.filter((id) => id !== CONFIG_VIEW_ID);
+	const AUX_VIEW_IDS = TAB_VIEW_IDS.filter((id) => !ANCHOR_VIEW_IDS.includes(id));
+	//#endregion
+	//#region src/client/shared/tabs.ts
+	function isTabView(value) {
+		return typeof value === "string" && TAB_VIEW_IDS.includes(value);
+	}
+	function pinnedOrder(value, disabled) {
+		const kept = [];
+		for (const entry of Array.isArray(value) ? value : []) {
+			if (!isTabView(entry) || kept.includes(entry) || disabled?.has(entry) === true) continue;
+			kept.push(entry);
+		}
+		for (const anchor of ANCHOR_VIEW_IDS) if (!kept.includes(anchor) && disabled?.has(anchor) !== true) kept.push(anchor);
+		return kept;
+	}
+	function unpinnedViews(order, disabled) {
+		return TAB_VIEW_IDS.filter((id) => !order.includes(id) && disabled?.has(id) !== true);
+	}
+	function pinView(order, id) {
+		if (!isTabView(id) || order.includes(id)) return order;
+		return [...order, id];
+	}
+	function unpinView(order, id) {
+		if (!isTabView(id) || ANCHOR_VIEW_IDS.includes(id) || !order.includes(id)) return order;
+		return order.filter((held) => held !== id);
+	}
+	function moveView(order, from, target, side) {
+		if (from === target || !order.includes(from) || !order.includes(target)) return order;
+		const rest = order.filter((held) => held !== from);
+		const at = rest.indexOf(target);
+		const next = [...rest];
+		next.splice(side === "before" ? at : at + 1, 0, from);
+		return next;
+	}
+	//#endregion
+	//#region src/host/settings-fields.ts
+	const PLUGGABLE_PLUGIN_IDS = [
+		"issue",
+		"instruction",
+		"spark",
+		"review",
+		"file-split",
+		"test-audit"
+	];
 	const NODE_MODES = [
 		"map",
 		"milestones",
@@ -13636,22 +13735,6 @@ var SuperworkerUI = (function(exports) {
 		"rc",
 		"alpha"
 	];
-	const VIEW_IDS = [
-		"overview",
-		"nodes",
-		"issue",
-		"notes",
-		"spark",
-		"config"
-	];
-	const ANCHOR_VIEW_IDS = [
-		"overview",
-		"nodes",
-		"issue"
-	];
-	const CONFIG_VIEW_ID = "config";
-	const TAB_VIEW_IDS = VIEW_IDS.filter((id) => id !== CONFIG_VIEW_ID);
-	const AUX_VIEW_IDS = TAB_VIEW_IDS.filter((id) => !ANCHOR_VIEW_IDS.includes(id));
 	const PANEL_PREF_DEFAULTS = {
 		lastTab: "overview",
 		pinnedTabs: ANCHOR_VIEW_IDS,
@@ -13680,39 +13763,6 @@ var SuperworkerUI = (function(exports) {
 		updateChannel: "follow",
 		updateDismissedVersion: ""
 	};
-	//#endregion
-	//#region src/client/shared/tabs.ts
-	function isTabView(value) {
-		return typeof value === "string" && TAB_VIEW_IDS.includes(value);
-	}
-	function pinnedOrder(value, disabled) {
-		const kept = [];
-		for (const entry of Array.isArray(value) ? value : []) {
-			if (!isTabView(entry) || kept.includes(entry) || disabled?.has(entry) === true) continue;
-			kept.push(entry);
-		}
-		for (const anchor of ANCHOR_VIEW_IDS) if (!kept.includes(anchor) && disabled?.has(anchor) !== true) kept.push(anchor);
-		return kept;
-	}
-	function unpinnedViews(order, disabled) {
-		return TAB_VIEW_IDS.filter((id) => !order.includes(id) && disabled?.has(id) !== true);
-	}
-	function pinView(order, id) {
-		if (!isTabView(id) || order.includes(id)) return order;
-		return [...order, id];
-	}
-	function unpinView(order, id) {
-		if (!isTabView(id) || ANCHOR_VIEW_IDS.includes(id) || !order.includes(id)) return order;
-		return order.filter((held) => held !== id);
-	}
-	function moveView(order, from, target, side) {
-		if (from === target || !order.includes(from) || !order.includes(target)) return order;
-		const rest = order.filter((held) => held !== from);
-		const at = rest.indexOf(target);
-		const next = [...rest];
-		next.splice(side === "before" ? at : at + 1, 0, from);
-		return next;
-	}
 	//#endregion
 	//#region src/client/seams/prefs.ts
 	function clampConfigWidth(px) {
@@ -14025,7 +14075,6 @@ var SuperworkerUI = (function(exports) {
 		"spark.note.aria": "Note",
 		"spark.add": "Add",
 		"spark.detail-level.aria": "Spark pool detail",
-		"spark.lean.tip": "{state} × {count}",
 		"spark.done": "Done",
 		"spark.done.tip": "Done: this idea was handled outside the pipeline; it is marked done",
 		"spark.drop": "Drop",
@@ -14149,6 +14198,7 @@ var SuperworkerUI = (function(exports) {
 		"common.step-up": "Step up",
 		"common.step-down": "Step down",
 		"common.expand-more": "Show {count} more",
+		"common.count.tip": "{state} × {count}",
 		"common.preset.code": "Software Engineering",
 		"common.preset.general": "Knowledge Work",
 		"board.mode.aria": "How this page draws",
@@ -14186,7 +14236,6 @@ var SuperworkerUI = (function(exports) {
 		"node.open": "Open session",
 		"cell.stranded": "This cell still has its dispatch claim on disk, but its session is gone: ask for `cycle retry {cycle} {node} --drop` to clear the claim, then `dispatch {cycle}` to open this round again.",
 		"notes.detail-level.aria": "Instruction detail",
-		"notes.count.tip": "{state} × {count}",
 		"notes.launch.pin": "Record an instruction",
 		"notes.scroll.aria": "User instructions",
 		"notes.scope.aria": "What this sentence governs",
@@ -14206,7 +14255,6 @@ var SuperworkerUI = (function(exports) {
 		"notes.delete.name": "Delete this instruction",
 		"notes.delete.warning": "Deleting removes every trace of this instruction from the record.",
 		"pool.detail-level.aria": "Issue pool detail",
-		"pool.lean.tip": "{state} × {count}",
 		"pool.lean": "Lean",
 		"pool.full": "All",
 		"pool.scroll.aria": "Issue pool",
@@ -14676,7 +14724,6 @@ var SuperworkerUI = (function(exports) {
 		"spark.note.aria": "备注",
 		"spark.add": "添加",
 		"spark.detail-level.aria": "灵感池的详略",
-		"spark.lean.tip": "{state} {count} 条",
 		"spark.done": "完成",
 		"spark.done.tip": "完成：这条灵感已在管线之外处理，标记为已完成",
 		"spark.drop": "放弃",
@@ -14800,6 +14847,7 @@ var SuperworkerUI = (function(exports) {
 		"common.step-up": "加一",
 		"common.step-down": "减一",
 		"common.expand-more": "展开其余 {count} 条",
+		"common.count.tip": "{state} {count} 条",
 		"common.preset.code": "软件工程",
 		"common.preset.general": "文档办公",
 		"board.mode.aria": "这一页怎么画",
@@ -14837,7 +14885,6 @@ var SuperworkerUI = (function(exports) {
 		"node.open": "开会话",
 		"cell.stranded": "这一格的认领还在盘上，会话已经不在了：请 `cycle retry {cycle} {node} --drop` 清掉认领，再 `dispatch {cycle}` 重开这一棒。",
 		"notes.detail-level.aria": "指令的详略",
-		"notes.count.tip": "{state} {count} 条",
 		"notes.launch.pin": "记一条指令",
 		"notes.scroll.aria": "用户指令",
 		"notes.scope.aria": "这句话管到哪儿",
@@ -14857,7 +14904,6 @@ var SuperworkerUI = (function(exports) {
 		"notes.delete.name": "删除这一条",
 		"notes.delete.warning": "此次删除将移除该指令的存在痕迹。",
 		"pool.detail-level.aria": "问题池的详略",
-		"pool.lean.tip": "{state} {count} 条",
 		"pool.lean": "精简",
 		"pool.full": "完整",
 		"pool.scroll.aria": "问题池",
@@ -15876,6 +15922,10 @@ var SuperworkerUI = (function(exports) {
 		split_model: "config.line.row.split_model.caption",
 		split_on_offline: "config.line.row.split_on_offline.caption"
 	};
+	function captionFor(key, known, scope) {
+		if (scope === "project") return known;
+		return KNOWN_LINE_CAPTIONS[key] ?? known;
+	}
 	function takesLineLayer(entry) {
 		return entry?.layers?.includes("cycle") ?? false;
 	}
@@ -15884,6 +15934,9 @@ var SuperworkerUI = (function(exports) {
 	}
 	function takesProjectLayer(entry) {
 		return entry?.layers === void 0 || entry.layers.includes("project");
+	}
+	function takesEveryLayer(_entry) {
+		return true;
 	}
 	function unstated(value) {
 		return value === void 0 || value.length === 0 || value === "-";
@@ -15964,7 +16017,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function pluginSwitchRowOf(reading, scope) {
 		const base = KNOWN_CONFIG_ROWS[reading.switchKey] ?? unregisteredRow(reading.switchKey);
-		const caption = scope !== "project" ? KNOWN_LINE_CAPTIONS[reading.switchKey] ?? base.caption : base.caption;
+		const caption = captionFor(reading.switchKey, base.caption, scope);
 		return rowFor({
 			...base,
 			caption,
@@ -15973,12 +16026,78 @@ var SuperworkerUI = (function(exports) {
 	}
 	function pluginLimitRowOf(reading, scope) {
 		const base = KNOWN_CONFIG_ROWS[reading.limitKey] ?? unregisteredRow(reading.limitKey);
-		const caption = scope !== "project" ? KNOWN_LINE_CAPTIONS[reading.limitKey] ?? base.caption : base.caption;
+		const caption = captionFor(reading.limitKey, base.caption, scope);
 		return rowFor({
 			...base,
 			caption,
 			plug: reading.plug
 		}, reading.limitEntry);
+	}
+	function pluginPairOf(plugin, assembly) {
+		const { switchRow, limitRow, extraRows } = assembly;
+		return {
+			pluginId: plugin.id,
+			switchRow,
+			limitRow,
+			...extraRows.length > 0 ? { extraRows } : {}
+		};
+	}
+	function pluginAssemblyOf(plugin, entries, scope, takesLayer, placed) {
+		const switchKey = switchKeyOf(plugin, entries);
+		if (switchKey === null) return null;
+		if (plugin.parent === void 0 && !takesLayer(entries[switchKey])) return null;
+		const reading = pluginReadingOf(plugin, entries);
+		if (reading === null) return null;
+		const parentGate = plugin.parent !== void 0 && reading.plug.gated ? { knob: plugin.parent } : void 0;
+		const gated = (row) => parentGate === void 0 ? row : {
+			...row,
+			gate: parentGate
+		};
+		const switchRow = gated(pluginSwitchRowOf(reading, scope));
+		if (plugin.parent === void 0) placed.add(switchKey);
+		placed.add(reading.limitKey);
+		const thresholdRows = [];
+		let limitRow = null;
+		const limitEntry = entries[reading.limitKey];
+		if (reading.plug.on && limitEntry !== void 0 && takesLayer(limitEntry)) {
+			limitRow = gated(pluginLimitRowOf(reading, scope));
+			thresholdRows.push(limitRow);
+		}
+		const extraRows = [];
+		for (const extraKey of plugin.extras ?? []) {
+			placed.add(extraKey);
+			const extraEntry = entries[extraKey];
+			if (reading.plug.on && extraEntry !== void 0 && takesLayer(extraEntry)) {
+				const extraRow = gated(leftoverRowOf(extraKey, extraEntry, scope));
+				extraRows.push(extraRow);
+				thresholdRows.push(extraRow);
+			}
+		}
+		if (plugin.routing !== void 0) {
+			const { host, model, onOffline } = plugin.routing;
+			placed.add(host);
+			placed.add(model);
+			placed.add(onOffline);
+			const routeKeys = hasConfiguredHost(entries, host) ? [
+				host,
+				model,
+				onOffline
+			] : [host, model];
+			if (reading.plug.on) for (const routeKey of routeKeys) {
+				const routeEntry = entries[routeKey];
+				if (routeEntry === void 0 || !takesLayer(routeEntry)) continue;
+				const routeRow = gated(leftoverRowOf(routeKey, routeEntry, scope));
+				extraRows.push(routeRow);
+				thresholdRows.push(routeRow);
+			}
+		}
+		return {
+			reading,
+			switchRow,
+			limitRow,
+			extraRows,
+			thresholdRows
+		};
 	}
 	function rowsOfKeys(keys, entries, describe) {
 		const rows = [];
@@ -15995,10 +16114,9 @@ var SuperworkerUI = (function(exports) {
 		const knobs = rowsOfKeys(KIT_KNOB_KEYS, entries, (key) => {
 			const known = KNOWN_CONFIG_ROWS[key];
 			if (known === void 0) return void 0;
-			const caption = scope !== "project" ? KNOWN_LINE_CAPTIONS[key] ?? known.caption : known.caption;
 			return {
 				...known,
-				caption
+				caption: captionFor(key, known.caption, scope)
 			};
 		}).map((row) => withGate(row, entries[row.key], entries));
 		const switches = [];
@@ -16018,10 +16136,9 @@ var SuperworkerUI = (function(exports) {
 		return rowsOfKeys(PROJECT_REVIEW_KEYS, entries, (key) => {
 			const known = KNOWN_CONFIG_ROWS[key];
 			if (known === void 0) return void 0;
-			const caption = scope !== "project" ? KNOWN_LINE_CAPTIONS[key] ?? known.caption : known.caption;
 			return {
 				...known,
-				caption
+				caption: captionFor(key, known.caption, scope)
 			};
 		}).map((row) => withGate(row, entries[row.key], entries));
 	}
@@ -16029,11 +16146,10 @@ var SuperworkerUI = (function(exports) {
 		if (scope !== "project") {
 			const line = KNOWN_LINE_ROWS[key];
 			if (line !== void 0) return rowFor(line, entry);
-			const lineCaption = KNOWN_LINE_CAPTIONS[key];
 			const known = KNOWN_CONFIG_ROWS[key];
-			if (known !== void 0) return rowFor(lineCaption === void 0 ? known : {
+			if (known !== void 0) return rowFor({
 				...known,
-				caption: lineCaption
+				caption: captionFor(key, known.caption, scope)
 			}, entry);
 			return rowFor(unregisteredRow(key), entry);
 		}
@@ -16060,84 +16176,18 @@ var SuperworkerUI = (function(exports) {
 		const kitPlugins = [];
 		let acceptance = null;
 		for (const plugin of CONFIG_PLUGINS) {
+			const assembly = pluginAssemblyOf(plugin, entries, scope, takesEveryLayer, placed);
+			if (assembly === null) continue;
+			thresholds.push(...assembly.thresholdRows);
 			if (plugin.parent !== void 0) {
-				const reading = pluginReadingOf(plugin, entries);
-				if (reading !== null) {
-					const switchRow = {
-						...pluginSwitchRowOf(reading, scope),
-						...reading.plug.gated ? { gate: { knob: plugin.parent } } : {}
-					};
-					let limitRow = null;
-					if (reading.plug.on && reading.limitEntry !== void 0) {
-						placed.add(reading.limitKey);
-						const rawLimit = pluginLimitRowOf(reading, scope);
-						limitRow = reading.plug.gated ? {
-							...rawLimit,
-							gate: { knob: plugin.parent }
-						} : rawLimit;
-						thresholds.push(limitRow);
-					} else placed.add(reading.limitKey);
-					const extraRows = [];
-					for (const extraKey of plugin.extras ?? []) {
-						placed.add(extraKey);
-						const extraEntry = entries[extraKey];
-						if (reading.plug.on && extraEntry !== void 0) {
-							const rawExtra = leftoverRowOf(extraKey, extraEntry, scope);
-							const extraRow = reading.plug.gated ? {
-								...rawExtra,
-								gate: { knob: plugin.parent }
-							} : rawExtra;
-							extraRows.push(extraRow);
-							thresholds.push(extraRow);
-						}
-					}
-					if (plugin.routing !== void 0) {
-						const { host, model, onOffline } = plugin.routing;
-						placed.add(host);
-						placed.add(model);
-						placed.add(onOffline);
-						const routeKeys = hasConfiguredHost(entries, host) ? [
-							host,
-							model,
-							onOffline
-						] : [host, model];
-						if (reading.plug.on) for (const routeKey of routeKeys) {
-							const routeEntry = entries[routeKey];
-							if (routeEntry === void 0) continue;
-							const rawRoute = leftoverRowOf(routeKey, routeEntry, scope);
-							const routeRow = reading.plug.gated ? {
-								...rawRoute,
-								gate: { knob: plugin.parent }
-							} : rawRoute;
-							extraRows.push(routeRow);
-							thresholds.push(routeRow);
-						}
-					}
-					kitPlugins.push({
-						pluginId: plugin.id,
-						switchRow,
-						limitRow,
-						...extraRows.length > 0 ? { extraRows } : {}
-					});
-				}
+				kitPlugins.push(pluginPairOf(plugin, assembly));
 				continue;
 			}
-			const reading = pluginReadingOf(plugin, entries);
-			if (reading === null) continue;
-			placed.add(reading.switchKey);
-			const switchRow = pluginSwitchRowOf(reading, scope);
-			plugins.push(switchRow);
-			let limitRow = null;
-			if (!reading.plug.on) placed.add(reading.limitKey);
-			else if (reading.limitEntry !== void 0) {
-				placed.add(reading.limitKey);
-				limitRow = pluginLimitRowOf(reading, scope);
-				thresholds.push(limitRow);
-			}
-			if (reading.switchKey === "review_auto") acceptance = {
+			plugins.push(assembly.switchRow);
+			if (assembly.reading.switchKey === "review_auto") acceptance = {
 				pluginId: plugin.id,
-				switchRow,
-				limitRow
+				switchRow: assembly.switchRow,
+				limitRow: assembly.limitRow
 			};
 		}
 		const settings = rowsOfKeys(PROJECT_SETTINGS_KEYS, entries, (key) => KNOWN_CONFIG_ROWS[key]);
@@ -16177,87 +16227,18 @@ var SuperworkerUI = (function(exports) {
 		const kitPlugins = [];
 		let acceptance = null;
 		for (const plugin of CONFIG_PLUGINS) {
+			const assembly = pluginAssemblyOf(plugin, entries, scope, takesLayer, placed);
+			if (assembly === null) continue;
+			thresholds.push(...assembly.thresholdRows);
 			if (plugin.parent !== void 0) {
-				const switchKey = switchKeyOf(plugin, entries);
-				if (switchKey === null) continue;
-				const reading = pluginReadingOf(plugin, entries);
-				if (reading === null) continue;
-				const switchRow = {
-					...pluginSwitchRowOf(reading, scope),
-					...reading.plug.gated ? { gate: { knob: plugin.parent } } : {}
-				};
-				let limitRow = null;
-				if (!reading.plug.on || reading.limitEntry === void 0 || !takesLayer(reading.limitEntry)) placed.add(reading.limitKey);
-				else {
-					placed.add(reading.limitKey);
-					const rawLimit = pluginLimitRowOf(reading, scope);
-					limitRow = reading.plug.gated ? {
-						...rawLimit,
-						gate: { knob: plugin.parent }
-					} : rawLimit;
-					thresholds.push(limitRow);
-				}
-				const extraRows = [];
-				for (const extraKey of plugin.extras ?? []) {
-					placed.add(extraKey);
-					const extraEntry = entries[extraKey];
-					if (reading.plug.on && extraEntry !== void 0 && takesLayer(extraEntry)) {
-						const rawExtra = leftoverRowOf(extraKey, extraEntry, scope);
-						const extraRow = reading.plug.gated ? {
-							...rawExtra,
-							gate: { knob: plugin.parent }
-						} : rawExtra;
-						extraRows.push(extraRow);
-						thresholds.push(extraRow);
-					}
-				}
-				if (plugin.routing !== void 0) {
-					const { host, model, onOffline } = plugin.routing;
-					placed.add(host);
-					placed.add(model);
-					placed.add(onOffline);
-					const routeKeys = hasConfiguredHost(entries, host) ? [
-						host,
-						model,
-						onOffline
-					] : [host, model];
-					if (reading.plug.on) for (const routeKey of routeKeys) {
-						const routeEntry = entries[routeKey];
-						if (routeEntry === void 0 || !takesLayer(routeEntry)) continue;
-						const rawRoute = leftoverRowOf(routeKey, routeEntry, scope);
-						const routeRow = reading.plug.gated ? {
-							...rawRoute,
-							gate: { knob: plugin.parent }
-						} : rawRoute;
-						extraRows.push(routeRow);
-						thresholds.push(routeRow);
-					}
-				}
-				if (takesLayer(entries[switchKey])) kitPlugins.push({
-					pluginId: plugin.id,
-					switchRow,
-					limitRow,
-					...extraRows.length > 0 ? { extraRows } : {}
-				});
+				if (takesLayer(entries[assembly.reading.switchKey])) kitPlugins.push(pluginPairOf(plugin, assembly));
 				continue;
 			}
-			const switchKey = switchKeyOf(plugin, entries);
-			if (switchKey === null || !takesLayer(entries[switchKey])) continue;
-			const reading = pluginReadingOf(plugin, entries);
-			if (reading === null) continue;
-			placed.add(reading.switchKey);
-			const switchRow = pluginSwitchRowOf(reading, scope);
-			rows.push(switchRow);
-			placed.add(reading.limitKey);
-			let limitRow = null;
-			if (reading.plug.on && reading.limitEntry !== void 0 && takesLayer(reading.limitEntry)) {
-				limitRow = pluginLimitRowOf(reading, scope);
-				thresholds.push(limitRow);
-			}
-			if (reading.switchKey === "review_auto") acceptance = {
+			rows.push(assembly.switchRow);
+			if (assembly.reading.switchKey === "review_auto") acceptance = {
 				pluginId: plugin.id,
-				switchRow,
-				limitRow
+				switchRow: assembly.switchRow,
+				limitRow: assembly.limitRow
 			};
 		}
 		const leftovers = [];
@@ -17064,6 +17045,38 @@ var SuperworkerUI = (function(exports) {
 			])
 		};
 	}
+	function CornerForm(props) {
+		const t = useT();
+		import_react.useEffect(() => {
+			if (props.open) props.fieldRef.current?.focus();
+		}, [props.open, props.fieldRef]);
+		const { busy, submit } = useCornerForm({
+			filled: props.filled,
+			focus: () => props.fieldRef.current?.focus(),
+			send: props.send,
+			clear: props.clear,
+			close: props.close
+		});
+		return import_react.createElement("form", {
+			className: "superworker-ofab-form superworker-unfold",
+			onSubmit: (event) => {
+				event.preventDefault();
+				submit();
+			}
+		}, props.children({
+			busy,
+			submit
+		}), import_react.createElement("div", { className: "superworker-ofab-foot" }, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-mini",
+			onClick: props.close,
+			disabled: busy
+		}, t("common.cancel")), import_react.createElement("button", {
+			type: "submit",
+			className: "superworker-btn",
+			disabled: busy
+		}, props.submitWord)));
+	}
 	function useRowPress(options) {
 		if (!options.admitted) return {};
 		return {
@@ -17146,26 +17159,42 @@ var SuperworkerUI = (function(exports) {
 			id: bodyId
 		}, props.children) : null);
 	}
-	function LeanFullBand(props) {
-		const t = useT();
-		const pills = props.full ? props.fullPills : props.leanPills;
-		return import_react.createElement("section", { className: `superworker-band${props.className === void 0 ? "" : ` ${props.className}`}` }, import_react.createElement("div", {
+	function Seg(props) {
+		return import_react.createElement("div", {
 			className: "superworker-seg",
 			role: "group",
 			"aria-label": props.ariaLabel
-		}, import_react.createElement("button", {
+		}, props.options.map((option) => import_react.createElement("button", {
+			key: option.id,
 			type: "button",
 			className: "superworker-segbtn",
-			"aria-pressed": !props.full,
-			title: props.leanTip,
-			onClick: () => props.onFull(false)
-		}, t("pool.lean")), import_react.createElement("button", {
-			type: "button",
-			className: "superworker-segbtn",
-			"aria-pressed": props.full,
-			title: props.fullTip,
-			onClick: () => props.onFull(true)
-		}, t("pool.full"))), props.children, import_react.createElement("div", { className: "superworker-count" }, pills.map((pill) => pill.n > 0 ? import_react.createElement(Pill, {
+			id: option.buttonId,
+			"aria-pressed": props.picked === option.id,
+			disabled: option.disabled === true,
+			title: option.title,
+			onClick: () => {
+				if (option.disabled === true) return;
+				props.onPick(option.id);
+			}
+		}, option.word)));
+	}
+	function LeanFullBand(props) {
+		const t = useT();
+		const pills = props.full ? props.fullPills : props.leanPills;
+		return import_react.createElement("section", { className: `superworker-band${props.className === void 0 ? "" : ` ${props.className}`}` }, import_react.createElement(Seg, {
+			ariaLabel: props.ariaLabel,
+			options: [{
+				id: "lean",
+				word: t("pool.lean"),
+				title: props.leanTip
+			}, {
+				id: "full",
+				word: t("pool.full"),
+				title: props.fullTip
+			}],
+			picked: props.full ? "full" : "lean",
+			onPick: (side) => props.onFull(side === "full")
+		}), props.children, import_react.createElement("div", { className: "superworker-count" }, pills.map((pill) => pill.n > 0 ? import_react.createElement(Pill, {
 			key: pill.label,
 			cls: pill.cls,
 			n: pill.n,
@@ -17331,11 +17360,13 @@ var SuperworkerUI = (function(exports) {
 		const t = useT();
 		const resting = props.unset ? "" : props.held;
 		const [text, setText] = import_react.useState(resting);
+		const [editing, setEditing] = import_react.useState(false);
 		import_react.useEffect(() => {
-			setText(resting);
+			if (!editing) setText(resting);
 		}, [resting, props.revision]);
 		const commit = () => {
 			if (props.pending === true) return;
+			setEditing(false);
 			if (props.onCommit(text.trim())) return;
 			setText(resting);
 		};
@@ -17353,7 +17384,10 @@ var SuperworkerUI = (function(exports) {
 			placeholder: props.unset ? props.placeholder ?? t("common.unset") : "",
 			value: text,
 			title: props.title,
-			onChange: (event) => setText(event.target.value),
+			onChange: (event) => {
+				setEditing(true);
+				setText(event.target.value);
+			},
 			onBlur: commit,
 			onKeyDown: (event) => {
 				if (event.key !== "Enter") return;
@@ -17369,6 +17403,7 @@ var SuperworkerUI = (function(exports) {
 			const from = typed.length > 0 && Number.isFinite(Number(typed)) ? Number(typed) : floor - 1;
 			const next = String(Math.max(floor, from + delta));
 			setText(next);
+			setEditing(false);
 			if (!props.onCommit(next)) setText(resting);
 		};
 		const hand = (delta) => import_react.createElement("button", {
@@ -19053,18 +19088,16 @@ var SuperworkerUI = (function(exports) {
 	};
 	function OverviewModeControl(props) {
 		const t = useT();
-		return import_react.createElement("div", { className: "superworker-omode" }, import_react.createElement("div", {
-			className: "superworker-seg",
-			role: "group",
-			"aria-label": t("overview.draw.aria")
-		}, OVERVIEW_MODES.map((mode) => import_react.createElement("button", {
-			key: mode,
-			type: "button",
-			className: "superworker-segbtn",
-			id: `overview-draw-${mode}`,
-			"aria-pressed": props.mode === mode,
-			onClick: () => props.onMode(mode)
-		}, t(DRAW_WORDS[mode])))));
+		return import_react.createElement("div", { className: "superworker-omode" }, import_react.createElement(Seg, {
+			ariaLabel: t("overview.draw.aria"),
+			options: OVERVIEW_MODES.map((mode) => ({
+				id: mode,
+				word: t(DRAW_WORDS[mode]),
+				buttonId: `overview-draw-${mode}`
+			})),
+			picked: props.mode,
+			onPick: props.onMode
+		}));
 	}
 	//#endregion
 	//#region src/client/views/overview.tsx
@@ -19307,6 +19340,28 @@ var SuperworkerUI = (function(exports) {
 			fill: "currentColor"
 		})), import_react.createElement("span", { className: "superworker-ofab-word" }, CONDUCT_SKILL))));
 	}
+	const HOLD_RING = (() => {
+		const r = 17.5;
+		const xL = -3.5;
+		const xR = 363.5;
+		const yT = -3.5;
+		const yB = 107.5;
+		const xC = 180;
+		const xTL = 14;
+		const xTR = 346;
+		const yTL = 14;
+		const yBL = 90;
+		return {
+			viewBox: `${String(-12)} ${String(-12)} ${String(384)} ${String(128)}`,
+			left: `${String(-13)}px`,
+			top: `${String(-13)}px`,
+			width: `${String(384)}px`,
+			height: `${String(128)}px`,
+			track: `M ${xC} ${yT} H ${xTR} A ${r} ${r} 0 0 1 ${xR} ${yTL} V ${yBL} A ${r} ${r} 0 0 1 ${xTR} ${yB} H ${xTL} A ${r} ${r} 0 0 1 ${xL} ${yBL} V ${yTL} A ${r} ${r} 0 0 1 ${xTL} ${yT} Z`,
+			right: `M ${xC} ${yT} H ${xTR} A ${r} ${r} 0 0 1 ${xR} ${yTL} V ${yBL} A ${r} ${r} 0 0 1 ${xTR} ${yB} H ${xC}`,
+			leftPath: `M ${xC} ${yT} H ${xTL} A ${r} ${r} 0 0 0 ${xL} ${yTL} V ${yBL} A ${r} ${r} 0 0 0 ${xTL} ${yB} H ${xC}`
+		};
+	})();
 	const CAP = 1e3;
 	const SCALE_MIN = .1;
 	const SCALE_MAX = 2.4;
@@ -19777,6 +19832,10 @@ var SuperworkerUI = (function(exports) {
 			ty
 		};
 	}
+	function settleAt(t) {
+		const left = t - 1;
+		return 1 + left * left * (2 * left + 1);
+	}
 	function fitView(size, placement) {
 		const s = Math.max(SCALE_MIN, Math.min(1, Math.min(size.w / placement.width, size.h / placement.height) * .96));
 		return clampView({
@@ -19978,13 +20037,12 @@ var SuperworkerUI = (function(exports) {
 			desc: t("config.section.kit.desc"),
 			canExpand: kitOn && kitBodyCount > 0,
 			overrideCount: kitOverrideCount,
-			rightControl: kitSwitch === null ? void 0 : import_react.createElement("div", { className: "superworker-cfgmod-kitctrl" }, kitOverridden && !readOnly ? import_react.createElement("button", {
-				type: "button",
-				className: "superworker-cfgreset",
-				"aria-disabled": pendingKeys.has(kitSwitch.key) ? true : void 0,
-				"aria-busy": pendingKeys.has(kitSwitch.key) ? true : void 0,
-				onClick: () => write(kitSwitch.key, null)
-			}, t(scope === "project" ? "config.action.reset" : "config.action.inherit")) : null, readOnly ? import_react.createElement("fieldset", {
+			rightControl: kitSwitch === null ? void 0 : import_react.createElement("div", { className: "superworker-cfgmod-kitctrl" }, kitOverridden && !readOnly ? import_react.createElement(OverrideReset, {
+				rowKey: kitSwitch.key,
+				pending: pendingKeys.has(kitSwitch.key),
+				write,
+				scope
+			}) : null, readOnly ? import_react.createElement("fieldset", {
 				className: "superworker-cfggate",
 				disabled: true
 			}, import_react.createElement(Toggle, {
@@ -20029,6 +20087,16 @@ var SuperworkerUI = (function(exports) {
 			rows: modules.generalRows,
 			wiring: props.wiring
 		}))) : null));
+	}
+	function OverrideReset(props) {
+		const t = useT();
+		return import_react.createElement("button", {
+			type: "button",
+			className: "superworker-cfgreset",
+			"aria-disabled": props.pending ? true : void 0,
+			"aria-busy": props.pending ? true : void 0,
+			onClick: () => props.write(props.rowKey, null, props.modelHost)
+		}, t(props.scope === "project" ? "config.action.reset" : "config.action.inherit"));
 	}
 	function Row$1(props) {
 		const t = useT();
@@ -20112,13 +20180,13 @@ var SuperworkerUI = (function(exports) {
 		}, import_react.createElement(FaultGlyph, {
 			stroke: 1.3,
 			size: 12
-		}), import_react.createElement("span", null, t(capabilityNote)))), import_react.createElement("div", { className: "superworker-cfgrowvalue" }, overridden && !readOnly ? import_react.createElement("button", {
-			type: "button",
-			className: "superworker-cfgreset",
-			"aria-disabled": pending ? true : void 0,
-			"aria-busy": pending ? true : void 0,
-			onClick: () => write(row.key, null, row.kind === "model" ? modelHost : void 0)
-		}, t(scope === "project" ? "config.action.reset" : "config.action.inherit")) : null, !disabled ? control : import_react.createElement("fieldset", {
+		}), import_react.createElement("span", null, t(capabilityNote)))), import_react.createElement("div", { className: "superworker-cfgrowvalue" }, overridden && !readOnly ? import_react.createElement(OverrideReset, {
+			rowKey: row.key,
+			modelHost: row.kind === "model" ? modelHost : void 0,
+			pending,
+			write,
+			scope
+		}) : null, !disabled ? control : import_react.createElement("fieldset", {
 			className: "superworker-cfggate",
 			disabled: true
 		}, control)));
@@ -20300,28 +20368,11 @@ var SuperworkerUI = (function(exports) {
 	//#endregion
 	//#region src/client/shared/write-locks.ts
 	function useWriteReadback(locks) {
-		const epoch = import_react.useRef(0);
-		const waiting = import_react.useRef(new Map());
 		const matching = import_react.useRef(new Map());
-		const arm = import_react.useCallback((token, prefix) => {
-			epoch.current += 1;
-			if (locks.active(token)) waiting.current.set(token, {
-				prefix,
-				epoch: epoch.current
-			});
-		}, [locks.active]);
-		const armMatch = import_react.useCallback((token, matches) => {
+		const arm = import_react.useCallback((token, matches) => {
 			if (locks.active(token)) matching.current.set(token, matches);
 		}, [locks.active]);
-		const startedAt = import_react.useCallback(() => epoch.current, []);
-		const settle = import_react.useCallback((prefix, started) => {
-			for (const [token, wait] of [...waiting.current]) {
-				if (wait.prefix !== prefix || wait.epoch > started) continue;
-				waiting.current.delete(token);
-				locks.release(token);
-			}
-		}, [locks.release]);
-		const settleMatches = import_react.useCallback(() => {
+		const settle = import_react.useCallback(() => {
 			for (const [token, matches] of [...matching.current]) {
 				if (!locks.active(token) || !matches()) continue;
 				matching.current.delete(token);
@@ -20329,22 +20380,15 @@ var SuperworkerUI = (function(exports) {
 			}
 		}, [locks.active, locks.release]);
 		const forget = import_react.useCallback((token) => {
-			waiting.current.delete(token);
 			matching.current.delete(token);
 		}, []);
 		return import_react.useMemo(() => ({
 			arm,
-			armMatch,
-			startedAt,
 			settle,
-			settleMatches,
 			forget
 		}), [
 			arm,
-			armMatch,
-			startedAt,
 			settle,
-			settleMatches,
 			forget
 		]);
 	}
@@ -20404,6 +20448,110 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	//#endregion
+	//#region src/client/shared/config-write-loop.ts
+	function useNoteLineNotes(onNote) {
+		const speak = import_react.useRef(onNote);
+		import_react.useEffect(() => {
+			speak.current = onNote;
+		}, [onNote]);
+		const said = import_react.useRef(null);
+		return import_react.useMemo(() => ({
+			write(left) {
+				if (left === null) {
+					const held = said.current;
+					said.current = null;
+					if (held !== null) speak.current((onLine) => onLine === held.note ? null : onLine);
+					return;
+				}
+				said.current = left.kind === "failure" ? {
+					who: "write",
+					note: left
+				} : null;
+				speak.current(left);
+			},
+			readRefused(note) {
+				said.current = {
+					who: "read",
+					note
+				};
+				speak.current(note);
+			},
+			readLanded() {
+				const held = said.current;
+				if (held === null || held.who !== "read") return;
+				said.current = null;
+				speak.current((onLine) => onLine === held.note ? null : onLine);
+			}
+		}), []);
+	}
+	function useConfigWriteLoop(notes) {
+		const locks = useWriteLocks();
+		const readback = useWriteReadback(locks);
+		const clock = import_react.useRef(0);
+		const landed = import_react.useRef(new Map());
+		const read = import_react.useCallback((read, land, prefix) => {
+			let live = true;
+			const startedAt = clock.current;
+			read().then((reading) => {
+				if (!live) return;
+				land({
+					phase: "ok",
+					reading
+				});
+				if (reading.ok) {
+					landed.current.set(prefix, Math.max(landed.current.get(prefix) ?? -1, startedAt));
+					readback.settle();
+					notes.readLanded();
+				} else notes.readRefused({
+					kind: "failure",
+					failure: reading.refusal ?? { code: "config-unreadable" }
+				});
+			}, (error) => {
+				if (!live) return;
+				land({
+					phase: "failed",
+					failure: failureOf(error)
+				});
+			});
+			return () => {
+				live = false;
+			};
+		}, [notes, readback]);
+		const send = import_react.useCallback((write, keys, plan) => {
+			let token = null;
+			token = locks.start(keys, () => {
+				if (token !== null) readback.forget(token);
+				notes.write({
+					kind: "failure",
+					failure: { code: "config-write-failed" }
+				});
+			});
+			if (token === null) return;
+			writeToNote(write, {
+				note: notes.write,
+				after: (landedOk) => {
+					if (landedOk) {
+						const at = clock.current + 1;
+						clock.current = at;
+						readback.arm(token, () => (landed.current.get(plan.prefix) ?? -1) >= at);
+						plan.landed?.();
+					} else locks.release(token);
+					plan.after?.(landedOk);
+				}
+			});
+		}, [
+			locks.release,
+			locks.start,
+			notes,
+			readback
+		]);
+		return {
+			pending: locks.pending,
+			read,
+			send
+		};
+	}
+	//#endregion
 	//#region src/client/views/node-inspector.tsx
 	const EMPTY_DISMISS = () => void 0;
 	const EMPTY_EVENTS$1 = [];
@@ -20413,67 +20561,21 @@ var SuperworkerUI = (function(exports) {
 		const panelHost = props.host ?? "dsh";
 		const t = useT();
 		const readOnly = node.state === "completed";
-		const locks = useWriteLocks();
-		const readback = useWriteReadback(locks);
+		const loop = useConfigWriteLoop(useNoteLineNotes(onNote));
 		const [nodeLoad, setNodeLoad] = import_react.useState(null);
 		const [revision, setRevision] = import_react.useState(0);
 		const prefix = configLockPrefix("node", node.id);
 		const pendingKeys = import_react.useMemo(() => {
 			const out = new Set();
-			for (const key of locks.pending) if (key.startsWith(prefix)) out.add(key.slice(prefix.length));
+			for (const key of loop.pending) if (key.startsWith(prefix)) out.add(key.slice(prefix.length));
 			return out;
-		}, [locks.pending, prefix]);
-		const speak = import_react.useRef(onNote);
-		import_react.useEffect(() => {
-			speak.current = onNote;
-		}, [onNote]);
-		const note = import_react.useCallback((next) => {
-			speak.current(next);
-		}, []);
-		const said = import_react.useRef(null);
+		}, [loop.pending, prefix]);
 		import_react.useEffect(() => {
 			if (!open || sessionId.length === 0) return void 0;
-			let live = true;
-			const startedAt = readback.startedAt();
-			port.readNodeConfig(sessionId, workspaceRoot, node.id).then((reading) => {
-				if (!live) return;
-				setNodeLoad({
-					nodeId: node.id,
-					load: {
-						phase: "ok",
-						reading
-					}
-				});
-				if (reading.ok) {
-					readback.settle(prefix, startedAt);
-					const held = said.current;
-					if (held !== null && held.who === "read") {
-						said.current = null;
-						note((onLine) => onLine === held.note ? null : onLine);
-					}
-				} else {
-					said.current = {
-						who: "read",
-						note: {
-							kind: "failure",
-							failure: reading.refusal ?? { code: "config-unreadable" }
-						}
-					};
-					note(said.current.note);
-				}
-			}, (error) => {
-				if (!live) return;
-				setNodeLoad({
-					nodeId: node.id,
-					load: {
-						phase: "failed",
-						failure: failureOf(error)
-					}
-				});
-			});
-			return () => {
-				live = false;
-			};
+			return loop.read(() => port.readNodeConfig(sessionId, workspaceRoot, node.id), (next) => setNodeLoad({
+				nodeId: node.id,
+				load: next
+			}), prefix);
 		}, [
 			open,
 			sessionId,
@@ -20482,49 +20584,18 @@ var SuperworkerUI = (function(exports) {
 			port,
 			revision,
 			prefix,
-			readback,
-			note
+			loop.read
 		]);
-		const afterWrite = import_react.useCallback((left) => {
-			if (left === null) {
-				const held = said.current;
-				said.current = null;
-				if (held !== null) note((onLine) => onLine === held.note ? null : onLine);
-				return;
-			}
-			said.current = left.kind === "failure" ? {
-				who: "write",
-				note: left
-			} : null;
-			note(left);
-		}, [note]);
 		const send = import_react.useCallback((write, lockKeys) => {
-			let token = null;
-			token = locks.start(lockKeys, () => {
-				if (token !== null) readback.forget(token);
-				afterWrite({
-					kind: "failure",
-					failure: { code: "config-write-failed" }
-				});
-			});
-			if (token === null) return;
-			writeToNote(write, {
-				note: afterWrite,
-				after: (landed) => {
-					if (landed) {
-						readback.arm(token, prefix);
-						onRefresh();
-					} else locks.release(token);
-					setRevision((round) => round + 1);
-				}
+			loop.send(write, lockKeys, {
+				prefix,
+				after: () => setRevision((round) => round + 1),
+				landed: onRefresh
 			});
 		}, [
-			afterWrite,
-			locks.release,
-			locks.start,
+			loop.send,
 			onRefresh,
-			prefix,
-			readback
+			prefix
 		]);
 		const writeNode = import_react.useCallback((key, value, host) => {
 			if (readOnly) return;
@@ -20589,31 +20660,8 @@ var SuperworkerUI = (function(exports) {
 		w: 1280,
 		h: 720
 	};
-	const SETTLE_MS = 240;
 	const PAN_SLOP = 4;
 	const HOLD_MS = 780;
-	const HOLD_RING = (() => {
-		const r = 17.5;
-		const xL = -3.5;
-		const xR = 363.5;
-		const yT = -3.5;
-		const yB = 107.5;
-		const xC = 180;
-		const xTL = 14;
-		const xTR = 346;
-		const yTL = 14;
-		const yBL = 90;
-		return {
-			viewBox: `${String(-12)} ${String(-12)} ${String(384)} ${String(128)}`,
-			left: `${String(-13)}px`,
-			top: `${String(-13)}px`,
-			width: `${String(384)}px`,
-			height: `${String(128)}px`,
-			track: `M ${xC} ${yT} H ${xTR} A ${r} ${r} 0 0 1 ${xR} ${yTL} V ${yBL} A ${r} ${r} 0 0 1 ${xTR} ${yB} H ${xTL} A ${r} ${r} 0 0 1 ${xL} ${yBL} V ${yTL} A ${r} ${r} 0 0 1 ${xTL} ${yT} Z`,
-			right: `M ${xC} ${yT} H ${xTR} A ${r} ${r} 0 0 1 ${xR} ${yTL} V ${yBL} A ${r} ${r} 0 0 1 ${xTR} ${yB} H ${xC}`,
-			leftPath: `M ${xC} ${yT} H ${xTL} A ${r} ${r} 0 0 0 ${xL} ${yTL} V ${yBL} A ${r} ${r} 0 0 0 ${xTL} ${yB} H ${xC}`
-		};
-	})();
 	const HOLD_SLOP = 8;
 	const PRESS_MS = 400;
 	const PAIR_SLOP = 8;
@@ -20621,10 +20669,6 @@ var SuperworkerUI = (function(exports) {
 	function onOwnLayer(target) {
 		const element = target;
 		return element !== null && typeof element.closest === "function" && element.closest(OWN_LAYER) !== null;
-	}
-	function settleAt(t) {
-		const left = t - 1;
-		return 1 + left * left * (2 * left + 1);
 	}
 	function MapBody(props) {
 		const t = useT();
@@ -20740,7 +20784,7 @@ var SuperworkerUI = (function(exports) {
 			}
 			const started = performance.now();
 			const step = (now) => {
-				const t = Math.min(1, (now - started) / SETTLE_MS);
+				const t = Math.min(1, (now - started) / 240);
 				const k = settleAt(t);
 				commit({
 					s: from.s,
@@ -21173,7 +21217,8 @@ var SuperworkerUI = (function(exports) {
 		};
 		const lod = lodOf(camera.s);
 		const focusNode = focusId === null || props.project === null ? null : props.project.nodeById[focusId] ?? null;
-		const canInspect = focusNode !== null && props.port !== void 0 && props.sessionId !== void 0 && props.sessionId.length > 0 && props.onNote !== void 0;
+		const inspector = props.inspector;
+		const canInspect = focusNode !== null && inspector !== void 0 && inspector.sessionId.length > 0;
 		const readoutShown = focusNode !== null && lod !== "dot" && !(canInspect && inspectorOpen);
 		const wires = edges.filter((edge) => placement.pos[edge.from] !== void 0 && placement.pos[edge.to] !== void 0).map((edge) => {
 			const target = readingById.get(edge.to);
@@ -21234,7 +21279,7 @@ var SuperworkerUI = (function(exports) {
 			onPointerUp: onPointerEnd,
 			onPointerCancel: onPointerEnd,
 			onPointerLeave: onPointerEnd
-		}, import_react.createElement("div", {
+		}, import_react.createElement("div", { className: "superworker-field-surface" }, import_react.createElement("div", {
 			className: "superworker-canvas",
 			style: canvasStyle
 		}, import_react.createElement("svg", {
@@ -21305,7 +21350,7 @@ var SuperworkerUI = (function(exports) {
 				onPress: (x, y) => press(node, x, y),
 				onPressByKey: () => pressByKey(node)
 			});
-		}))), import_react.createElement(LensControl, {
+		})))), import_react.createElement(LensControl, {
 			id: "map-lens",
 			label: lensLabel,
 			hover: focusLine === null ? void 0 : lineHover(focusLine.title, focusLine.id),
@@ -21328,20 +21373,18 @@ var SuperworkerUI = (function(exports) {
 				props.onFocusCycle(cycleId);
 				setLensOpen(false);
 			},
-			head: import_react.createElement("div", {
-				className: "superworker-seg",
-				role: "group",
-				"aria-label": t("map.lens.modes.aria")
-			}, LENS_BASES.map((base) => import_react.createElement("button", {
-				key: base,
-				type: "button",
-				className: "superworker-segbtn",
-				"aria-pressed": scope === null && props.lens === base,
-				onClick: () => {
+			head: import_react.createElement(Seg, {
+				ariaLabel: t("map.lens.modes.aria"),
+				options: LENS_BASES.map((base) => ({
+					id: base,
+					word: base === "recent" ? t("map.lens.recent") : t("map.lens.all")
+				})),
+				picked: scope === null ? props.lens : null,
+				onPick: (base) => {
 					props.onLens(base);
 					setLensOpen(false);
 				}
-			}, base === "recent" ? t("map.lens.recent") : t("map.lens.all"))))
+			})
 		}), import_react.createElement("div", { className: "superworker-tools" }, import_react.createElement("button", {
 			type: "button",
 			className: "superworker-tool",
@@ -21367,17 +21410,13 @@ var SuperworkerUI = (function(exports) {
 		}, import_react.createElement("svg", {
 			viewBox: "0 0 15 15",
 			"aria-hidden": "true"
-		}, import_react.createElement("path", { d: "M2.8 7.6a4.8 4.8 0 1 1 1.5 3.4" }), import_react.createElement("path", { d: "M2.8 3.6v4h4" })))), canInspect && focusNode !== null ? import_react.createElement(NodeInspector, {
-			port: props.port,
-			sessionId: props.sessionId,
-			workspaceRoot: props.workspaceRoot ?? "",
-			host: props.host,
+		}, import_react.createElement("path", { d: "M2.8 7.6a4.8 4.8 0 1 1 1.5 3.4" }), import_react.createElement("path", { d: "M2.8 3.6v4h4" })))), canInspect && focusNode !== null && inspector !== void 0 ? import_react.createElement(NodeInspector, {
+			...inspector,
 			node: focusNode,
 			hasOverride: props.nodeConfigs?.has(focusNode.id) ?? false,
 			open: inspectorOpen,
 			onToggle: () => setInspectorOpen((value) => !value),
-			onRefresh: props.onRefresh,
-			onNote: props.onNote
+			onRefresh: props.onRefresh
 		}) : null, import_react.createElement("div", {
 			className: "superworker-readout",
 			hidden: !readoutShown,
@@ -21827,18 +21866,16 @@ var SuperworkerUI = (function(exports) {
 			className: "superworker-mini",
 			disabled: props.consulting,
 			onClick: props.onConsultUnassigned
-		}, t("board.unassigned.hand"))), import_react.createElement("section", { className: "superworker-band is-board" }, import_react.createElement("div", {
-			className: "superworker-seg",
-			role: "group",
-			"aria-label": t("board.mode.aria")
-		}, NODE_MODES.map((mode) => import_react.createElement("button", {
-			key: mode,
-			type: "button",
-			className: "superworker-segbtn",
-			id: `node-mode-${mode}`,
-			"aria-pressed": props.mode === mode,
-			onClick: () => props.onMode(mode)
-		}, t(MODE_WORDS[mode])))), import_react.createElement("div", { className: "superworker-count" }, held.map((one) => import_react.createElement("span", {
+		}, t("board.unassigned.hand"))), import_react.createElement("section", { className: "superworker-band is-board" }, import_react.createElement(Seg, {
+			ariaLabel: t("board.mode.aria"),
+			options: NODE_MODES.map((mode) => ({
+				id: mode,
+				word: t(MODE_WORDS[mode]),
+				buttonId: `node-mode-${mode}`
+			})),
+			picked: props.mode,
+			onPick: props.onMode
+		}), import_react.createElement("div", { className: "superworker-count" }, held.map((one) => import_react.createElement("span", {
 			key: one.group.key,
 			className: "superworker-pill"
 		}, import_react.createElement(BucketMark, { bucket: one.group.bucket }), import_react.createElement("b", { className: "superworker-num" }, String(one.n)), t(one.group.word))))), import_react.createElement(MapBody, {
@@ -21858,11 +21895,7 @@ var SuperworkerUI = (function(exports) {
 			onSpotlight: setSpotlight,
 			focusJump: props.jump,
 			nodeConfigs: props.nodeConfigs,
-			port: props.port,
-			sessionId: props.sessionId,
-			workspaceRoot: props.workspaceRoot,
-			host: props.host,
-			onNote: props.onNote
+			inspector: props.inspector
 		}), project === null ? null : import_react.createElement(MilestonesBody, {
 			project,
 			go: props.go,
@@ -21883,7 +21916,19 @@ var SuperworkerUI = (function(exports) {
 	}
 	//#endregion
 	//#region virtual:superworker-settings-section
-	var virtual_superworker_settings_section_default = "/* dsh-superworker · the panel's section inside DSH's own settings — the sheet that serves\n * `settings.tsx` (`SettingsSection`): one row per switch, and the\n * machine-layer row that borrows the current session's workspace. The section is drawn in DSH's\n * settings panel, a tree of its own, so its rules lead with the section's own root\n * (`.superworker-settings-page`) rather than the main page's class; the build hands this sheet out\n * as a module of its own for that slot and does **not** join it into the product's sheet, so this\n * file is the page's one source.\n *\n * The row shape is DSH's own: the name with one description line under it, the control at the right\n * end — 16px 0 padding, 24px gap, a 14/20 name and a 12/18 caption — so the page reads as a\n * continuation of the settings pages around it. Colours are DSH's own aliases only: the section\n * lives inside the settings panel, where those aliases always exist. */\n\n.superworker-settings-page {\n  display: flex;\n  flex-direction: column;\n  padding: 8px 0;\n  max-width: 760px;\n  font-family: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 24px;\n  padding: 16px 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-text {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-settings-title-line {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-tag {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-label {\n  font-size: 14px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-sub-label {\n  font-size: 13px;\n  line-height: 19px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-desc {\n  margin-top: 4px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The on / off control: a switch in DSH's own shape — the same track and thumb the settings\n * section's rows wear. The checked track is the theme's link ink, the one colour this panel uses\n * for \"in play\". */\n.superworker-settings-page .superworker-settings-switch {\n  flex: none;\n  display: inline-flex;\n  width: 36px;\n  height: 20px;\n  padding: 2px;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l3);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] {\n  background: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-swthumb {\n  width: 16px;\n  height: 16px;\n  border-radius: 50%;\n  corner-shape: round;\n  background: var(--dsw-alias-label-primary);\n  transition: transform 120ms ease;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] .superworker-settings-swthumb {\n  transform: translateX(16px);\n}\n\n.superworker-settings-page .superworker-settings-switch:disabled {\n  cursor: not-allowed;\n}\n\n/* A line of the section's own words under the row: the refusal, the unavailable namespace, the\n * sentence standing where no session is bridged. It is a reading, not a control. */\n.superworker-settings-page .superworker-settings-msg {\n  margin: 0;\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* The picker. Every view that offers a choice out of a list says it the same way, so the field is\n * one object: the engine's own arrow is painted over by a caret of ours (the native arrow ignores\n * the theme), and the field keeps its reading ink quiet — it is a control, not a reading. */\n.superworker-settings-page .superworker-settings-pick {\n  position: relative;\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n}\n\n.superworker-settings-page .superworker-settings-pick::after {\n  content: '\\25BE';\n  position: absolute;\n  right: 9px;\n  top: 50%;\n  transform: translateY(-50%);\n  font-size: 9px;\n  line-height: 1;\n  color: var(--dsw-alias-label-caption);\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-pick select {\n  appearance: none;\n  -webkit-appearance: none;\n  margin: 0;\n  padding: 5px 26px 5px 10px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-secondary);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  font: var(--dsw-font-xxs-12);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-pick select:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-pick select option {\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* A number box, at the standard control's height and radius. Digits go through the code face with\n * tabular figures, and the view that draws it sets its own width. */\n.superworker-settings-page .superworker-settings-numin {\n  flex: none;\n  width: 96px;\n  height: 34px;\n  padding: 0 12px;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-bg-layer-3);\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-md);\n}\n\n/* The line has never written this number: the box says so. It carries no digits, so it does not\n * wear the code face. */\n.superworker-settings-page .superworker-settings-numin.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* A whole-number box worn as a minus and a plus flanking it: the group is the box, so the face\n * (fill, hairline, corner) sits on the group and the word inside stands naked. 28px is the pick's\n * height and radius-xs its corner, so the stepped box and the picker beside it are one size. The\n * hands take no tab stop — the keyboard's road stays the box's own ↑/↓. */\n.superworker-settings-page .superworker-numstep {\n  flex: none;\n  display: inline-flex;\n  align-items: stretch;\n  height: 28px;\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  overflow: hidden;\n}\n\n.superworker-settings-page .superworker-numstep:hover {\n  background: var(--dsw-alias-bg-layer-3);\n}\n\n/* A hand: quiet ink at rest, the reading ink under the pointer, and the hairline between hand and\n * word so the three segments read as one object with joints. */\n.superworker-settings-page .superworker-numstep > button {\n  flex: none;\n  width: 26px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n  border: 0;\n  background: none;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-numstep > button:first-child {\n  border-right: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:last-child {\n  border-left: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-numstep > button:active {\n  background: var(--dsw-alias-interactive-bg-active);\n}\n\n.superworker-settings-page .superworker-numstep > button:disabled {\n  cursor: not-allowed;\n}\n\n/* The word takes its lane and nothing else: the group owns every pixel of the box's face, so the\n * word states the count's own type itself. The native spinner stays hidden under it — the hands\n * are this group's, and a second pair growing at the word's edge on hover would be two answers to\n * one press. */\n.superworker-settings-page .superworker-numword {\n  width: 52px;\n  height: auto;\n  padding: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: none;\n  border: 0;\n  border-radius: 0;\n  appearance: none;\n  -webkit-appearance: none;\n}\n\n.superworker-settings-page .superworker-numword::-webkit-inner-spin-button,\n.superworker-settings-page .superworker-numword::-webkit-outer-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.superworker-settings-page .superworker-numword.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-group {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open + .superworker-settings-group {\n  margin-top: 6px;\n}\n\n.superworker-settings-page .superworker-settings-adv-group {\n  appearance: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  width: calc(100% + 12px);\n  margin: 0 -6px;\n  padding: 8px 6px;\n  border: 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs) var(--dsw-radius-xs) 0 0;\n  background: transparent;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 16px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n  text-align: left;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-adv-group:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-adv-group {\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group-chevron {\n  flex: none;\n  color: var(--dsw-alias-label-tertiary);\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-group-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-group-body {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-plugin-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n/* The mark on an inspection whose shape is still moving: the section's one \"in play\" blue, framed\n * so it is met before the name it qualifies. The word is that blue read toward the reading ink —\n * the theme's link step alone is a 4.2:1 word on the light palette, and this one is 11px — and the\n * frame is the same ink as the word, so the box and its word are one colour rather than two. The\n * frame is 1px because a hue-carrying edge is never a hairline, and the ground is that blue at a\n * twelfth, enough to fill the frame and not enough to shout. */\n.superworker-settings-page .superworker-settings-plugin-tag {\n  font-size: 11px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  padding: 0 6px;\n  border-radius: var(--dsw-radius-xs);\n  white-space: nowrap;\n}\n\n.superworker-settings-page .superworker-settings-plugin-tag.is-updated {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);\n  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 68%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-sticky {\n  position: sticky;\n  top: 0;\n  z-index: 10;\n  padding: 8px 0;\n}\n\n.superworker-settings-page .superworker-settings-token-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 10px 14px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-token-label {\n  flex: none;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-token-track {\n  position: relative;\n  flex: 1 1 auto;\n  height: 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l2);\n  overflow: hidden;\n  pointer-events: none;\n  user-select: none;\n}\n\n.superworker-settings-page .superworker-settings-token-fill {\n  position: absolute;\n  inset: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: linear-gradient(\n    90deg,\n    var(--dsw-alias-state-success-primary) 0%,\n    var(--dsw-alias-state-warn-primary) 55%,\n    var(--dsw-alias-state-error-primary) 100%\n  );\n  clip-path: inset(0 calc(100% - var(--superworker-token-pct, 45%)) 0 0 round 999px);\n  transition: clip-path 380ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n\n.superworker-settings-page .superworker-settings-token-ticks {\n  position: absolute;\n  inset: 0;\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-token-tick {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  width: 1px;\n  background: var(--dsw-alias-bg-layer-1);\n  opacity: 0.45;\n}\n\n.superworker-settings-page .superworker-settings-token-tick.is-t1 { left: 22%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t2 { left: 38%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t3 { left: 58%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t4 { left: 78%; }\n\n.superworker-settings-page .superworker-settings-token-level {\n  flex: none;\n  min-width: 34px;\n  text-align: right;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='1'] .superworker-settings-token-level,\n.superworker-settings-page .superworker-settings-token-bar[data-level='2'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 80%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='3'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 52%, var(--dsw-alias-state-success-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='4'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='5'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-adv-footer {\n  margin-top: 6px;\n  padding-top: 10px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n}\n\n.superworker-settings-page .superworker-settings-adv-note {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-reset {\n  appearance: none;\n  background: transparent;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  color: var(--dsw-alias-label-secondary);\n  padding: 4px 10px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-reset:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-reset:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mode-block {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mode-block .superworker-settings-row {\n  border-bottom: 0;\n}\n\n.superworker-settings-page .superworker-settings-mode-head {\n  padding-bottom: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-wrap {\n  padding-bottom: 16px;\n}\n\n.superworker-settings-page .superworker-settings-preset-cards {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-card {\n  appearance: none;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 12px 14px;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  transition: border-color 140ms ease, background 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-general {\n  --sp-c: var(--dsw-alias-state-success-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-code,\n.superworker-settings-page .superworker-settings-preset-card.is-custom {\n  --sp-c: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-preset-card:hover:not(:disabled),\n.superworker-settings-page .superworker-settings-preset-card:focus-visible:not(:disabled) {\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 8%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-picked {\n  border-width: 1px;\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 10%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-preset-badge {\n  flex: none;\n  display: grid;\n  place-items: center;\n  width: 24px;\n  height: 24px;\n  color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 12%, transparent);\n  border: 0.5px solid color-mix(in srgb, var(--sp-c) 30%, transparent);\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-preset-name {\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-desc {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-confirm-bar {\n  margin: 10px 0 0 0;\n  padding: 10px 12px;\n  border-radius: var(--dsw-radius-md);\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 35%, transparent);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-confirm-text {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n  flex: 1 1 240px;\n}\n\n.superworker-settings-page .superworker-settings-confirm-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-btn-primary {\n  appearance: none;\n  background: var(--dsw-alias-link);\n  color: var(--dsw-alias-label-primary);\n  border: 0;\n  border-radius: var(--dsw-radius-xs);\n  padding: 4px 12px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-modules {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-mod {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mod.is-gated .superworker-settings-mod-head {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-pending .superworker-settings-mod-head {\n  opacity: 0.62;\n}\n\n.superworker-settings-page .superworker-settings-mod-head {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 14px 6px;\n  margin: 0 -6px;\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable {\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn {\n  appearance: none;\n  flex: none;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn:disabled {\n  opacity: 0.3;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevron {\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-open .superworker-settings-mod-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-mod-chev-spacer {\n  width: 12px;\n  height: 12px;\n}\n\n.superworker-settings-page .superworker-settings-mod-right {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-mod-body {\n  margin: 0 0 14px 28px;\n  padding: 0;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  overflow: hidden;\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-cap {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 14px;\n  padding: 10px 12px;\n  background: var(--dsw-alias-bg-layer-2);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.superworker-settings-page .superworker-settings-cap-title {\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-cap-item {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-key {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-cap-tab {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 8px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 500;\n}\n\n.superworker-settings-page .superworker-settings-cap-skill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  font-family: var(--ds-font-family-code);\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-note {\n  padding: 8px 12px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-cap-note:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 10px 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-sub-row:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row.is-disabled {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-row-hint {\n  display: inline-flex;\n  align-items: flex-start;\n  gap: 5px;\n  margin-top: 2px;\n  font-size: 11.5px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-row-hint svg {\n  flex: none;\n  margin-top: 2px;\n}\n\n/* Pending is not gated: the control keeps focus and its last confirmed reading, but goes quieter\n * and shows the browser's progress cursor while its write settles. */\n.superworker-settings-page .superworker-settings-sub-row.is-pending {\n  opacity: 0.62;\n}\n\n.superworker-settings-page [aria-disabled='true'] {\n  cursor: progress;\n}\n\n.superworker-settings-page .superworker-settings-switch.is-pending,\n.superworker-settings-page .superworker-settings-reset.is-pending,\n.superworker-settings-page .superworker-settings-btn-primary.is-pending,\n.superworker-settings-page .superworker-settings-preset-card.is-pending {\n  opacity: 0.62;\n}\n\n/* 数字框的壳：fieldset 自带的框线和内边距摘掉，宽度只由里面那只定宽的计数框决定。`flex: none` 是这条\n * 规则的要点——壳里子项的宽度是写死的，壳一旦被当成可压缩的弹性项分走收缩量，收缩只落在壳的边框盒\n * 上，计数框就顶出壳外、越过整行的右缘（说明文字长的那行最先露出来）。让壳不参与收缩，收缩量全部归\n * 说明文字那一列，与右侧是下拉框的那些行右缘对齐。 */\n.superworker-settings-page .superworker-settings-gate {\n  flex: none;\n  border: 0;\n  padding: 0;\n  margin: 0;\n}\n\n/* A count row whose states are choices draws the pick and the stepped box as one control: the pick\n * names the states, the box states the count and stands dead under every other state — the\n * browser's own disabled semantics carry it, so the wrapper is a fieldset with its chrome reset,\n * dimmed like a gated row. */\n.superworker-settings-page .superworker-countmode {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-countmode-num {\n  display: inline-flex;\n  align-items: center;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-countmode-num[disabled] {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-roster-body {\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  padding: 12px;\n}\n\n.superworker-settings-page .superworker-roster-block {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-roster-item {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 8px 10px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  background: var(--dsw-alias-bg-layer-2);\n}\n\n.superworker-settings-page .superworker-roster-item-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-roster-id {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n  font-family: var(--ds-font-family-code);\n  overflow-wrap: anywhere;\n}\n\n.superworker-settings-page .superworker-roster-counter {\n  margin-left: auto;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-roster-counter.is-over,\n.superworker-settings-page .superworker-roster-error {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 88%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-roster-item-controls {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-roster-add-grid {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-roster-input {\n  flex: 1 1 auto;\n  min-width: 140px;\n  padding: 5px 8px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-family: inherit;\n  font-size: 12.5px;\n  line-height: 18px;\n}\n";
+	var virtual_superworker_settings_section_default = "/* dsh-superworker · the panel's section inside DSH's own settings — the sheet that serves\n * `settings.tsx` (`SettingsSection`): one row per switch, and the\n * machine-layer row that borrows the current session's workspace. The section is drawn in DSH's\n * settings panel, a tree of its own, so its rules lead with the section's own root\n * (`.superworker-settings-page`) rather than the main page's class; the build hands this sheet out\n * as a module of its own for that slot and does **not** join it into the product's sheet, so this\n * file is the page's one source.\n *\n * The row shape is DSH's own: the name with one description line under it, the control at the right\n * end — 16px 0 padding, 24px gap, a 14/20 name and a 12/18 caption — so the page reads as a\n * continuation of the settings pages around it. Colours are DSH's own aliases only: the section\n * lives inside the settings panel, where those aliases always exist. */\n\n.superworker-settings-page {\n  display: flex;\n  flex-direction: column;\n  padding: 8px 0;\n  max-width: 760px;\n  font-family: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 24px;\n  padding: 16px 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-text {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-settings-title-line {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-tag {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-label {\n  font-size: 14px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-sub-label {\n  font-size: 13px;\n  line-height: 19px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-desc {\n  margin-top: 4px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The on / off control: a switch in DSH's own shape — the same track and thumb the settings\n * section's rows wear. The checked track is the theme's link ink, the one colour this panel uses\n * for \"in play\". */\n.superworker-settings-page .superworker-settings-switch {\n  flex: none;\n  display: inline-flex;\n  width: 36px;\n  height: 20px;\n  padding: 2px;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l3);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] {\n  background: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-swthumb {\n  width: 16px;\n  height: 16px;\n  border-radius: 50%;\n  corner-shape: round;\n  background: var(--dsw-alias-label-primary);\n  transition: transform 120ms ease;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] .superworker-settings-swthumb {\n  transform: translateX(16px);\n}\n\n.superworker-settings-page .superworker-settings-switch:disabled {\n  cursor: not-allowed;\n}\n\n/* A line of the section's own words under the row: the refusal, the unavailable namespace, the\n * sentence standing where no session is bridged. It is a reading, not a control. */\n.superworker-settings-page .superworker-settings-msg {\n  margin: 0;\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* The picker. Every view that offers a choice out of a list says it the same way, so the field is\n * one object: the engine's own arrow is painted over by a caret of ours (the native arrow ignores\n * the theme), and the field keeps its reading ink quiet — it is a control, not a reading. */\n.superworker-settings-page .superworker-settings-pick {\n  position: relative;\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n}\n\n.superworker-settings-page .superworker-settings-pick::after {\n  content: '\\25BE';\n  position: absolute;\n  right: 9px;\n  top: 50%;\n  transform: translateY(-50%);\n  font-size: 9px;\n  line-height: 1;\n  color: var(--dsw-alias-label-caption);\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-pick select {\n  appearance: none;\n  -webkit-appearance: none;\n  margin: 0;\n  padding: 5px 26px 5px 10px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-secondary);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  font: var(--dsw-font-xxs-12);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-pick select:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-pick select option {\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* A number box, at the standard control's height and radius. Digits go through the code face with\n * tabular figures, and the view that draws it sets its own width. */\n.superworker-settings-page .superworker-settings-numin {\n  flex: none;\n  width: 96px;\n  height: 34px;\n  padding: 0 12px;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-bg-layer-3);\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-md);\n}\n\n/* The line has never written this number: the box says so. It carries no digits, so it does not\n * wear the code face. */\n.superworker-settings-page .superworker-settings-numin.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* A whole-number box worn as a minus and a plus flanking it: the group is the box, so the face\n * (fill, hairline, corner) sits on the group and the word inside stands naked. 28px is the pick's\n * height and radius-xs its corner, so the stepped box and the picker beside it are one size. The\n * hands take no tab stop — the keyboard's road stays the box's own ↑/↓. */\n.superworker-settings-page .superworker-numstep {\n  flex: none;\n  display: inline-flex;\n  align-items: stretch;\n  height: 28px;\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  overflow: hidden;\n}\n\n.superworker-settings-page .superworker-numstep:hover {\n  background: var(--dsw-alias-bg-layer-3);\n}\n\n/* A hand: quiet ink at rest, the reading ink under the pointer, and the hairline between hand and\n * word so the three segments read as one object with joints. */\n.superworker-settings-page .superworker-numstep > button {\n  flex: none;\n  width: 26px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n  border: 0;\n  background: none;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-numstep > button:first-child {\n  border-right: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:last-child {\n  border-left: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-numstep > button:active {\n  background: var(--dsw-alias-interactive-bg-active);\n}\n\n.superworker-settings-page .superworker-numstep > button:disabled {\n  cursor: not-allowed;\n}\n\n/* The word takes its lane and nothing else: the group owns every pixel of the box's face, so the\n * word states the count's own type itself. The native spinner stays hidden under it — the hands\n * are this group's, and a second pair growing at the word's edge on hover would be two answers to\n * one press. */\n.superworker-settings-page .superworker-numword {\n  width: 52px;\n  height: auto;\n  padding: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: none;\n  border: 0;\n  border-radius: 0;\n  appearance: none;\n  -webkit-appearance: none;\n}\n\n.superworker-settings-page .superworker-numword::-webkit-inner-spin-button,\n.superworker-settings-page .superworker-numword::-webkit-outer-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.superworker-settings-page .superworker-numword.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-group {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open + .superworker-settings-group {\n  margin-top: 6px;\n}\n\n.superworker-settings-page .superworker-settings-adv-group {\n  appearance: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  width: calc(100% + 12px);\n  margin: 0 -6px;\n  padding: 8px 6px;\n  border: 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs) var(--dsw-radius-xs) 0 0;\n  background: transparent;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 16px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n  text-align: left;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-adv-group:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-adv-group {\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group-chevron {\n  flex: none;\n  color: var(--dsw-alias-label-tertiary);\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-group-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-group-body {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-plugin-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n/* The mark on an inspection whose shape is still moving: the section's one \"in play\" blue, framed\n * so it is met before the name it qualifies. The word is that blue read toward the reading ink —\n * the theme's link step alone is a 4.2:1 word on the light palette, and this one is 11px — and the\n * frame is the same ink as the word, so the box and its word are one colour rather than two. The\n * frame is 1px because a hue-carrying edge is never a hairline, and the ground is that blue at a\n * twelfth, enough to fill the frame and not enough to shout. */\n.superworker-settings-page .superworker-settings-plugin-tag {\n  font-size: 11px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  padding: 0 6px;\n  border-radius: var(--dsw-radius-xs);\n  white-space: nowrap;\n}\n\n.superworker-settings-page .superworker-settings-plugin-tag.is-updated {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);\n  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 68%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-sticky {\n  position: sticky;\n  top: 0;\n  z-index: 10;\n  padding: 8px 0;\n}\n\n.superworker-settings-page .superworker-settings-token-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 10px 14px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-token-label {\n  flex: none;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The token-footprint bar's rail: one track, one success→warn→error fill clipped to the reading,\n * and the level ticks — the same reading drawn on the config band and in the settings section, so\n * the two page roots take one declaration and cannot drift. The tick positions state the weight\n * table's level cutoffs (`shared/token-weights.ts`); the unit suite ties the sheet literals to\n * that table, so a moved cut turns red in both places at once. */\n.superworker-settings-page .superworker-settings-token-track {\n  position: relative;\n  flex: 1 1 auto;\n  height: 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l2);\n  overflow: hidden;\n  pointer-events: none;\n  user-select: none;\n}\n\n.superworker-settings-page .superworker-settings-token-fill {\n  position: absolute;\n  inset: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: linear-gradient(\n    90deg,\n    var(--dsw-alias-state-success-primary) 0%,\n    var(--dsw-alias-state-warn-primary) 55%,\n    var(--dsw-alias-state-error-primary) 100%\n  );\n  clip-path: inset(0 calc(100% - var(--superworker-token-pct, 45%)) 0 0 round 999px);\n  transition: clip-path 380ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n\n.superworker-settings-page .superworker-settings-token-ticks {\n  position: absolute;\n  inset: 0;\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-token-tick {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  width: 1px;\n  background: var(--dsw-alias-bg-layer-1);\n  opacity: 0.45;\n}\n\n.superworker-settings-page .superworker-settings-token-tick.is-t1 { left: 22%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t2 { left: 38%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t3 { left: 58%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t4 { left: 78%; }\n\n.superworker-settings-page .superworker-settings-token-level {\n  flex: none;\n  min-width: 34px;\n  text-align: right;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='1'] .superworker-settings-token-level,\n.superworker-settings-page .superworker-settings-token-bar[data-level='2'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 80%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='3'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 52%, var(--dsw-alias-state-success-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='4'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='5'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-adv-footer {\n  margin-top: 6px;\n  padding-top: 10px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n}\n\n.superworker-settings-page .superworker-settings-adv-note {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-reset {\n  appearance: none;\n  background: transparent;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  color: var(--dsw-alias-label-secondary);\n  padding: 4px 10px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-reset:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-reset:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mode-block {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mode-block .superworker-settings-row {\n  border-bottom: 0;\n}\n\n.superworker-settings-page .superworker-settings-mode-head {\n  padding-bottom: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-wrap {\n  padding-bottom: 16px;\n}\n\n.superworker-settings-page .superworker-settings-preset-cards {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-card {\n  appearance: none;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 12px 14px;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  transition: border-color 140ms ease, background 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-general {\n  --sp-c: var(--dsw-alias-state-success-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-code,\n.superworker-settings-page .superworker-settings-preset-card.is-custom {\n  --sp-c: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-preset-card:hover:not(:disabled),\n.superworker-settings-page .superworker-settings-preset-card:focus-visible:not(:disabled) {\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 8%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-picked {\n  border-width: 1px;\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 10%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-preset-badge {\n  flex: none;\n  display: grid;\n  place-items: center;\n  width: 24px;\n  height: 24px;\n  color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 12%, transparent);\n  border: 0.5px solid color-mix(in srgb, var(--sp-c) 30%, transparent);\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-preset-name {\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-desc {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-confirm-bar {\n  margin: 10px 0 0 0;\n  padding: 10px 12px;\n  border-radius: var(--dsw-radius-md);\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 35%, transparent);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-confirm-text {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n  flex: 1 1 240px;\n}\n\n.superworker-settings-page .superworker-settings-confirm-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-btn-primary {\n  appearance: none;\n  background: var(--dsw-alias-link);\n  color: var(--dsw-alias-label-primary);\n  border: 0;\n  border-radius: var(--dsw-radius-xs);\n  padding: 4px 12px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-modules {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-mod {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mod.is-gated .superworker-settings-mod-head {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-pending .superworker-settings-mod-head {\n  opacity: 0.62;\n}\n\n.superworker-settings-page .superworker-settings-mod-head {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 14px 6px;\n  margin: 0 -6px;\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable {\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn {\n  appearance: none;\n  flex: none;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn:disabled {\n  opacity: 0.3;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevron {\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-open .superworker-settings-mod-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-mod-chev-spacer {\n  width: 12px;\n  height: 12px;\n}\n\n.superworker-settings-page .superworker-settings-mod-right {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-mod-body {\n  margin: 0 0 14px 28px;\n  padding: 0;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  overflow: hidden;\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-cap {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 14px;\n  padding: 10px 12px;\n  background: var(--dsw-alias-bg-layer-2);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.superworker-settings-page .superworker-settings-cap-title {\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-cap-item {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-key {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-cap-tab {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 8px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 500;\n}\n\n.superworker-settings-page .superworker-settings-cap-skill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  font-family: var(--ds-font-family-code);\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-note {\n  padding: 8px 12px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-cap-note:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 10px 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-sub-row:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row.is-disabled {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-row-hint {\n  display: inline-flex;\n  align-items: flex-start;\n  gap: 5px;\n  margin-top: 2px;\n  font-size: 11.5px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-row-hint svg {\n  flex: none;\n  margin-top: 2px;\n}\n\n/* Pending is not gated: the control keeps focus and its last confirmed reading, but goes quieter\n * and shows the browser's progress cursor while its write settles. */\n.superworker-settings-page .superworker-settings-sub-row.is-pending {\n  opacity: 0.62;\n}\n\n.superworker-settings-page [aria-disabled='true'] {\n  cursor: progress;\n}\n\n.superworker-settings-page .superworker-settings-switch.is-pending,\n.superworker-settings-page .superworker-settings-reset.is-pending,\n.superworker-settings-page .superworker-settings-btn-primary.is-pending,\n.superworker-settings-page .superworker-settings-preset-card.is-pending {\n  opacity: 0.62;\n}\n\n/* 数字框的壳：fieldset 自带的框线和内边距摘掉，宽度只由里面那只定宽的计数框决定。`flex: none` 是这条\n * 规则的要点——壳里子项的宽度是写死的，壳一旦被当成可压缩的弹性项分走收缩量，收缩只落在壳的边框盒\n * 上，计数框就顶出壳外、越过整行的右缘（说明文字长的那行最先露出来）。让壳不参与收缩，收缩量全部归\n * 说明文字那一列，与右侧是下拉框的那些行右缘对齐。 */\n.superworker-settings-page .superworker-settings-gate {\n  flex: none;\n  border: 0;\n  padding: 0;\n  margin: 0;\n}\n\n/* A count row whose states are choices draws the pick and the stepped box as one control: the pick\n * names the states, the box states the count and stands dead under every other state — the\n * browser's own disabled semantics carry it, so the wrapper is a fieldset with its chrome reset,\n * dimmed like a gated row. */\n.superworker-settings-page .superworker-countmode {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-countmode-num {\n  display: inline-flex;\n  align-items: center;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-countmode-num[disabled] {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-roster-body {\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  padding: 12px;\n}\n\n.superworker-settings-page .superworker-roster-block {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-roster-item {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 8px 10px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  background: var(--dsw-alias-bg-layer-2);\n}\n\n.superworker-settings-page .superworker-roster-item-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-roster-id {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n  font-family: var(--ds-font-family-code);\n  overflow-wrap: anywhere;\n}\n\n.superworker-settings-page .superworker-roster-counter {\n  margin-left: auto;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-roster-counter.is-over,\n.superworker-settings-page .superworker-roster-error {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 88%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-roster-item-controls {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-roster-add-grid {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-roster-input {\n  flex: 1 1 auto;\n  min-width: 140px;\n  padding: 5px 8px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-family: inherit;\n  font-size: 12.5px;\n  line-height: 18px;\n}\n";
+	//#endregion
+	//#region src/client/shared/style-tags.ts
+	const SETTINGS_STYLE_ID = "dsh-superworker-settings-style";
+	function ensureStyleTag(id, css) {
+		try {
+			if (document.getElementById(id) !== null) return;
+			const style = document.createElement("style");
+			style.id = id;
+			style.textContent = css;
+			document.head.appendChild(style);
+		} catch (error) {}
+	}
 	//#endregion
 	//#region src/client/shared/sessions-view.ts
 	function sessionsSnapshotOf(useSessions) {
@@ -21939,18 +21984,6 @@ var SuperworkerUI = (function(exports) {
 	}
 	function subscribeBridgedSessions(listener) {
 		return bridge.subscribe(listener);
-	}
-	//#endregion
-	//#region src/client/shared/style-tags.ts
-	const SETTINGS_STYLE_ID = "dsh-superworker-settings-style";
-	function ensureStyleTag(id, css) {
-		try {
-			if (document.getElementById(id) !== null) return;
-			const style = document.createElement("style");
-			style.id = id;
-			style.textContent = css;
-			document.head.appendChild(style);
-		} catch (error) {}
 	}
 	//#endregion
 	//#region src/client/views/preset-picker.tsx
@@ -22226,12 +22259,26 @@ var SuperworkerUI = (function(exports) {
 		const over = width > props.maxWidth;
 		return import_react.createElement("span", { className: `superworker-roster-counter${over ? " is-over" : ""}` }, `${width}/${props.maxWidth}`);
 	}
+	function useSeededDraft(serverValue) {
+		const [draft, setDraft] = import_react.useState(serverValue);
+		const serverRef = import_react.useRef(null);
+		import_react.useEffect(() => {
+			const previous = serverRef.current;
+			serverRef.current = serverValue;
+			setDraft((current) => previous === null || current.trim() === previous ? serverValue : current);
+		}, [serverValue]);
+		return {
+			draft,
+			setDraft,
+			land: import_react.useCallback((written) => {
+				serverRef.current = written;
+				setDraft(written);
+			}, [])
+		};
+	}
 	function RosterEntryRow(props) {
 		const t = useT();
-		const [draft, setDraft] = import_react.useState(props.entry.note);
-		import_react.useEffect(() => {
-			setDraft(props.entry.note);
-		}, [props.entry.note]);
+		const { draft, setDraft } = useSeededDraft(props.entry.note);
 		const trimmed = draft.trim();
 		const width = rosterDisplayWidth(trimmed);
 		const dirty = trimmed !== props.entry.note;
@@ -22268,7 +22315,7 @@ var SuperworkerUI = (function(exports) {
 		const { port, sessionId, connected } = props;
 		const canUse = connected && port !== void 0 && typeof port.readRoster === "function" && typeof port.setRosterEntry === "function" && typeof port.removeRosterEntry === "function" && typeof port.setRosterPolicy === "function";
 		const [reading, setReading] = import_react.useState(null);
-		const [policyDraft, setPolicyDraft] = import_react.useState("");
+		const { draft: policyDraft, setDraft: setPolicyDraft, land: landPolicy } = useSeededDraft(reading?.policy ?? "");
 		const [busy, setBusy] = import_react.useState(false);
 		const [error, setError] = import_react.useState(null);
 		const [tick, setTick] = import_react.useState(0);
@@ -22280,7 +22327,6 @@ var SuperworkerUI = (function(exports) {
 		const [customModel, setCustomModel] = import_react.useState("");
 		const [noteDraft, setNoteDraft] = import_react.useState("");
 		const mountedRef = import_react.useRef(true);
-		const lastServerPolicyRef = import_react.useRef(null);
 		import_react.useEffect(() => {
 			mountedRef.current = true;
 			return () => {
@@ -22294,12 +22340,6 @@ var SuperworkerUI = (function(exports) {
 				if (!live) return;
 				setError(null);
 				setReading(next);
-				setPolicyDraft((prevDraft) => {
-					const prevServer = lastServerPolicyRef.current;
-					lastServerPolicyRef.current = next.policy;
-					if (prevServer === null || prevDraft.trim() === prevServer) return next.policy;
-					return prevDraft;
-				});
 				setHostChoice((prev) => {
 					if (prev === CUSTOM_VALUE) return prev;
 					if (prev !== "" && next.hosts.includes(prev)) return prev;
@@ -22408,8 +22448,7 @@ var SuperworkerUI = (function(exports) {
 			onChange: (event) => setPolicyDraft(event.target.value),
 			onKeyDown: (event) => {
 				if (event.key === "Enter" && policyDirty && !policyInvalid && !busy && port?.setRosterPolicy !== void 0) runAction(() => port.setRosterPolicy(sessionId, "", trimmedPolicy), () => {
-					lastServerPolicyRef.current = trimmedPolicy;
-					setPolicyDraft(trimmedPolicy);
+					landPolicy(trimmedPolicy);
 				});
 			}
 		}), policyDirty ? import_react.createElement("button", {
@@ -22417,16 +22456,14 @@ var SuperworkerUI = (function(exports) {
 			className: "superworker-settings-btn-primary",
 			disabled: busy || policyInvalid,
 			onClick: () => runAction(() => port.setRosterPolicy(sessionId, "", trimmedPolicy), () => {
-				lastServerPolicyRef.current = trimmedPolicy;
-				setPolicyDraft(trimmedPolicy);
+				landPolicy(trimmedPolicy);
 			})
 		}, t("settings.roster.save")) : null, reading !== null && reading.policy.length > 0 ? import_react.createElement("button", {
 			type: "button",
 			className: "superworker-settings-reset",
 			disabled: busy,
 			onClick: () => runAction(() => port.setRosterPolicy(sessionId, "", ""), () => {
-				lastServerPolicyRef.current = "";
-				setPolicyDraft("");
+				landPolicy("");
 			})
 		}, t("settings.roster.clear")) : null)), import_react.createElement("div", { className: "superworker-roster-block" }, import_react.createElement("div", { className: "superworker-roster-item-head" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, t("settings.roster.entries.label", {
 			count: entries.length,
@@ -22501,184 +22538,49 @@ var SuperworkerUI = (function(exports) {
 		}, error) : null);
 	}
 	//#endregion
-	//#region src/client/views/settings.tsx
-	const SETTINGS_NAMESPACE = "superworker";
-	const STYLE_ID = SETTINGS_STYLE_ID;
-	const SETTINGS_CSS = virtual_superworker_settings_section_default;
-	function ensureSettingsStyle() {
-		ensureStyleTag(STYLE_ID, SETTINGS_CSS);
-	}
-	function SettingsSection(props) {
-		ensureSettingsStyle();
-		return import_react.createElement(LocaleProvider, { source: props.locale }, import_react.createElement(SettingsPage, {
-			source: props.source,
-			port: props.port,
-			host: props.host,
-			includeUpdateSettings: props.includeUpdateSettings
-		}));
-	}
-	function prefMatches(prefs, field, value) {
-		switch (field) {
-			case PANEL_PREF_FIELDS.mapStyle: return MAP_STYLE_MODES.includes(value) && prefs.mapStyle === value;
-			case PANEL_PREF_FIELDS.disabledPlugins: return Array.isArray(value) && sameList(prefs.disabledPlugins, value);
-			case PANEL_PREF_FIELDS.inboundDoor: return prefs.inboundDoor === value;
-			case PANEL_PREF_FIELDS.requireExplicitModel: return prefs.requireExplicitModel === value;
-			case PANEL_PREF_FIELDS.checkUpdates: return prefs.checkUpdates === value;
-			case PANEL_PREF_FIELDS.updateChannel: return prefs.updateChannel === value;
-			default: return false;
-		}
-	}
-	function SettingsPage(props) {
-		const t = useT();
-		const source = props.source ?? DEFAULT_SOURCE;
-		const snapshot = import_react.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
-		const prefs = snapshot.prefs;
-		const prefLocks = useWriteLocks();
-		const prefReadback = useWriteReadback(prefLocks);
-		const [prefTimeout, setPrefTimeout] = import_react.useState(false);
-		const [prefArmed, setPrefArmed] = import_react.useState(0);
-		const snapshotRef = import_react.useRef(snapshot);
-		snapshotRef.current = snapshot;
-		const write = (field, value) => {
-			let token = null;
-			token = prefLocks.start([`pref:${field}`], () => {
-				if (token !== null) prefReadback.forget(token);
-				setPrefTimeout(true);
-			});
-			if (token === null) return false;
-			setPrefTimeout(false);
-			source.write(field, value).then((accepted) => {
-				if (!accepted) {
-					prefLocks.release(token);
-					return;
-				}
-				if (!prefLocks.active(token)) return;
-				prefReadback.armMatch(token, () => prefMatches(snapshotRef.current.prefs, field, value));
-				setPrefArmed((round) => round + 1);
-			}, () => {
-				prefLocks.release(token);
-			});
-			return true;
-		};
-		import_react.useEffect(() => {
-			prefReadback.settleMatches();
-		}, [
-			prefs,
-			prefArmed,
-			prefReadback
-		]);
-		const machine = useMachineLayer(props.port);
-		const machineReady = machine.connected && machine.load?.phase === "ok" && machine.load.reading.ok;
-		const machineEntries = machine.load?.phase === "ok" && machine.load.reading.ok ? machine.load.reading.entries : {};
-		const mapStylePending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.mapStyle}`);
-		const disabledPluginsPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.disabledPlugins}`);
-		const inboundDoorPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.inboundDoor}`);
-		const requireExplicitModelPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.requireExplicitModel}`);
-		const checkUpdatesPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.checkUpdates}`);
-		const updateChannelPending = prefLocks.has(`pref:${PANEL_PREF_FIELDS.updateChannel}`);
-		const resetPending = machine.pending.size > 0 || disabledPluginsPending || inboundDoorPending || requireExplicitModelPending || checkUpdatesPending || updateChannelPending;
-		return import_react.createElement("div", { className: "superworker-settings-page" }, import_react.createElement(PresetModeBar, { machine }), machineReady ? import_react.createElement("div", { className: "superworker-settings-token-sticky" }, import_react.createElement(TokenFootprintBar, {
-			face: "superworker-settings-token",
-			bar: "superworker-settings-token-bar",
-			disabledPlugins: prefs.disabledPlugins,
-			entries: machineEntries
-		})) : null, import_react.createElement(ModulesTree, {
-			port: props.port,
-			host: props.host,
-			mapStyle: prefs.mapStyle,
-			mapStylePending,
-			disabledPlugins: prefs.disabledPlugins,
-			inboundDoor: prefs.inboundDoor,
-			requireExplicitModel: prefs.requireExplicitModel,
-			checkUpdates: prefs.checkUpdates,
-			updateChannel: prefs.updateChannel,
-			includeUpdateSettings: props.includeUpdateSettings === true,
-			machine,
-			machineEntries,
-			disabledPluginsPending,
-			inboundDoorPending,
-			requireExplicitModelPending,
-			checkUpdatesPending,
-			updateChannelPending,
-			resetPending,
-			write
-		}), snapshot.status === "unavailable" ? import_react.createElement("p", { className: "superworker-settings-msg" }, t("settings.unavailable", { ns: SETTINGS_NAMESPACE })) : null, snapshot.refused || prefTimeout ? import_react.createElement("p", {
-			className: "superworker-settings-msg",
-			role: "status"
-		}, failureWord(t, { code: "settings-refused" })) : null);
-	}
+	//#region src/client/views/settings-machine.tsx
 	function useMachineLayer(port) {
 		const sessionId = currentSessionOf(import_react.useSyncExternalStore(subscribeBridgedSessions, bridgedSessions, bridgedSessions)) ?? "";
 		const connected = port !== void 0 && port.source !== "none";
-		const locks = useWriteLocks();
-		const readback = useWriteReadback(locks);
 		const [load, setLoad] = import_react.useState(null);
 		const [failure, setFailure] = import_react.useState(null);
 		const [tick, setTick] = import_react.useState(0);
+		const loop = useConfigWriteLoop(import_react.useMemo(() => ({
+			write: (left) => {
+				if (left === null || left.kind !== "failure") {
+					setFailure(null);
+					return;
+				}
+				setFailure({
+					code: left.failure.code ?? "tool-refused",
+					...left.failure.detail !== void 0 ? { detail: left.failure.detail } : {}
+				});
+			},
+			readRefused: () => void 0,
+			readLanded: () => void 0
+		}), []));
 		import_react.useEffect(() => {
 			if (!connected) return void 0;
-			let live = true;
-			const startedAt = readback.startedAt();
-			port.readGlobalConfig(sessionId, "").then((reading) => {
-				if (!live) return;
-				setLoad({
-					phase: "ok",
-					reading
-				});
-				if (!reading.ok) return;
-				readback.settle("", startedAt);
-			}, (error) => {
-				if (live) setLoad({
-					phase: "failed",
-					failure: failureOf(error)
-				});
-			});
-			return () => {
-				live = false;
-			};
+			return loop.read(() => port.readGlobalConfig(sessionId, ""), setLoad, "");
 		}, [
 			port,
 			connected,
 			sessionId,
 			tick,
-			readback
+			loop.read
 		]);
 		const run = import_react.useCallback((keys, call) => {
-			let token = null;
-			token = locks.start(keys, () => {
-				if (token !== null) readback.forget(token);
-				setFailure({ code: "config-write-failed" });
+			loop.send(call, keys, {
+				prefix: "",
+				after: () => setTick((round) => round + 1)
 			});
-			if (token === null) return;
-			call().then((outcome) => {
-				if (outcome.ok) {
-					readback.arm(token, "");
-					setFailure(null);
-				} else {
-					locks.release(token);
-					setFailure({
-						code: outcome.code ?? "tool-refused",
-						...outcome.detail !== void 0 ? { detail: outcome.detail } : {}
-					});
-				}
-				setTick((round) => round + 1);
-			}, (error) => {
-				locks.release(token);
-				setFailure(failureOf(error));
-				setTick((round) => round + 1);
-			});
-		}, [
-			locks.active,
-			locks.release,
-			locks.start,
-			readback
-		]);
+		}, [loop.send]);
 		return {
 			sessionId,
 			connected,
 			load,
 			failure,
-			pending: locks.pending,
+			pending: loop.pending,
 			write: (key, value) => {
 				if (port === void 0 || !connected) return;
 				run([`g:${key}`], () => port.setGlobalConfig(sessionId, "", key, value));
@@ -22735,6 +22637,12 @@ var SuperworkerUI = (function(exports) {
 			}
 		}, import_react.createElement("span", { className: "superworker-settings-swthumb" }));
 	}
+	function SubRow(props) {
+		return import_react.createElement("div", { className: `superworker-settings-sub-row${props.disabled ? " is-disabled" : ""}${props.pending ? " is-pending" : ""}` }, import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, props.label), import_react.createElement("span", {
+			className: "superworker-settings-desc",
+			id: props.descId
+		}, props.desc), props.hint), props.control);
+	}
 	function SubPickRow(props) {
 		const t = useT();
 		const entry = props.entry;
@@ -22742,22 +22650,28 @@ var SuperworkerUI = (function(exports) {
 		const candidates = entry.options ?? [];
 		const selectValue = props.allowAutoUnset === true && entry.layer !== "global" ? "" : configText(entry);
 		const pending = props.machine.pending.has(`g:${props.knob}`);
-		return import_react.createElement("div", { className: `superworker-settings-sub-row${props.disabled ? " is-disabled" : ""}${pending ? " is-pending" : ""}` }, import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, t(props.label)), import_react.createElement("span", { className: "superworker-settings-desc" }, t(props.desc))), import_react.createElement("span", { className: "superworker-settings-pick" }, import_react.createElement("select", {
-			"aria-label": t(props.label),
-			"aria-disabled": pending ? true : void 0,
-			"aria-busy": pending ? true : void 0,
+		return import_react.createElement(SubRow, {
+			label: t(props.label),
+			desc: t(props.desc),
+			pending,
 			disabled: props.disabled,
-			value: selectValue,
-			onChange: (event) => {
-				if (pending) return;
-				const next = event.target.value;
-				if (props.allowAutoUnset === true && next === "") props.machine.unset(props.knob);
-				else props.machine.write(props.knob, next);
-			}
-		}, props.allowAutoUnset === true ? import_react.createElement("option", { value: "" }, t("settings.core.worktree.auto")) : null, candidates.map((option) => import_react.createElement("option", {
-			key: option,
-			value: option
-		}, localizedConfigOption(t, props.knob, option))))));
+			control: import_react.createElement("span", { className: "superworker-settings-pick" }, import_react.createElement("select", {
+				"aria-label": t(props.label),
+				"aria-disabled": pending ? true : void 0,
+				"aria-busy": pending ? true : void 0,
+				disabled: props.disabled,
+				value: selectValue,
+				onChange: (event) => {
+					if (pending) return;
+					const next = event.target.value;
+					if (props.allowAutoUnset === true && next === "") props.machine.unset(props.knob);
+					else props.machine.write(props.knob, next);
+				}
+			}, props.allowAutoUnset === true ? import_react.createElement("option", { value: "" }, t("settings.core.worktree.auto")) : null, candidates.map((option) => import_react.createElement("option", {
+				key: option,
+				value: option
+			}, localizedConfigOption(t, props.knob, option)))))
+		});
 	}
 	function SubNumberRow(props) {
 		const t = useT();
@@ -22797,13 +22711,17 @@ var SuperworkerUI = (function(exports) {
 				});
 			}
 		});
-		return import_react.createElement("div", { className: `superworker-settings-sub-row${props.disabled ? " is-disabled" : ""}${pending ? " is-pending" : ""}` }, import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, t(props.label)), import_react.createElement("span", {
-			className: "superworker-settings-desc",
-			id: `superworker-settings-num-${props.knob}`
-		}, t(props.desc))), import_react.createElement("fieldset", {
-			className: "superworker-settings-gate",
-			disabled: props.disabled
-		}, control));
+		return import_react.createElement(SubRow, {
+			label: t(props.label),
+			desc: t(props.desc),
+			descId: `superworker-settings-num-${props.knob}`,
+			pending,
+			disabled: props.disabled,
+			control: import_react.createElement("fieldset", {
+				className: "superworker-settings-gate",
+				disabled: props.disabled
+			}, control)
+		});
 	}
 	function SubSwitchRow(props) {
 		const t = useT();
@@ -22813,19 +22731,26 @@ var SuperworkerUI = (function(exports) {
 		const label = t(props.label);
 		const pending = props.machine.pending.has(`g:${props.knob}`);
 		const capabilityNote = rowCapabilityNote(props.knob, props.host ?? "dsh");
-		return import_react.createElement("div", { className: `superworker-settings-sub-row${props.disabled ? " is-disabled" : ""}${pending ? " is-pending" : ""}` }, import_react.createElement("div", { className: "superworker-settings-text" }, import_react.createElement("span", { className: "superworker-settings-sub-label" }, label), import_react.createElement("span", { className: "superworker-settings-desc" }, t(props.desc)), capabilityNote === void 0 ? null : import_react.createElement("span", {
-			className: "superworker-settings-row-hint",
-			"data-capability-note": props.knob
-		}, import_react.createElement(FaultGlyph, {
-			stroke: 1.3,
-			size: 12
-		}), import_react.createElement("span", null, t(capabilityNote)))), import_react.createElement(SwitchButton, {
-			checked: on,
+		return import_react.createElement(SubRow, {
 			label,
-			disabled: props.disabled,
+			desc: t(props.desc),
 			pending,
-			onClick: () => props.machine.write(props.knob, on ? "off" : "on")
-		}));
+			disabled: props.disabled,
+			hint: capabilityNote === void 0 ? void 0 : import_react.createElement("span", {
+				className: "superworker-settings-row-hint",
+				"data-capability-note": props.knob
+			}, import_react.createElement(FaultGlyph, {
+				stroke: 1.3,
+				size: 12
+			}), import_react.createElement("span", null, t(capabilityNote))),
+			control: import_react.createElement(SwitchButton, {
+				checked: on,
+				label,
+				disabled: props.disabled,
+				pending,
+				onClick: () => props.machine.write(props.knob, on ? "off" : "on")
+			})
+		});
 	}
 	function CollapsibleModule(props) {
 		const t = useT();
@@ -23121,6 +23046,138 @@ var SuperworkerUI = (function(exports) {
 		}, t("settings.reset.confirm.apply")))) : null);
 	}
 	//#endregion
+	//#region src/client/views/settings-prefs.tsx
+	const PREF_MATCHES = {
+		mapStyle: (prefs, value) => MAP_STYLE_MODES.includes(value) && prefs.mapStyle === value,
+		disabledPlugins: (prefs, value) => sameList(prefs.disabledPlugins, value),
+		inboundDoor: (prefs, value) => prefs.inboundDoor === value,
+		requireExplicitModel: (prefs, value) => prefs.requireExplicitModel === value,
+		checkUpdates: (prefs, value) => prefs.checkUpdates === value,
+		updateChannel: (prefs, value) => prefs.updateChannel === value
+	};
+	function prefMatches(field, prefs, value) {
+		const matches = PREF_MATCHES[field];
+		if (matches === void 0) return false;
+		return matches(prefs, value);
+	}
+	function usePanelPrefs(source) {
+		const snapshot = import_react.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+		const locks = useWriteLocks();
+		const readback = useWriteReadback(locks);
+		const [prefTimeout, setPrefTimeout] = import_react.useState(false);
+		const [armed, setArmed] = import_react.useState(0);
+		const snapshotRef = import_react.useRef(snapshot);
+		snapshotRef.current = snapshot;
+		const write = import_react.useCallback((field, value) => {
+			let token = null;
+			token = locks.start([`pref:${field}`], () => {
+				if (token !== null) readback.forget(token);
+				setPrefTimeout(true);
+			});
+			if (token === null) return false;
+			setPrefTimeout(false);
+			source.write(field, value).then((accepted) => {
+				if (!accepted) {
+					locks.release(token);
+					return;
+				}
+				if (!locks.active(token)) return;
+				readback.arm(token, () => prefMatches(field, snapshotRef.current.prefs, value));
+				setArmed((round) => round + 1);
+			}, () => {
+				locks.release(token);
+			});
+			return true;
+		}, [
+			locks.active,
+			locks.release,
+			locks.start,
+			readback,
+			source
+		]);
+		import_react.useEffect(() => {
+			readback.settle();
+		}, [
+			snapshot.prefs,
+			armed,
+			readback
+		]);
+		const pending = import_react.useCallback((field) => locks.has(`pref:${field}`), [locks.has]);
+		return import_react.useMemo(() => ({
+			snapshot,
+			pending,
+			timeout: prefTimeout,
+			write
+		}), [
+			snapshot,
+			pending,
+			prefTimeout,
+			write
+		]);
+	}
+	//#endregion
+	//#region src/client/views/settings.tsx
+	const SETTINGS_NAMESPACE = "superworker";
+	const STYLE_ID = SETTINGS_STYLE_ID;
+	const SETTINGS_CSS = virtual_superworker_settings_section_default;
+	function ensureSettingsStyle() {
+		ensureStyleTag(STYLE_ID, SETTINGS_CSS);
+	}
+	function SettingsSection(props) {
+		ensureSettingsStyle();
+		return import_react.createElement(LocaleProvider, { source: props.locale }, import_react.createElement(SettingsPage, {
+			source: props.source,
+			port: props.port,
+			host: props.host,
+			includeUpdateSettings: props.includeUpdateSettings
+		}));
+	}
+	function SettingsPage(props) {
+		const t = useT();
+		const pref = usePanelPrefs(props.source ?? DEFAULT_SOURCE);
+		const snapshot = pref.snapshot;
+		const prefs = snapshot.prefs;
+		const machine = useMachineLayer(props.port);
+		const machineReady = machine.connected && machine.load?.phase === "ok" && machine.load.reading.ok;
+		const machineEntries = machine.load?.phase === "ok" && machine.load.reading.ok ? machine.load.reading.entries : {};
+		const mapStylePending = pref.pending(PANEL_PREF_FIELDS.mapStyle);
+		const disabledPluginsPending = pref.pending(PANEL_PREF_FIELDS.disabledPlugins);
+		const inboundDoorPending = pref.pending(PANEL_PREF_FIELDS.inboundDoor);
+		const requireExplicitModelPending = pref.pending(PANEL_PREF_FIELDS.requireExplicitModel);
+		const checkUpdatesPending = pref.pending(PANEL_PREF_FIELDS.checkUpdates);
+		const updateChannelPending = pref.pending(PANEL_PREF_FIELDS.updateChannel);
+		const resetPending = machine.pending.size > 0 || disabledPluginsPending || inboundDoorPending || requireExplicitModelPending || checkUpdatesPending || updateChannelPending;
+		return import_react.createElement("div", { className: "superworker-settings-page" }, import_react.createElement(PresetModeBar, { machine }), machineReady ? import_react.createElement("div", { className: "superworker-settings-token-sticky" }, import_react.createElement(TokenFootprintBar, {
+			face: "superworker-settings-token",
+			bar: "superworker-settings-token-bar",
+			disabledPlugins: prefs.disabledPlugins,
+			entries: machineEntries
+		})) : null, import_react.createElement(ModulesTree, {
+			port: props.port,
+			host: props.host,
+			mapStyle: prefs.mapStyle,
+			mapStylePending,
+			disabledPlugins: prefs.disabledPlugins,
+			inboundDoor: prefs.inboundDoor,
+			requireExplicitModel: prefs.requireExplicitModel,
+			checkUpdates: prefs.checkUpdates,
+			updateChannel: prefs.updateChannel,
+			includeUpdateSettings: props.includeUpdateSettings === true,
+			machine,
+			machineEntries,
+			disabledPluginsPending,
+			inboundDoorPending,
+			requireExplicitModelPending,
+			checkUpdatesPending,
+			updateChannelPending,
+			resetPending,
+			write: pref.write
+		}), snapshot.status === "unavailable" ? import_react.createElement("p", { className: "superworker-settings-msg" }, t("settings.unavailable", { ns: SETTINGS_NAMESPACE })) : null, snapshot.refused || pref.timeout ? import_react.createElement("p", {
+			className: "superworker-settings-msg",
+			role: "status"
+		}, failureWord(t, { code: "settings-refused" })) : null);
+	}
+	//#endregion
 	//#region src/client/views/config.tsx
 	const PROJECT_SCOPES = ["project", "line"];
 	const CFG_WIDTH_STEP = 24;
@@ -23303,25 +23360,20 @@ var SuperworkerUI = (function(exports) {
 		}), import_react.createElement("div", {
 			className: "superworker-cfg",
 			style: { ["--superworker-cfg-w"]: `${String(width)}px` }
-		}, import_react.createElement("div", { className: "superworker-cfgband" }, import_react.createElement("div", { className: "superworker-cfgband-top" }, displayedScopes.length <= 1 ? import_react.createElement("span", { className: "superworker-cfgscope" }, t(ALL_SCOPE_WORDS[scopeNow])) : import_react.createElement("div", {
-			className: "superworker-seg",
-			role: "group",
-			"aria-label": t("config.scope.aria")
-		}, displayedScopes.map((one) => {
-			const isEnabled = enabledScopes.includes(one);
-			const disabledReason = isEnabled ? void 0 : !initialized ? t("config.scope.disabled.no-nodes") : t("config.scope.disabled.no-lines");
-			return import_react.createElement("button", {
-				key: one,
-				type: "button",
-				className: "superworker-segbtn",
-				"aria-pressed": scopeNow === one,
-				disabled: !isEnabled,
-				title: disabledReason,
-				onClick: () => {
-					if (isEnabled) setScope(one);
-				}
-			}, t(ALL_SCOPE_WORDS[one]));
-		})), scopeNow === "line" && held !== null ? import_react.createElement(LinePicker, {
+		}, import_react.createElement("div", { className: "superworker-cfgband" }, import_react.createElement("div", { className: "superworker-cfgband-top" }, displayedScopes.length <= 1 ? import_react.createElement("span", { className: "superworker-cfgscope" }, t(ALL_SCOPE_WORDS[scopeNow])) : import_react.createElement(Seg, {
+			ariaLabel: t("config.scope.aria"),
+			options: displayedScopes.map((one) => {
+				const isEnabled = enabledScopes.includes(one);
+				return {
+					id: one,
+					word: t(ALL_SCOPE_WORDS[one]),
+					disabled: !isEnabled,
+					title: isEnabled ? void 0 : !initialized ? t("config.scope.disabled.no-nodes") : t("config.scope.disabled.no-lines")
+				};
+			}),
+			picked: scopeNow,
+			onPick: setScope
+		}), scopeNow === "line" && held !== null ? import_react.createElement(LinePicker, {
 			cycles,
 			line,
 			onPick: setPicked
@@ -23363,64 +23415,20 @@ var SuperworkerUI = (function(exports) {
 	}
 	function useConfigLoadsWithWrite(options) {
 		const { port, sessionId, workspaceRoot, initialized, active, scope, line } = options;
-		const locks = useWriteLocks();
-		const readback = useWriteReadback(locks);
+		const loop = useConfigWriteLoop(useNoteLineNotes(options.onNote));
 		const [load, setLoad] = import_react.useState({ phase: "loading" });
 		const [lineLoad, setLineLoad] = import_react.useState(null);
 		const [revision, setRevision] = import_react.useState(0);
 		const currentPrefix = configLockPrefix(scope === "line" ? "line" : "project", line);
 		const pendingKeys = import_react.useMemo(() => {
 			const out = new Set();
-			for (const key of locks.pending) if (key.startsWith(currentPrefix)) out.add(key.slice(currentPrefix.length));
+			for (const key of loop.pending) if (key.startsWith(currentPrefix)) out.add(key.slice(currentPrefix.length));
 			return out;
-		}, [locks.pending, currentPrefix]);
-		const said = import_react.useRef(null);
-		const speak = import_react.useRef(options.onNote);
-		import_react.useEffect(() => {
-			speak.current = options.onNote;
-		}, [options.onNote]);
-		const note = import_react.useCallback((next) => {
-			speak.current(next);
-		}, []);
-		const readInto = import_react.useCallback((read, land, prefix, startedAt) => {
-			let live = true;
-			read().then((reading) => {
-				if (!live) return;
-				land({
-					phase: "ok",
-					reading
-				});
-				if (reading.ok) {
-					readback.settle(prefix, startedAt);
-					const held = said.current;
-					if (held !== null && held.who === "read") {
-						said.current = null;
-						note((onLine) => onLine === held.note ? null : onLine);
-					}
-				} else {
-					said.current = {
-						who: "read",
-						note: {
-							kind: "failure",
-							failure: reading.refusal ?? { code: "config-unreadable" }
-						}
-					};
-					note(said.current.note);
-				}
-			}, (error) => {
-				if (!live) return;
-				land({
-					phase: "failed",
-					failure: failureOf(error)
-				});
-			});
-			return () => {
-				live = false;
-			};
-		}, [note, readback]);
+		}, [loop.pending, currentPrefix]);
+		const readInto = import_react.useCallback((read, land, prefix) => loop.read(read, land, prefix), [loop.read]);
 		import_react.useEffect(() => {
 			if (!initialized || !active || sessionId.length === 0 || scope === "global") return void 0;
-			return readInto(() => port.readConfig(sessionId, workspaceRoot), setLoad, configLockPrefix("project", null), readback.startedAt());
+			return readInto(() => port.readConfig(sessionId, workspaceRoot), setLoad, configLockPrefix("project", null));
 		}, [
 			initialized,
 			active,
@@ -23429,15 +23437,14 @@ var SuperworkerUI = (function(exports) {
 			scope,
 			port,
 			revision,
-			readInto,
-			readback
+			readInto
 		]);
 		import_react.useEffect(() => {
 			if (!initialized || !active || sessionId.length === 0 || scope !== "line" || line === null) return void 0;
 			return readInto(() => port.readLineConfig(sessionId, workspaceRoot, line), (next) => setLineLoad({
 				line,
 				load: next
-			}), configLockPrefix("line", line), readback.startedAt());
+			}), configLockPrefix("line", line));
 		}, [
 			initialized,
 			active,
@@ -23447,47 +23454,14 @@ var SuperworkerUI = (function(exports) {
 			scope,
 			line,
 			revision,
-			readInto,
-			readback
+			readInto
 		]);
-		const afterWrite = import_react.useCallback((left) => {
-			if (left === null) {
-				const held = said.current;
-				said.current = null;
-				if (held !== null) note((onLine) => onLine === held.note ? null : onLine);
-				return;
-			}
-			said.current = left.kind === "failure" ? {
-				who: "write",
-				note: left
-			} : null;
-			note(left);
-		}, [note]);
 		const send = import_react.useCallback((write, lockKeys, target) => {
-			let token = null;
-			token = locks.start(lockKeys, () => {
-				if (token !== null) readback.forget(token);
-				afterWrite({
-					kind: "failure",
-					failure: { code: "config-write-failed" }
-				});
+			loop.send(write, lockKeys, {
+				prefix: configLockPrefix(target.scope, target.line),
+				after: () => setRevision((round) => round + 1)
 			});
-			if (token === null) return;
-			writeToNote(write, {
-				note: afterWrite,
-				after: (landed) => {
-					if (landed) readback.arm(token, configLockPrefix(target.scope, target.line));
-					else locks.release(token);
-					setRevision((round) => round + 1);
-				}
-			});
-		}, [
-			afterWrite,
-			locks.active,
-			locks.release,
-			locks.start,
-			readback
-		]);
+		}, [loop.send]);
 		return {
 			load,
 			lineLoad,
@@ -23765,16 +23739,20 @@ var SuperworkerUI = (function(exports) {
 		installed: null,
 		versions: []
 	});
+	const RC_TIER_WORDS = ["rc", "beta"];
+	function hasTierWord(version, word) {
+		return new RegExp(`-${word}(?![a-z-])`, "i").test(version);
+	}
 	function tierOfChannel(channel, installed) {
 		if (channel !== "follow") return channel;
-		if (/-alpha(?:\.|$)/i.test(installed)) return "alpha";
-		if (/-rc(?:\.|$)|-beta(?:\.|$)/i.test(installed)) return "rc";
+		if (hasTierWord(installed, "alpha")) return "alpha";
+		if (RC_TIER_WORDS.some((word) => hasTierWord(installed, word))) return "rc";
 		return "stable";
 	}
 	function matchesTier(entry, tier) {
 		if (!entry.prerelease) return true;
 		if (tier === "stable") return false;
-		if (tier === "rc") return /-rc(?:\.|$)/i.test(entry.version);
+		if (tier === "rc") return RC_TIER_WORDS.some((word) => hasTierWord(entry.version, word));
 		return true;
 	}
 	function selectUpdateCandidate(installed, versions, channel) {
@@ -23849,11 +23827,11 @@ var SuperworkerUI = (function(exports) {
 			className: "superworker-notes superworker-corner-host"
 		}, props.project === null ? null : import_react.createElement(import_react.Fragment, null, archived === 0 ? null : import_react.createElement(LeanFullBand, {
 			ariaLabel: t("notes.detail-level.aria"),
-			leanTip: t("notes.count.tip", {
+			leanTip: t("common.count.tip", {
 				state: t("notes.state.live"),
 				count: live
 			}),
-			fullTip: t("notes.count.tip", {
+			fullTip: t("common.count.tip", {
 				state: t("notes.archived-mark"),
 				count: archived
 			}),
@@ -23903,23 +23881,15 @@ var SuperworkerUI = (function(exports) {
 		const box = import_react.useRef(null);
 		const choices = scopeChoices(t, props.cycles);
 		const chosen = choices.find((one) => one.value === picked) ?? choices[0];
-		import_react.useEffect(() => {
-			if (props.open) box.current?.focus();
-		}, [props.open]);
-		const { busy, submit } = useCornerForm({
+		return import_react.createElement(CornerForm, {
+			open: props.open,
+			close: props.close,
+			fieldRef: box,
 			filled: text.trim().length > 0,
-			focus: () => box.current?.focus(),
 			send: () => props.onAdd(text.trim(), chosen.scope, chosen.cycle),
 			clear: () => setText(""),
-			close: props.close
-		});
-		return import_react.createElement("form", {
-			className: "superworker-ofab-form superworker-unfold",
-			onSubmit: (event) => {
-				event.preventDefault();
-				submit();
-			}
-		}, import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("select", {
+			submitWord: t("notes.add")
+		}, ({ busy, submit }) => import_react.createElement(import_react.Fragment, null, import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("select", {
 			"aria-label": t("notes.scope.aria"),
 			value: chosen.value,
 			disabled: busy,
@@ -23942,16 +23912,7 @@ var SuperworkerUI = (function(exports) {
 					submit();
 				}
 			}
-		}), import_react.createElement("div", { className: "superworker-ofab-foot" }, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-mini",
-			onClick: props.close,
-			disabled: busy
-		}, t("common.cancel")), import_react.createElement("button", {
-			type: "submit",
-			className: "superworker-btn",
-			disabled: busy
-		}, t("notes.add"))));
+		})));
 	}
 	function InstructionBook(props) {
 		const t = useT();
@@ -24000,6 +23961,28 @@ var SuperworkerUI = (function(exports) {
 			title: t("notes.delete.tip"),
 			onClick: () => props.onDelete(entry)
 		}, t("common.delete")))));
+	}
+	//#endregion
+	//#region src/client/shared/prose.tsx
+	function prose(said) {
+		const pattern = /\*\*([^*]+)\*\*|`([^`]+)`/gu;
+		const out = [];
+		let at = 0;
+		let found = pattern.exec(said);
+		while (found !== null) {
+			if (found.index > at) out.push(...proseLines(said.slice(at, found.index)));
+			out.push(found[1] === void 0 ? import_react.createElement("code", {
+				className: "superworker-inline-code",
+				key: `c${String(at)}`
+			}, found[2]) : import_react.createElement("strong", { key: `s${String(at)}` }, found[1]));
+			at = found.index + found[0].length;
+			found = pattern.exec(said);
+		}
+		if (at < said.length) out.push(...proseLines(said.slice(at)));
+		return out;
+	}
+	function proseLines(said) {
+		return said.split("\n").flatMap((line, at) => at === 0 ? [line] : [import_react.createElement("br", { key: `n${String(at)}` }), line]);
 	}
 	//#endregion
 	//#region src/client/views/pool-gauge.ts
@@ -24117,7 +24100,7 @@ var SuperworkerUI = (function(exports) {
 		return import_react.createElement("div", { className: `superworker-page${dragging ? " is-dragging" : ""}` }, import_react.createElement(LeanFullBand, {
 			className: "is-register",
 			ariaLabel: t("pool.detail-level.aria"),
-			leanTip: t("pool.lean.tip", {
+			leanTip: t("common.count.tip", {
 				state: issueWord(t, "open"),
 				count: pool.census.open
 			}),
@@ -24307,26 +24290,6 @@ var SuperworkerUI = (function(exports) {
 	function CaseSection(props) {
 		return import_react.createElement("section", { className: "superworker-case-sec" }, import_react.createElement("h3", { className: "superworker-case-label" }, props.label), import_react.createElement("p", { className: "superworker-case-body" }, props.body));
 	}
-	function prose(said) {
-		const pattern = /\*\*([^*]+)\*\*|`([^`]+)`/gu;
-		const out = [];
-		let at = 0;
-		let found = pattern.exec(said);
-		while (found !== null) {
-			if (found.index > at) out.push(...proseLines(said.slice(at, found.index)));
-			out.push(found[1] === void 0 ? import_react.createElement("code", {
-				className: "superworker-inline-code",
-				key: `c${String(at)}`
-			}, found[2]) : import_react.createElement("strong", { key: `s${String(at)}` }, found[1]));
-			at = found.index + found[0].length;
-			found = pattern.exec(said);
-		}
-		if (at < said.length) out.push(...proseLines(said.slice(at)));
-		return out;
-	}
-	function proseLines(said) {
-		return said.split("\n").flatMap((line, at) => at === 0 ? [line] : [import_react.createElement("br", { key: `n${String(at)}` }), line]);
-	}
 	//#endregion
 	//#region src/client/views/spark-rows.ts
 	function visibleSparkRows(pool, showClosed) {
@@ -24358,26 +24321,18 @@ var SuperworkerUI = (function(exports) {
 		const [title, setTitle] = import_react.useState("");
 		const [note, setNote] = import_react.useState("");
 		const box = import_react.useRef(null);
-		import_react.useEffect(() => {
-			if (props.open) box.current?.focus();
-		}, [props.open]);
-		const { busy, submit } = useCornerForm({
+		return import_react.createElement(CornerForm, {
+			open: props.open,
+			close: props.close,
+			fieldRef: box,
 			filled: title.trim().length > 0,
-			focus: () => box.current?.focus(),
 			send: () => props.onAdd(title.trim(), note.trim()),
 			clear: () => {
 				setTitle("");
 				setNote("");
 			},
-			close: props.close
-		});
-		return import_react.createElement("form", {
-			className: "superworker-ofab-form superworker-unfold",
-			onSubmit: (event) => {
-				event.preventDefault();
-				submit();
-			}
-		}, import_react.createElement("input", {
+			submitWord: t("spark.add")
+		}, ({ busy }) => import_react.createElement(import_react.Fragment, null, import_react.createElement("input", {
 			ref: box,
 			type: "text",
 			className: "superworker-textin",
@@ -24395,16 +24350,7 @@ var SuperworkerUI = (function(exports) {
 			value: note,
 			disabled: busy,
 			onChange: (event) => setNote(event.target.value)
-		}), import_react.createElement("div", { className: "superworker-ofab-foot" }, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-mini",
-			onClick: props.close,
-			disabled: busy
-		}, t("common.cancel")), import_react.createElement("button", {
-			type: "submit",
-			className: "superworker-btn",
-			disabled: busy
-		}, t("spark.add"))));
+		})));
 	}
 	function SparkCard(props) {
 		const t = useT();
@@ -24446,7 +24392,7 @@ var SuperworkerUI = (function(exports) {
 		return import_react.createElement("div", { className: "superworker-spark" }, hasClosedSparks(pool) ? import_react.createElement(LeanFullBand, {
 			className: "is-spark",
 			ariaLabel: t("spark.detail-level.aria"),
-			leanTip: t("spark.lean.tip", {
+			leanTip: t("common.count.tip", {
 				state: sparkWord(t, "open"),
 				count: pool.census.open
 			}),
@@ -25766,6 +25712,18 @@ var SuperworkerUI = (function(exports) {
 			...node.title !== void 0 ? { title: node.title } : {},
 			owners: ownersOf(node)
 		})), [project]);
+		const inspector = import_react.useMemo(() => ({
+			port,
+			sessionId: sessionId ?? "",
+			workspaceRoot,
+			host,
+			onNote: setNote
+		}), [
+			port,
+			sessionId,
+			workspaceRoot,
+			host
+		]);
 		const noRecord = reading !== null && reading.state === "uninitialized";
 		const nothing = pickedNone ? t("panel.ungrouped-empty") : load.phase === "no-session" ? t("panel.no-session") : load.phase === "failed" ? failureWord(t, load.failure) : noRecord ? t("panel.no-record") : reading !== null && everySourceIs(reading, "unusable") ? t("panel.unreadable") : null;
 		const legacy = reading !== null ? legacyNoticeWords(t, reading) : null;
@@ -25894,11 +25852,7 @@ var SuperworkerUI = (function(exports) {
 			jump,
 			nodeConfigs,
 			onInspectNode: openInspectorNode,
-			port,
-			sessionId: sessionId ?? "",
-			workspaceRoot,
-			host,
-			onNote: setNote
+			inspector
 		}), import_react.createElement(NotesPane, {
 			active: effectiveTab === "notes",
 			noNodes,

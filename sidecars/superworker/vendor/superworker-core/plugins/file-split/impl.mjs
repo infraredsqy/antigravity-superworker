@@ -11,6 +11,13 @@
  * bytes, every threshold is a number. Whether a big file is *worth* splitting is the sw-split
  * node's own judgement, made with the veto exit in hand.
  *
+ * **The named exports are this plugin's public face — an export is a contract.** The suite
+ * (`tests/plugin-file-split.test.ts`) pins the pure decisions and the memory's record IO through
+ * them (`pickCandidates`, `regrown`, `readVetos` / `writeVetos`, `fineValues`, `touchedSince`,
+ * `worktreeOf`, `targetOf`, `excluded`, `countLines`, `binaryFile`, and the factory defaults),
+ * so reshaping or removing one is a red test, not a silent drift; the gate itself (`offer`)
+ * composes exactly these pieces and is pinned through the close it serves.
+ *
  * The knobs `file_split` / `split_line_threshold` are declared in `plugin.json`; the fine-grained
  * values are deliberately not declared — see `fineValues`. This file spawns `git` (never a shell,
  * `windowsHide`) because the changed-file facts live in the working tree, not in the records, and
@@ -43,9 +50,6 @@ export const DEFAULT_EXCLUDE_EXTS = Object.freeze([
   '.json', '.jsonc', '.json5', '.lock', '.yml', '.yaml', '.toml', '.ini', '.cfg', '.conf',
   '.csv', '.tsv', '.xml', '.svg', '.html', '.htm',
 ]);
-
-/** How many split nodes one close may insert at most. */
-export const DEFAULT_MAX_PER_CLOSE = 1;
 
 /**
  * How much a vetoed file must grow past its snapshot before it may trigger again. Two doors, and
@@ -116,7 +120,7 @@ function intOf(value, min) {
 }
 
 /**
- * The fine-grained values (the exclusion lists, the per-close cap, the two regrow doors), read only
+ * The fine-grained values (the exclusion lists, the two regrow doors), read only
  * from the project settings document (`ctx.base.projectSettings`, i.e. `.superworker/config.json`):
  * they are deliberately not declared knobs — they must not appear in the settings pane, only in the
  * file — so there is no chain, and an ill-shaped value reads as the factory default, never as an
@@ -126,7 +130,6 @@ export function fineValues(settings) {
   const out = {
     dirs: [...DEFAULT_EXCLUDE_DIRS],
     exts: [...DEFAULT_EXCLUDE_EXTS],
-    maxPerClose: DEFAULT_MAX_PER_CLOSE,
     regrowLines: DEFAULT_REGROW_LINES,
     regrowRatio: DEFAULT_REGROW_RATIO,
   };
@@ -136,8 +139,6 @@ export function fineValues(settings) {
   if (dirs !== null) out.dirs = dirs;
   const exts = listOf(data.split_exclude_ext);
   if (exts !== null) out.exts = exts;
-  const max = intOf(data.split_max_per_close, 1);
-  if (max !== null) out.maxPerClose = max;
   const regrowLines = intOf(data.split_regrow_lines, 0);
   if (regrowLines !== null) out.regrowLines = regrowLines;
   const ratio = typeof data.split_regrow_ratio === 'number' && Number.isFinite(data.split_regrow_ratio) && data.split_regrow_ratio >= 0
@@ -331,7 +332,7 @@ export function regrown(memory, file, lines, fine) {
 
 // ── The pick: which files cross, and which of them this close may name ───────
 
-/** The candidates one close offers: through the filter, at the line, past their veto — heaviest first, at most `maxPerClose`. A pure function over the caller's facts, so a rehearsal and a real close pick the same files; a `null` count means unreadable as text, never a candidate. */
+/** The candidates one close offers: through the filter, at the line, past their veto, heaviest first. A pure function over the caller's facts, so a rehearsal and a real close pick the same files; a `null` count means unreadable as text, never a candidate. The door contract lands one node per offer, so the caller offers the table's head — there is no per-close knob to widen it with. */
 export function pickCandidates(changed, options) {
   const { threshold, fine, memory, countOf } = options;
   const rows = [];
@@ -343,7 +344,7 @@ export function pickCandidates(changed, options) {
     rows.push({ file, lines });
   }
   rows.sort((a, b) => b.lines - a.lines || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
-  return rows.slice(0, Math.max(1, fine.maxPerClose));
+  return rows;
 }
 
 /** The line count of one project file, or `null` when it cannot be read as text (binary counts as unreadable). */
@@ -489,7 +490,7 @@ export async function offer(ctx) {
   const row = picked[0];
   if (row === undefined) return null;
   // One offer per close, the heaviest candidate: the door contract lands one node per offer, so the
-  // per-close cap is a ceiling to pick inside, never an amplifier.
+  // head of the picked table is the whole offer.
   return {
     title: `Split: ${row.file} (${row.lines} lines)`,
     identity: IDENTITY,

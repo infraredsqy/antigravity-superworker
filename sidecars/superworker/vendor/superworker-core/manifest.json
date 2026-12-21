@@ -4,13 +4,13 @@
   "files": [
     {
       "path": "dist/index.d.mts",
-      "bytes": 169294,
-      "sha256": "7f6da8344964e9addb1a8f95d6a3a2df2a5ce0962f5be4e920c14f461f6a2a6c"
+      "bytes": 174954,
+      "sha256": "1d992ceadf70d8351222666fd773340c778687140949abf31ca33f8fd9debfa5"
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 742513,
-      "sha256": "3f225fc3559dc496fef59e31eae45d6e9690f45c781a6748e75bf12b7c6923c8"
+      "bytes": 759477,
+      "sha256": "21446cc55bba0ac845955632098b1c3b2ffaef040b5da75fb1cc56f8087dbc82"
     },
     {
       "path": "dist/merge-ledger.mjs",
@@ -69,13 +69,13 @@
     },
     {
       "path": "plugins/file-split/docs/design.md",
-      "bytes": 6813,
-      "sha256": "1795889c7aa50453dbaa6716f9e535d44e6fba1dd9a9175913182f6494a9e9f2"
+      "bytes": 6781,
+      "sha256": "74980e4c2f0164b93bc0b67208e32a672229a260d6361755fb3c59b0bb61cd26"
     },
     {
       "path": "plugins/file-split/impl.mjs",
-      "bytes": 28064,
-      "sha256": "9df2791db0dea9b4d29a8a2253f19b4b8d71df0912957789f471fd45cac83202"
+      "bytes": 28416,
+      "sha256": "e99a786625e011e4c18784be0220d8787cb10e37931c16d227e61a1b3f0aa705"
     },
     {
       "path": "plugins/file-split/plugin.json",
@@ -129,8 +129,8 @@
     },
     {
       "path": "plugins/instruction/tools/commands.mjs",
-      "bytes": 27087,
-      "sha256": "7b54d6d7a20fa1d7f4f248aa23d3a5905b3bd00eb8cbb1ac3f7e23721a8e4e42"
+      "bytes": 27102,
+      "sha256": "66f37f40cfe750184ce5c32df98f4ce1af77f27475b02ccc01d824ba35ea38ca"
     },
     {
       "path": "plugins/instruction/tools/storage.mjs",
@@ -144,8 +144,8 @@
     },
     {
       "path": "plugins/issue/impl.mjs",
-      "bytes": 21073,
-      "sha256": "f03b7393a3c203dd083ca38236ea2ebed49d61aa81f40340b55be52b453c4346"
+      "bytes": 19102,
+      "sha256": "c2491c4512bb93cb333ddef46cb2f9d4edf3eacfaf47f89ea64380fe6ccc2eff"
     },
     {
       "path": "plugins/issue/plugin.json",
@@ -234,13 +234,13 @@
     },
     {
       "path": "plugins/issue/tools/commands.mjs",
-      "bytes": 42967,
-      "sha256": "ddc06bd5e162b2eb720d656e98d9ae1dbfe6bd80126fdd57d4219e33a293e6b5"
+      "bytes": 43174,
+      "sha256": "b62373cb75450e6cd55f6061afca4d07f8ef18f1db61176bd731a1ee05bd52c9"
     },
     {
       "path": "plugins/issue/tools/storage.mjs",
-      "bytes": 9359,
-      "sha256": "83e11087fccc00452b4b2195c3d1badbb943d647f81941925a6470c0d9e066c6"
+      "bytes": 9778,
+      "sha256": "0abac6e79c74bcb53600b5a3bd6367416fa804e0d97d6e2ee402cc58be2b121f"
     },
     {
       "path": "plugins/pipeline/AGENTS.md",
@@ -504,8 +504,8 @@
     },
     {
       "path": "plugins/review/impl.mjs",
-      "bytes": 14951,
-      "sha256": "e6a818e71c7bb50d01a211a243d5e07f297f3e8af37e3dce8c3c277562337ac1"
+      "bytes": 14962,
+      "sha256": "33ee022b29dd16aa5d1b228b7605b7f0ab75f5f27dd61e15eac932b8ccfe7451"
     },
     {
       "path": "plugins/review/plugin.json",
@@ -535,7 +535,7 @@
     {
       "path": "plugins/spark/impl.mjs",
       "bytes": 1099,
-      "sha256": "0cc55f72a1bd07ad708da0b453f95123f5da7bab1e994f856248f9a6a6015d17"
+      "sha256": "2d1102d67765c3e46a97706bb06d0d4049dafabdb6f79be0206d0e2d2d7a0fb3"
     },
     {
       "path": "plugins/spark/plugin.json",
@@ -544,8 +544,8 @@
     },
     {
       "path": "plugins/spark/tools/commands.mjs",
-      "bytes": 17844,
-      "sha256": "f37baa7e39edfb3efb4c80a60e7029283e2217a6aff78bb202dc461ac0f9d7c5"
+      "bytes": 17216,
+      "sha256": "2b7db9982de386af8b20e3d3cc1c13b3b119304cd2ec44712926b0d985fbd562"
     },
     {
       "path": "plugins/spark/tools/storage.mjs",
@@ -564,8 +564,8 @@
     },
     {
       "path": "plugins/test-audit/impl.mjs",
-      "bytes": 16106,
-      "sha256": "a02c6e5d687a3f174450f7b35f79bebff05508d4587c1a3cf54b82cf89436fb0"
+      "bytes": 14806,
+      "sha256": "670f1a2018a23fc3f7671086509ab1c1722ed45748826f7ccbe11c806899202e"
     },
     {
       "path": "plugins/test-audit/plugin.json",
