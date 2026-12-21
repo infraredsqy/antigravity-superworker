@@ -227,7 +227,7 @@ async function startSdkUi(gateway) {
     data !== null && typeof data === 'object' && data.body !== null && typeof data.body === 'object' ? data.body : (data ?? {}),
   )
   const jsonAnswer = (answer) => new Response(answer.body, { contentType: answer.contentType, status: answer.status })
-  for (const path of ['/api/ui/frame', '/api/ui/version', '/api/ui/workspaces', '/api/ui/sessions', '/api/ui/events', '/api/ui/prefs', '/api/ui/config', '/api/ui/health']) {
+  for (const path of ['/api/ui/frame', '/api/ui/version', '/api/ui/workspaces', '/api/ui/sessions', '/api/ui/events', '/api/ui/changes', '/api/ui/prefs', '/api/ui/config', '/api/ui/health']) {
     app.api(path, async (data) => jsonAnswer(await gateway.handle('GET', path, paramsOf(data), '', undefined)), 'GET')
   }
   for (const path of ['/api/ui/prefs', '/api/ui/config', '/api/ui/preset', '/api/ui/instruction', '/api/ui/spark', '/api/ui/open', '/api/ui/conduct']) {
@@ -300,11 +300,17 @@ async function main() {
     return doors.setInbound(inboundEnabled)
   }
 
+  let gateway = null
   const shutdown = async (code = 0) => {
     if (shuttingDown) return
     shuttingDown = true
     doors.markShuttingDown()
     server.close()
+    try {
+      gateway?.dispose()
+    } catch {
+      /* watchers already closed */
+    }
     try {
       await conduct.dispose()
     } catch {
@@ -335,6 +341,12 @@ async function main() {
     readProjectRecords: engine.readProjectRecords,
     startedAtMs,
     shutdown: () => shutdown(0),
+    onChange: (kind, target) => {
+      if (!gateway) return
+      if (kind === 'sessions') gateway.stirSessions()
+      else if (kind === 'workspaces') gateway.stirWorkspaces()
+      else if (kind === 'root') gateway.stirRoot(target)
+    },
   })
   serve(server, handle)
 
@@ -382,7 +394,7 @@ async function main() {
   // The native Web UI: the host's road when it asks for it (`ANTIGRAVITY_SIDECAR_WEB_PORT`),
   // the zero-dependency loopback road when it cannot — the control plane above keeps its own
   // port, token and discovery file either way.
-  const gateway = uiGatewayOf(config, registry, executor, conduct, modelsCatalogOf, async (field, value) => {
+  gateway = uiGatewayOf(config, registry, executor, conduct, modelsCatalogOf, async (field, value) => {
     if (field === 'inboundDoor') await setInboundDoor(value !== false)
   })
   if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {

@@ -8,9 +8,11 @@
  * `transcript.jsonl` log, only while the Overview tab watches session ids) — then mounts the panel from the vendored artifact. Nothing here redraws the
  * panel or re-reads the records: the panel is the record's face, this shell is only its road in.
  *
- * Change awareness rides the backend's directory fingerprint: `watch` pushes the first frame at
- * once, then polls the one cheap version number and refetches a full frame only when the record
- * tree actually moved. No push channel is fabricated, no live stream is invented.
+ * Change awareness rides the backend's reactive `fs.watch` hub (`ui-changes.mjs`) over one bounded
+ * long-poll channel (`/api/ui/changes`): `watch` pushes the first frame at once, then holds one
+ * request until `.superworker/`, watched `transcript.jsonl`, `~/.gemini/config/projects/`, or the
+ * backend's conservative session-state check reports a change (or the 25s hold expires). No SSE or
+ * WebSocket is fabricated, and no parallel timers poll disk trees.
  */
 ;(function () {
   'use strict'
@@ -20,10 +22,8 @@
 
   /** The pseudo session id this seat carries: the sidecar road has no conversation of its own. */
   var SESSION_ID = 'antigravity'
-  var VERSION_POLL_MS = 1500
-  var SESSIONS_REFRESH_MS = 4500
-  var EVENTS_POLL_MS = 2000
-  var WORKSPACES_POLL_MS = 5000
+  var CHANGES_TIMEOUT_MS = 25000
+  var CHANGES_RETRY_MS = 2000
 
   var sidecarFetch = window.sidecar && typeof window.sidecar.fetch === 'function'
     ? function (path, init) { return window.sidecar.fetch(path, init) }
@@ -111,23 +111,169 @@
     }
   }
 
-  function sleep(ms) {
-    return new Promise(function (resolvePromise) { setTimeout(resolvePromise, ms) })
-  }
+  /* ---- single bounded long-poll change channel (/api/ui/changes) ---- */
+
+  var changesHub = (function () {
+    var activeRoot = ''
+    var rootHandler = null
+    var watchedIds = []
+    var eventsHandler = null
+    var workspacesHandler = null
+    var cursor = { frame: null, sessions: null, workspaces: null, events: {} }
+    var generation = 0
+    var activeAbort = null
+    var retryTimer = null
+    var running = false
+
+    function hasInterest() {
+      return workspacesHandler !== null || rootHandler !== null || watchedIds.length > 0
+    }
+
+    function cancelPending() {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+      }
+      if (activeAbort !== null) {
+        try { activeAbort.abort() } catch (_err) { /* ignore */ }
+        activeAbort = null
+      }
+    }
+
+    function buildQuery() {
+      var parts = ['timeoutMs=' + encodeURIComponent(String(CHANGES_TIMEOUT_MS))]
+      if (activeRoot.length > 0) parts.push('root=' + encodeURIComponent(activeRoot))
+      if (watchedIds.length > 0) parts.push('watched=' + encodeURIComponent(watchedIds.join(',')))
+      if (cursor.frame !== null) parts.push('frame=' + encodeURIComponent(String(cursor.frame)))
+      if (cursor.sessions !== null) parts.push('sessions=' + encodeURIComponent(String(cursor.sessions)))
+      if (cursor.workspaces !== null) parts.push('workspaces=' + encodeURIComponent(String(cursor.workspaces)))
+      var eventParts = []
+      watchedIds.forEach(function (id) {
+        if (Object.prototype.hasOwnProperty.call(cursor.events, id)) {
+          eventParts.push(id + ':' + String(cursor.events[id]))
+        }
+      })
+      if (eventParts.length > 0) parts.push('events=' + encodeURIComponent(eventParts.join(',')))
+      return '/api/ui/changes?' + parts.join('&')
+    }
+
+    function applyCursor(nextCursor, reqRoot, reqWatched) {
+      if (!nextCursor || typeof nextCursor !== 'object') return
+      if (reqRoot === activeRoot && typeof nextCursor.frame === 'number') {
+        cursor.frame = nextCursor.frame
+      }
+      if (typeof nextCursor.sessions === 'number') cursor.sessions = nextCursor.sessions
+      if (typeof nextCursor.workspaces === 'number') cursor.workspaces = nextCursor.workspaces
+      if (nextCursor.events && typeof nextCursor.events === 'object') {
+        reqWatched.forEach(function (id) {
+          if (watchedIds.indexOf(id) !== -1 && typeof nextCursor.events[id] === 'number') {
+            cursor.events[id] = nextCursor.events[id]
+          }
+        })
+      }
+    }
+
+    function scheduleRetry(gen) {
+      if (gen !== generation || !hasInterest()) return
+      if (retryTimer !== null) clearTimeout(retryTimer)
+      retryTimer = setTimeout(function () {
+        retryTimer = null
+        if (gen !== generation || !hasInterest()) return
+        loop(gen)
+      }, CHANGES_RETRY_MS)
+    }
+
+    function loop(gen) {
+      if (gen !== generation || !hasInterest()) {
+        running = false
+        return
+      }
+      running = true
+      var reqRoot = activeRoot
+      var reqWatched = watchedIds.slice()
+      var query = buildQuery()
+      var abort = typeof AbortController === 'function' ? new AbortController() : null
+      activeAbort = abort
+      var init = abort ? { signal: abort.signal } : undefined
+      callApi(query, init).then(
+        function (answer) {
+          if (activeAbort === abort) activeAbort = null
+          if (gen !== generation || !hasInterest()) return
+          var prevQuery = query
+          applyCursor(answer.cursor, reqRoot, reqWatched)
+          var changed = answer.changed && typeof answer.changed === 'object' ? answer.changed : {}
+          var workspacesChanged = changed.workspaces === true
+          var sessionsChanged = changed.sessions === true
+          var frameChanged = changed.frame === true && reqRoot === activeRoot
+          var eventIds = Array.isArray(changed.events) ? changed.events : []
+          if (workspacesChanged && workspacesHandler) workspacesHandler()
+          if ((frameChanged || sessionsChanged) && rootHandler) {
+            rootHandler(frameChanged, sessionsChanged)
+          }
+          if (eventIds.length > 0 && eventsHandler) {
+            eventsHandler(eventIds)
+          }
+          if (answer.timeout !== true && buildQuery() === prevQuery) {
+            scheduleRetry(gen)
+            return
+          }
+          loop(gen)
+        },
+        function () {
+          if (activeAbort === abort) activeAbort = null
+          scheduleRetry(gen)
+        },
+      )
+    }
+
+    function kick() {
+      generation += 1
+      cancelPending()
+      if (!hasInterest()) {
+        running = false
+        return
+      }
+      loop(generation)
+    }
+
+    return {
+      enableWorkspaces: function (handler) {
+        workspacesHandler = handler
+        kick()
+      },
+      setRoot: function (root, handler) {
+        var nextRoot = typeof root === 'string' ? root : ''
+        if (nextRoot !== activeRoot) cursor.frame = null
+        activeRoot = nextRoot
+        rootHandler = handler
+        kick()
+      },
+      setWatched: function (ids, handler) {
+        var next = Array.isArray(ids) ? ids.slice() : []
+        var nextEvents = {}
+        next.forEach(function (id) {
+          if (Object.prototype.hasOwnProperty.call(cursor.events, id)) {
+            nextEvents[id] = cursor.events[id]
+          }
+        })
+        cursor.events = nextEvents
+        watchedIds = next
+        eventsHandler = handler
+        kick()
+      },
+      isRunning: function () { return running },
+    }
+  })()
 
   var port = {
     source: 'carrier',
     watch: function (_sessionId, workspaceRoot, onFrame) {
       var live = true
-      var lastVersion = null
       var lastFrame = null
-      var lastSessionsAt = 0
       var push = function () {
-        lastSessionsAt = Date.now()
         return Promise.all([refreshSessions(), fetchFrame(workspaceRoot)]).then(
           function (results) {
             var answer = results[1]
-            lastVersion = answer.version
             lastFrame = answer.frame
             if (live) onFrame(answer.frame)
           },
@@ -136,25 +282,43 @@
           },
         )
       }
-      push()
-      ;(function poll() {
-        sleep(VERSION_POLL_MS).then(function () {
-          if (!live) return
-          return callApi('/api/ui/version?root=' + encodeURIComponent(workspaceRoot)).then(function (answer) {
-            if (!live) return
-            if (answer.version !== lastVersion) return push()
-            if (Date.now() - lastSessionsAt < SESSIONS_REFRESH_MS) return
-            lastSessionsAt = Date.now()
-            return refreshSessions().then(function (changed) {
-              if (!changed || !live || lastFrame === null) return
+      var reloadFrame = function () {
+        return fetchFrame(workspaceRoot).then(
+          function (answer) {
+            lastFrame = answer.frame
+            if (live) onFrame(answer.frame)
+          },
+          function () {
+            if (live && lastFrame !== null) {
               var refreshed = Object.assign({}, lastFrame, { at: Date.now() })
               lastFrame = refreshed
               onFrame(refreshed)
-            })
-          }).catch(function () { /* a missed beat keeps the last frame on screen */ }).then(poll)
-        })
-      })()
-      return function () { live = false }
+            }
+          },
+        )
+      }
+      push()
+      changesHub.setRoot(workspaceRoot, function (frameChanged, sessionsChanged) {
+        if (!live) return
+        if (frameChanged && sessionsChanged) {
+          push()
+          return
+        }
+        if (frameChanged) {
+          reloadFrame()
+          return
+        }
+        if (sessionsChanged) {
+          refreshSessions().then(function (changed) {
+            if (!changed || !live) return
+            reloadFrame()
+          })
+        }
+      })
+      return function () {
+        live = false
+        changesHub.setRoot('', null)
+      }
     },
     read: function (_sessionId, workspaceRoot) {
       return fetchFrame(workspaceRoot).then(function (answer) {
@@ -498,7 +662,7 @@
       }).catch(function () { /* an absent list keeps the last one; the selector hides itself */ })
     }
     refresh()
-    setInterval(refresh, WORKSPACES_POLL_MS)
+    changesHub.enableWorkspaces(refresh)
 
     return {
       subscribe: function (listener) {
@@ -509,7 +673,7 @@
     }
   }
 
-  /* ---- the session event windows: polled on demand from /api/ui/events ---- */
+  /* ---- the session event windows: loaded on demand and woken by /api/ui/changes ---- */
 
   function sessionWindowsSource() {
     var EMPTY_LIVE = Object.freeze({})
@@ -518,7 +682,6 @@
     var sigs = {}
     var watched = []
     var inFlight = {}
-    var timer = null
     var generation = 0
 
     var publish = function (next) {
@@ -555,23 +718,11 @@
       )
     }
 
-    var stopTimer = function () {
-      if (timer !== null) {
-        clearTimeout(timer)
-        timer = null
-      }
-    }
-
-    var schedulePoll = function () {
-      stopTimer()
-      if (watched.length === 0) return
+    var onEventsChanged = function (ids) {
       var gen = generation
-      timer = setTimeout(function () {
-        timer = null
-        if (gen !== generation || watched.length === 0) return
-        watched.forEach(function (id) { fetchOne(id, gen) })
-        schedulePoll()
-      }, EVENTS_POLL_MS)
+      ids.forEach(function (id) {
+        if (watched.indexOf(id) !== -1) fetchOne(id, gen)
+      })
     }
 
     return {
@@ -611,12 +762,12 @@
         if (dropped) publish(nextMap)
 
         if (watched.length === 0) {
-          stopTimer()
+          changesHub.setWatched([], null)
           return
         }
         var gen = generation
         watched.forEach(function (id) { fetchOne(id, gen) })
-        schedulePoll()
+        changesHub.setWatched(watched, onEventsChanged)
       },
     }
   }

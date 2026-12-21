@@ -193,6 +193,8 @@ export function createRequestHandler(ctx) {
     return { ok: true, project: projectPath }
   }
 
+  const notify = typeof ctx.onChange === 'function' ? ctx.onChange : () => {}
+
   async function sessionOf(body) {
     return typeof body.sessionId === 'string' ? registry.getSession(body.sessionId) : undefined
   }
@@ -214,6 +216,8 @@ export function createRequestHandler(ctx) {
       if (notice === null) return fail(400, 'invalid_json')
       if (notice === undefined) return fail(400, 'invalid_body')
       const answer = await ctx.conduct.stopNotice(notice)
+      notify('sessions')
+      notify('root')
       return ok({ ...answer })
     }
 
@@ -236,6 +240,11 @@ export function createRequestHandler(ctx) {
         ...(request.model === undefined ? {} : { model: request.model }),
         ...(request.host === undefined ? {} : { host: request.host }),
       })
+      if (conductVerb !== 'plan') {
+        notify('root', request.root)
+        notify('sessions')
+        notify('workspaces')
+      }
       return answer.ok === false ? conductFail(answer) : ok({ ...answer })
     }
 
@@ -301,6 +310,7 @@ export function createRequestHandler(ctx) {
         if (!info?.isDirectory()) return refuse('path_not_a_directory')
         const entry = registry.registerProject(target)
         await registry.saveProjects()
+        notify('workspaces')
         return ok({ project: entry })
       }
 
@@ -329,6 +339,9 @@ export function createRequestHandler(ctx) {
         if (typeof body.prompt === 'string') session.lastPrompt = body.prompt
         registry.putSession(session)
         await registry.saveSessions()
+        notify('sessions')
+        notify('workspaces')
+        notify('root', project)
         return ok({ session })
       }
 
@@ -342,6 +355,7 @@ export function createRequestHandler(ctx) {
         if (typeof body.prompt === 'string') session.lastPrompt = body.prompt
         session.updatedAt = nowSeconds()
         await registry.saveSessions()
+        notify('sessions')
         return ok({ session })
       }
 
@@ -357,6 +371,7 @@ export function createRequestHandler(ctx) {
           session.state = result.state
           session.updatedAt = nowSeconds()
           await registry.saveSessions()
+          notify('sessions')
         }
         return ok({ session })
       }
@@ -370,6 +385,7 @@ export function createRequestHandler(ctx) {
         session.state = isSessionState(result.state) && result.state !== 'unknown' ? result.state : 'stopped'
         session.updatedAt = nowSeconds()
         await registry.saveSessions()
+        notify('sessions')
         return ok({ session })
       }
 

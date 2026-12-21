@@ -11,6 +11,7 @@ import { createRecordReader } from './ui-reading.mjs'
 import { createWordsFace } from './ui-words.mjs'
 import { createSessionDoors } from './ui-doors.mjs'
 import { createTranscriptReader } from './ui-transcript.mjs'
+import { createUiChanges } from './ui-changes.mjs'
 import { hostsProbe as defaultHostsProbe } from './hosts-probe.mjs'
 import { THEME_STYLESHEET } from './ui-theme.mjs'
 
@@ -219,7 +220,7 @@ export function aliveIdsOfLsConversations(entries) {
   return [...ids]
 }
 
-export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, appDataDir, packageRoot, agProjectsDir, listConversations, aliveOf, readEvents, readSubagents, readTranscriptMtime, modelsCatalogOf, hostsProbe: injectedHostsProbe, onPrefWrite }) {
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, appDataDir, packageRoot, agProjectsDir, listConversations, aliveOf, readEvents, readSubagents, readTranscriptMtime, modelsCatalogOf, hostsProbe: injectedHostsProbe, onPrefWrite, changesOptions }) {
   const activeHostsProbe = injectedHostsProbe ?? defaultHostsProbe
   const projectsDir = agProjectsDir !== undefined
     ? agProjectsDir
@@ -271,7 +272,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
 
   const writeRootOf = (body) => (typeof body.root === 'string' && body.root.length > 0 ? body.root : null)
 
-  async function sessionsAnswer() {
+  async function sessionsPayload() {
     const byId = {}
     const ids = []
     const ensureRow = (id) => {
@@ -378,7 +379,21 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         byId[child.id] = row
       }
     }
-    return ok({ sessions: { ids, byId } })
+    return { ids, byId }
+  }
+
+  const changes = createUiChanges({
+    projectsDir,
+    appDataDir,
+    homeDir,
+    readSessionsSnapshot: sessionsPayload,
+    ...(changesOptions && typeof changesOptions === 'object' ? changesOptions : {}),
+  })
+
+  async function sessionsAnswer() {
+    const sessions = await sessionsPayload()
+    changes.seedSessions(sessions)
+    return ok({ sessions })
   }
 
   async function workspacesAnswer() {
@@ -471,6 +486,21 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         return ok({ id, events: Array.isArray(events) ? events : [] })
       }
 
+      case '/api/ui/changes': {
+        if (method !== 'GET') return fail(405, 'method_not_allowed')
+        const getParam = (key) => (typeof search?.get === 'function' ? (search.get(key) ?? undefined) : undefined)
+        const result = await changes.waitForChanges({
+          root: getParam('root') ?? '',
+          watched: getParam('watched') ?? '',
+          frame: getParam('frame'),
+          sessions: getParam('sessions'),
+          workspaces: getParam('workspaces'),
+          events: getParam('events'),
+          timeoutMs: getParam('timeoutMs'),
+        })
+        return ok(result)
+      }
+
       case '/api/ui/prefs': {
         if (method === 'GET') {
           const doc = await prefsDoc()
@@ -522,6 +552,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           : body.action === 'set'
             ? await words.setConfig(root, layer, scope, body.key, body.value)
             : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        changes.stirRoot(root)
         return outcomeOf(outcome)
       }
 
@@ -538,6 +569,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         const outcome = body.action === 'dismiss'
           ? await words.dismissPluginEvent(root, body.cycle, body.plugin)
           : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        changes.stirRoot(root)
         return outcomeOf(outcome)
       }
 
@@ -554,6 +586,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
             : body.action === 'backfill'
               ? await words.backfillProjectPreset(root, body.preset)
               : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        changes.stirRoot(root)
         return outcomeOf(outcome)
       }
 
@@ -566,6 +599,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           : ['archive', 'revive', 'remove'].includes(body.action)
             ? await words.instructionWrite(root, body.action, body.id)
             : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        changes.stirRoot(root)
         return outcomeOf(outcome)
       }
 
@@ -580,6 +614,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
             : body.action === 'done'
               ? await words.sparkDone(root, body.id)
               : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        changes.stirRoot(root)
         return outcomeOf(outcome)
       }
 
@@ -624,6 +659,9 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           : ['route', 'conduct', 'migration', 'unassigned'].includes(body.kind)
             ? await doors.consult(root, body.kind)
             : { ok: false, code: 'arg-not-allowed', detail: 'kind' }
+        changes.stirRoot(root)
+        changes.stirSessions()
+        changes.stirWorkspaces()
         return outcomeOf(outcome)
       }
 
@@ -652,6 +690,11 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
               : body.action === 'resume'
                 ? await conduct.resume(named)
               : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+        if (body.action !== 'plan') {
+          changes.stirRoot(root)
+          changes.stirSessions()
+          changes.stirWorkspaces()
+        }
         return outcomeOf(outcome)
       }
 
@@ -668,6 +711,11 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
   return {
     /** The pages this face serves, aux pane first (the sidecar's declared views). */
     pages: UI_PAGES,
+
+    stirRoot: (root) => changes.stirRoot(root),
+    stirSessions: () => changes.stirSessions(),
+    stirWorkspaces: () => changes.stirWorkspaces(),
+    dispose: () => changes.dispose(),
 
     /** One request in, one answer out — the shape both the standalone server and the SDK adapter drive. */
     async handle(method, pathname, search, bodyText, headers) {

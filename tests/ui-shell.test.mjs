@@ -186,6 +186,9 @@ function defaultShellFetch({ prefsDoc = {}, prefsRevision = 1, workspacesItems =
       const answer = routes[key]
       return typeof answer === 'function' ? answer(path, init) : Promise.resolve(answer)
     }
+    if (path === '/api/ui/changes' || path.startsWith('/api/ui/changes?')) {
+      return new Promise(() => {})
+    }
     return jsonResponse(404, { ok: false, error: 'not_found' })
   }
 }
@@ -519,7 +522,7 @@ test('port.watch awaits /api/ui/sessions before delivering frame so knownSession
     fetchImpl: defaultShellFetch({
       prefsRevision: 0,
       routes: {
-        '/api/ui/frame': jsonResponse(200, {
+        '/api/ui/frame': () => jsonResponse(200, {
           ok: true,
           version: 'v1',
           frame: { workspaceRoot: 'c:/Users/demo/dsh-superworker', at: 1, reading: { state: 'records' }, sessions: { notes: {} } },
@@ -587,7 +590,7 @@ test('boot keeps one sessions channel: firing the poll intervals never re-fetche
   assert.equal(sessionsCalls, afterMount, 'no poll interval re-fetches the sessions endpoint beside the watch channel')
 })
 
-test('port.watch refreshes /api/ui/sessions on unchanged version and re-emits frame when session state flips', async (t) => {
+test('port.watch wakes via /api/ui/changes when session state flips and re-emits frame', async (t) => {
   let fakeNow = 1_000_000
   const origNow = Date.now
   Date.now = () => fakeNow
@@ -595,18 +598,33 @@ test('port.watch refreshes /api/ui/sessions on unchanged version and re-emits fr
 
   let sessionsCalls = 0
   let running = true
+  let pendingChange = null
   const delivered = []
   const sandbox = await mountShellSandbox(t, {
-    fastTimers: true,
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     fetchImpl: defaultShellFetch({
       prefsRevision: 0,
       routes: {
-        '/api/ui/version': jsonResponse(200, { ok: true, version: 'v1' }),
-        '/api/ui/frame': jsonResponse(200, {
+        '/api/ui/changes': (path) => {
+          if (path.includes('root=') && !path.includes('frame=')) {
+            return jsonResponse(200, {
+              ok: true,
+              timeout: false,
+              cursor: { frame: 1, sessions: 1, workspaces: 1, events: {} },
+              changed: { frame: false, sessions: false, workspaces: false, events: [] },
+            })
+          }
+          return new Promise((resolve) => {
+            pendingChange = (payload) => resolve({
+              status: 200,
+              text: () => Promise.resolve(JSON.stringify(payload)),
+            })
+          })
+        },
+        '/api/ui/frame': () => jsonResponse(200, {
           ok: true,
           version: 'v1',
-          frame: { workspaceRoot: 'c:/Users/demo/dsh-superworker', at: 1, reading: { state: 'records' }, sessions: { notes: {} } },
+          frame: { workspaceRoot: 'c:/Users/demo/dsh-superworker', at: fakeNow, reading: { state: 'records' }, sessions: { notes: {} } },
         }),
         '/api/ui/sessions': () => {
           sessionsCalls += 1
@@ -627,37 +645,69 @@ test('port.watch refreshes /api/ui/sessions on unchanged version and re-emits fr
     delivered.push(frame)
   })
   t.after(stopWatch)
-  await flushMicrotasks(12)
+  await flushMicrotasks(16)
   assert.equal(delivered.length, 1, 'initial frame delivered once')
+  assert.equal(typeof pendingChange, 'function', 'single long-poll channel is waiting')
   const callsAfterInitial = sessionsCalls
 
-  // Advance past SESSIONS_REFRESH_MS while running is unchanged: refreshes once, no extra frame emitted.
+  // Unchanged heartbeat: no extra sessions fetch, no extra frame emitted.
   fakeNow += 5000
-  await new Promise((resolve) => globalThis.setTimeout(resolve, 25))
-  await flushMicrotasks(12)
-  assert.ok(sessionsCalls > callsAfterInitial, 'watch poll refreshed /api/ui/sessions on unchanged version')
-  assert.equal(delivered.length, 1, 'unchanged sessions do not re-emit frame')
+  const heartbeat = pendingChange
+  pendingChange = null
+  heartbeat({
+    ok: true,
+    timeout: true,
+    cursor: { frame: 1, sessions: 1, workspaces: 1, events: {} },
+    changed: { frame: false, sessions: false, workspaces: false, events: [] },
+  })
+  await flushMicrotasks(16)
+  assert.equal(sessionsCalls, callsAfterInitial, 'unchanged heartbeat does not re-fetch /api/ui/sessions')
+  assert.equal(delivered.length, 1, 'unchanged heartbeat does not re-emit frame')
 
-  // Flip running state and advance again: re-emits frame with fresh `at`.
+  // Flip running state and wake via changed.sessions: refreshes sessions and re-emits frame with fresh `at`.
   running = false
   fakeNow += 5000
-  await new Promise((resolve) => globalThis.setTimeout(resolve, 25))
-  await flushMicrotasks(12)
+  const wake = pendingChange
+  pendingChange = null
+  wake({
+    ok: true,
+    timeout: false,
+    cursor: { frame: 1, sessions: 2, workspaces: 1, events: {} },
+    changed: { frame: false, sessions: true, workspaces: false, events: [] },
+  })
+  await flushMicrotasks(16)
+  assert.equal(sessionsCalls, callsAfterInitial + 1)
   assert.equal(delivered.length, 2, 'changed sessions re-emit frame')
   assert.equal(sandbox.mounted.sessions.byId['conv-1'].running, false)
   assert.ok(delivered[1].at > delivered[0].at, 'refreshed frame advances `at` so React recomputes overview')
 })
 
-test('sessionWindowsSource polls /api/ui/events only while watched, publishes on change, and clears on unwatch', async (t) => {
+test('sessionWindowsSource fetches /api/ui/events on watch, refreshes on /api/ui/changes wake, and clears on unwatch', async (t) => {
   let step = 0
   let eventCalls = 0
   let notifications = 0
+  let pendingChange = null
   const sandbox = await mountShellSandbox(t, {
-    fastTimers: true,
     getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
     fetchImpl: defaultShellFetch({
       prefsRevision: 0,
       routes: {
+        '/api/ui/changes': (path) => {
+          if (path.includes('watched=conv-1') && !path.includes('events=')) {
+            return jsonResponse(200, {
+              ok: true,
+              timeout: false,
+              cursor: { frame: 0, sessions: 1, workspaces: 1, events: { 'conv-1': 1 } },
+              changed: { frame: false, sessions: false, workspaces: false, events: [] },
+            })
+          }
+          return new Promise((resolve) => {
+            pendingChange = (payload) => resolve({
+              status: 200,
+              text: () => Promise.resolve(JSON.stringify(payload)),
+            })
+          })
+        },
         '/api/ui/events': (path) => {
           eventCalls += 1
           assert.match(path, /id=conv-1/)
@@ -681,16 +731,24 @@ test('sessionWindowsSource polls /api/ui/events only while watched, publishes on
 
   assert.equal(eventCalls, 0, 'no events fetched before watch')
   windows.watch(['conv-1'])
-  await flushMicrotasks(12)
-  assert.equal(eventCalls >= 1, true)
+  await flushMicrotasks(16)
+  assert.equal(eventCalls, 1)
   assert.equal(windows.getSnapshot()['conv-1'].length, 1)
   const firstRef = windows.getSnapshot()
-  const notificationsAfterFirst = notifications
-  assert.ok(notificationsAfterFirst >= 1)
+  assert.ok(notifications >= 1)
+  assert.equal(typeof pendingChange, 'function')
 
   step = 1
-  await new Promise((resolve) => globalThis.setTimeout(resolve, 25))
-  await flushMicrotasks(12)
+  const wake = pendingChange
+  pendingChange = null
+  wake({
+    ok: true,
+    timeout: false,
+    cursor: { frame: 0, sessions: 1, workspaces: 1, events: { 'conv-1': 2 } },
+    changed: { frame: false, sessions: false, workspaces: false, events: ['conv-1'] },
+  })
+  await flushMicrotasks(16)
+  assert.equal(eventCalls, 2)
   assert.equal(windows.getSnapshot()['conv-1'].length, 2)
   assert.notStrictEqual(windows.getSnapshot(), firstRef, 'changed events publish a fresh snapshot reference')
 
@@ -698,9 +756,16 @@ test('sessionWindowsSource polls /api/ui/events only while watched, publishes on
   await flushMicrotasks(8)
   assert.equal(windows.getSnapshot()['conv-1'], undefined, 'unwatched session drops from snapshot')
   const callsAfterUnwatch = eventCalls
-  await new Promise((resolve) => globalThis.setTimeout(resolve, 25))
+  if (pendingChange) {
+    pendingChange({
+      ok: true,
+      timeout: false,
+      cursor: { frame: 0, sessions: 1, workspaces: 1, events: {} },
+      changed: { frame: false, sessions: false, workspaces: false, events: ['conv-1'] },
+    })
+  }
   await flushMicrotasks(8)
-  assert.equal(eventCalls, callsAfterUnwatch, 'polling stops once watch([]) is called')
+  assert.equal(eventCalls, callsAfterUnwatch, 'stale wake after watch([]) never fetches events')
 })
 
 test('the sandbox host globals mirror the panel artifact: every PANEL_PREF_FIELDS key is carried', async () => {
