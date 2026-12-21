@@ -17,6 +17,8 @@ import { join } from 'node:path'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const USER_REQUEST_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/
+const SUBAGENT_CREATED_RE = /Created the following subagent:\s*(\{[\s\S]*?\})/
+const SUBAGENT_REPLY_RE = /\[Message\]\s+(?:timestamp=(\S+)\s+)?sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi
 const MAX_EVENTS = 240
 const MAX_TEXT_CHARS = 400
 const MAX_CACHE_ENTRIES = 64
@@ -197,6 +199,113 @@ export function eventsFromTranscriptText(rawText) {
   return tail
 }
 
+/**
+ * Extract subagent conversations spawned from a parent `transcript.jsonl`, together with whether
+ * the parent is still waiting for each child's reply (`SYSTEM_MESSAGE sender=<uuid>`).
+ */
+export function subagentsFromTranscriptText(rawText) {
+  if (typeof rawText !== 'string' || rawText.length === 0) return []
+  const byId = new Map()
+  let pendingRoles = []
+  const lines = rawText.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (!line || line.trim().length === 0) continue
+    let entry
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (!entry || typeof entry !== 'object') continue
+    const timeIso = typeof entry.created_at === 'string' && entry.created_at.length > 0 ? entry.created_at : undefined
+    const timeMs = parseEpoch(timeIso)
+
+    if (entry.type === 'PLANNER_RESPONSE') {
+      pendingRoles = []
+      const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : []
+      for (const tc of calls) {
+        const name = typeof tc?.name === 'string' ? tc.name : (typeof tc?.tool_name === 'string' ? tc.tool_name : '')
+        const args = unwrapArgs(tc?.args ?? tc?.arguments)
+        if (name === 'invoke_subagent') {
+          const role = typeof args.Role === 'string' && args.Role.trim().length > 0
+            ? args.Role.trim()
+            : (typeof args.TypeName === 'string' && args.TypeName.trim().length > 0 ? args.TypeName.trim() : undefined)
+          pendingRoles.push({ label: role, timeIso, timeMs })
+        } else if (name === 'send_message') {
+          const recipient = typeof args.Recipient === 'string' ? args.Recipient.trim() : ''
+          if (UUID_PATTERN.test(recipient)) {
+            const existing = byId.get(recipient)
+            if (existing) {
+              if (timeMs !== undefined) existing.lastDispatchMs = timeMs
+              if (timeIso !== undefined) existing.updatedAt = timeIso
+            }
+          }
+        }
+      }
+      continue
+    }
+
+    if (entry.type === 'GENERIC' && typeof entry.content === 'string') {
+      const match = SUBAGENT_CREATED_RE.exec(entry.content)
+      if (!match) continue
+      let parsed
+      try {
+        parsed = JSON.parse(match[1])
+      } catch {
+        continue
+      }
+      const childId = typeof parsed?.conversationId === 'string' ? parsed.conversationId.trim() : ''
+      if (!UUID_PATTERN.test(childId)) continue
+      const pending = pendingRoles.length > 0 ? pendingRoles.shift() : undefined
+      const startedAt = pending?.timeIso ?? timeIso
+      const startedMs = pending?.timeMs ?? timeMs
+      const prev = byId.get(childId)
+      byId.set(childId, {
+        id: childId,
+        ...(pending?.label ?? prev?.label ? { label: pending?.label ?? prev?.label } : {}),
+        ...(startedAt ?? prev?.startedAt ? { startedAt: prev?.startedAt ?? startedAt } : {}),
+        updatedAt: timeIso ?? prev?.updatedAt ?? startedAt,
+        lastDispatchMs: startedMs ?? timeMs ?? prev?.lastDispatchMs,
+        lastReplyMs: prev?.lastReplyMs,
+      })
+      continue
+    }
+
+    if (entry.type === 'SYSTEM_MESSAGE' && typeof entry.content === 'string') {
+      SUBAGENT_REPLY_RE.lastIndex = 0
+      let match
+      while ((match = SUBAGENT_REPLY_RE.exec(entry.content)) !== null) {
+        const replyTs = match[1]
+        const senderId = match[2]
+        const existing = byId.get(senderId)
+        if (!existing) continue
+        const replyMs = parseEpoch(replyTs) ?? timeMs
+        if (replyMs !== undefined && (existing.lastReplyMs === undefined || replyMs >= existing.lastReplyMs)) {
+          existing.lastReplyMs = replyMs
+        }
+        if (replyTs !== undefined || timeIso !== undefined) {
+          existing.updatedAt = replyTs ?? timeIso
+        }
+      }
+    }
+  }
+
+  const out = []
+  for (const record of byId.values()) {
+    const waitingReply = record.lastReplyMs === undefined
+      || (record.lastDispatchMs !== undefined && record.lastReplyMs < record.lastDispatchMs)
+    out.push({
+      id: record.id,
+      ...(record.label ? { label: record.label } : {}),
+      ...(record.startedAt ? { startedAt: record.startedAt } : {}),
+      ...(record.updatedAt ? { updatedAt: record.updatedAt } : {}),
+      waitingReply,
+    })
+  }
+  return out
+}
+
 export function resolveTranscriptPath(conversationId, appDataDir) {
   if (typeof conversationId !== 'string' || !UUID_PATTERN.test(conversationId)) return null
   if (typeof appDataDir !== 'string' || appDataDir.length === 0) return null
@@ -220,31 +329,55 @@ export function createTranscriptReader({ appDataDir, homeDir, env = process.env 
     }
   }
 
+  async function loadParsed(conversationId) {
+    const file = resolveTranscriptPath(conversationId, baseDir)
+    if (file === null) return null
+    let info
+    try {
+      info = await stat(file)
+    } catch {
+      cache.delete(conversationId)
+      return null
+    }
+    if (!info.isFile()) return null
+    const cached = cache.get(conversationId)
+    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+      return cached
+    }
+    let text
+    try {
+      text = await readFile(file, 'utf8')
+    } catch {
+      return null
+    }
+    const entry = {
+      mtimeMs: info.mtimeMs,
+      size: info.size,
+      events: eventsFromTranscriptText(text),
+      subagents: subagentsFromTranscriptText(text),
+    }
+    rememberCache(conversationId, entry)
+    return entry
+  }
+
   return {
     async readEvents(conversationId) {
+      const entry = await loadParsed(conversationId)
+      return entry ? entry.events : []
+    },
+    async readSubagents(conversationId) {
+      const entry = await loadParsed(conversationId)
+      return entry ? entry.subagents : []
+    },
+    async readTranscriptMtime(conversationId) {
       const file = resolveTranscriptPath(conversationId, baseDir)
-      if (file === null) return []
-      let info
+      if (file === null) return undefined
       try {
-        info = await stat(file)
+        const info = await stat(file)
+        return info.isFile() ? info.mtimeMs : undefined
       } catch {
-        cache.delete(conversationId)
-        return []
+        return undefined
       }
-      if (!info.isFile()) return []
-      const cached = cache.get(conversationId)
-      if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
-        return cached.events
-      }
-      let text
-      try {
-        text = await readFile(file, 'utf8')
-      } catch {
-        return []
-      }
-      const events = eventsFromTranscriptText(text)
-      rememberCache(conversationId, { mtimeMs: info.mtimeMs, size: info.size, events })
-      return events
     },
   }
 }

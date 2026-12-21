@@ -3,9 +3,11 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createTranscriptReader, eventsFromTranscriptText, resolveTranscriptPath } from '../sidecars/superworker/ui-transcript.mjs'
+import { createTranscriptReader, eventsFromTranscriptText, resolveTranscriptPath, subagentsFromTranscriptText } from '../sidecars/superworker/ui-transcript.mjs'
 
 const CONV_ID = '14dd3070-5467-4244-b749-713d778b1e00'
+const CHILD_ID = 'c3b34947-58f7-4a8d-80a8-32ad46b56cda'
+const CHILD_ID_2 = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'
 
 test('resolveTranscriptPath strictly gates conversation ids to canonical UUIDs', () => {
   assert.equal(resolveTranscriptPath('../escape', 'C:\\app'), null)
@@ -125,4 +127,70 @@ test('createTranscriptReader caches unchanged files and picks up appended lines'
   } finally {
     await rm(appDataDir, { recursive: true, force: true })
   }
+})
+
+test('subagentsFromTranscriptText tracks spawned subagents, parallel roles, replies, and follow-up messages', () => {
+  const mk = (obj) => JSON.stringify(obj)
+  const raw = [
+    mk({
+      step_index: 10,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-21T16:46:51Z',
+      tool_calls: [
+        { name: 'update_focus', args: { focus: '"Working"' } },
+        { name: 'invoke_subagent', args: { Role: '"Doc-sync"', TypeName: '"research"' } },
+        { name: 'invoke_subagent', args: { TypeName: '"reviewer"' } },
+      ],
+    }),
+    mk({ step_index: 11, type: 'GENERIC', status: 'DONE', created_at: '2026-12-21T16:46:56Z', content: 'OK' }),
+    mk({
+      step_index: 12,
+      type: 'GENERIC',
+      status: 'DONE',
+      created_at: '2026-12-21T16:47:02Z',
+      content: `Created the following subagent:\n{\n  "conversationId": "${CHILD_ID}",\n  "workspaceUris": []\n}`,
+    }),
+    mk({
+      step_index: 13,
+      type: 'GENERIC',
+      status: 'DONE',
+      created_at: '2026-12-21T16:47:03Z',
+      content: `Created the following subagent:\n{\n  "conversationId": "${CHILD_ID_2}",\n  "workspaceUris": []\n}`,
+    }),
+    mk({
+      step_index: 14,
+      type: 'SYSTEM_MESSAGE',
+      created_at: '2026-12-21T16:47:23Z',
+      content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-21T16:47:23Z sender=${CHILD_ID} priority=MESSAGE_PRIORITY_HIGH content=done\n</SYSTEM_MESSAGE>`,
+    }),
+  ].join('\n')
+
+  const parsed = subagentsFromTranscriptText(raw)
+  assert.deepEqual(parsed, [
+    {
+      id: CHILD_ID,
+      label: 'Doc-sync',
+      startedAt: '2026-12-21T16:46:51Z',
+      updatedAt: '2026-12-21T16:47:23Z',
+      waitingReply: false,
+    },
+    {
+      id: CHILD_ID_2,
+      label: 'reviewer',
+      startedAt: '2026-12-21T16:46:51Z',
+      updatedAt: '2026-12-21T16:47:03Z',
+      waitingReply: true,
+    },
+  ])
+
+  // Follow-up send_message re-arms waitingReply until the next reply arrives.
+  const continued = `${raw}\n${mk({
+    step_index: 15,
+    type: 'PLANNER_RESPONSE',
+    created_at: '2026-12-21T16:48:00Z',
+    tool_calls: [{ name: 'send_message', args: { Recipient: `"${CHILD_ID}"`, Message: '"check again"' } }],
+  })}`
+  const afterSend = subagentsFromTranscriptText(continued)
+  assert.equal(afterSend.find((c) => c.id === CHILD_ID).waitingReply, true)
+  assert.equal(afterSend.find((c) => c.id === CHILD_ID).updatedAt, '2026-12-21T16:48:00Z')
 })

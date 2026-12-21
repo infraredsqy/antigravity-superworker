@@ -585,6 +585,77 @@ test('GET /api/ui/events serves transcript events and rejects missing session id
   }
 })
 
+test('GET /api/ui/sessions exposes transcript subagents in byId with parentId and label without listing them in ids', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-subagents-'))
+  const now = Date.now()
+  const parentRunningId = '11111111-1111-4111-8111-111111111111'
+  const parentYieldedId = '22222222-2222-4222-8222-222222222222'
+  const childLiveId = '33333333-3333-4333-8333-333333333333'
+  const childDoneId = '44444444-4444-4444-8444-444444444444'
+  const childYieldedLiveId = '55555555-5555-4555-8555-555555555555'
+  const childStaleId = '66666666-6666-4666-8666-666666666666'
+
+  const gateway = createUiGateway({
+    vendorRoot: VENDOR_ROOT,
+    dataDir: join(root, 'data'),
+    registry: null,
+    executor: fakeExecutor(),
+    listConversations: async () => [
+      {
+        id: parentRunningId,
+        annotations: { title: 'Main Running' },
+        state: { runState: 'RUN_STATE_RUNNING', updateTime: new Date(now).toISOString() },
+      },
+      {
+        id: parentYieldedId,
+        annotations: { title: 'Main Yielded' },
+        state: { runState: 'RUN_STATE_IDLE', updateTime: new Date(now - 30_000).toISOString() },
+      },
+    ],
+    readSubagents: async (parentId) => {
+      if (parentId === parentRunningId) {
+        return [
+          { id: childLiveId, label: 'Doc-sync', startedAt: new Date(now - 5_000).toISOString(), waitingReply: true },
+          { id: childDoneId, label: 'Reviewer', startedAt: new Date(now - 20_000).toISOString(), updatedAt: new Date(now - 10_000).toISOString(), waitingReply: false },
+        ]
+      }
+      if (parentId === parentYieldedId) {
+        return [
+          { id: childYieldedLiveId, label: 'Bg-active', startedAt: new Date(now - 10_000).toISOString(), waitingReply: true },
+          { id: childStaleId, label: 'Bg-stale', startedAt: new Date(now - 300_000).toISOString(), waitingReply: true },
+        ]
+      }
+      return []
+    },
+    readTranscriptMtime: async (id) => {
+      if (id === childYieldedLiveId) return now - 5_000
+      if (id === childStaleId) return now - 300_000
+      return undefined
+    },
+  })
+
+  try {
+    const res = await gateway.handle('GET', '/api/ui/sessions', new URLSearchParams(), '', undefined)
+    assert.equal(res.status, 200)
+    const body = JSON.parse(res.body)
+    assert.deepEqual(body.sessions.ids, [parentRunningId, parentYieldedId])
+    assert.deepEqual(body.sessions.byId[childLiveId], {
+      id: childLiveId,
+      parentId: parentRunningId,
+      running: true,
+      displayTitle: 'Doc-sync',
+      projectionValues: { subagent: { label: 'Doc-sync' } },
+      updatedAt: body.sessions.byId[childLiveId].updatedAt,
+    })
+    assert.equal(body.sessions.byId[childDoneId].parentId, parentRunningId)
+    assert.equal(body.sessions.byId[childDoneId].running, false)
+    assert.equal(body.sessions.byId[childYieldedLiveId].running, true, 'fresh child transcript keeps yielded parent subagent live')
+    assert.equal(body.sessions.byId[childStaleId].running, false, 'stale child transcript under idle parent settles to not running')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('the alive set rides the session side: the listing judge, and the frame answer', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-alive-'))
   try {

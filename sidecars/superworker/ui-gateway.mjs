@@ -172,6 +172,16 @@ function nonEmptyText(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
 }
 
+const SUBAGENT_ACTIVE_MS = 120_000
+const RECENT_PARENT_MS = 10 * 60_000
+const MAX_SUBAGENT_PARENTS = 32
+
+function parsedTimeMs(value) {
+  if (typeof value !== 'string' || value.length === 0) return undefined
+  const ms = Date.parse(value)
+  return Number.isFinite(ms) ? ms : undefined
+}
+
 function firstPromptLine(prompt) {
   const text = nonEmptyText(prompt)
   if (text === undefined) return undefined
@@ -209,7 +219,7 @@ export function aliveIdsOfLsConversations(entries) {
   return [...ids]
 }
 
-export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, appDataDir, packageRoot, agProjectsDir, listConversations, aliveOf, readEvents, modelsCatalogOf, hostsProbe: injectedHostsProbe, onPrefWrite }) {
+export function createUiGateway({ vendorRoot, dataDir, registry, executor, conduct, homeDir, appDataDir, packageRoot, agProjectsDir, listConversations, aliveOf, readEvents, readSubagents, readTranscriptMtime, modelsCatalogOf, hostsProbe: injectedHostsProbe, onPrefWrite }) {
   const activeHostsProbe = injectedHostsProbe ?? defaultHostsProbe
   const projectsDir = agProjectsDir !== undefined
     ? agProjectsDir
@@ -223,9 +233,16 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
   const prefsOf = async () => (await prefsDoc()).fields
 
   const reader = createRecordReader({ vendorRoot, aliveOf })
-  const transcripts = typeof readEvents === 'function'
-    ? { readEvents }
-    : createTranscriptReader({ appDataDir, homeDir })
+  const defaultTranscripts = createTranscriptReader({ appDataDir, homeDir })
+  const transcripts = {
+    readEvents: typeof readEvents === 'function' ? readEvents : defaultTranscripts.readEvents,
+    readSubagents: typeof readSubagents === 'function'
+      ? readSubagents
+      : (typeof readEvents === 'function' ? async () => [] : defaultTranscripts.readSubagents),
+    readTranscriptMtime: typeof readTranscriptMtime === 'function'
+      ? readTranscriptMtime
+      : (typeof readEvents === 'function' ? async () => undefined : defaultTranscripts.readTranscriptMtime),
+  }
   const words = createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf })
   const readModelsCatalog = typeof modelsCatalogOf === 'function'
     ? modelsCatalogOf
@@ -302,6 +319,63 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           const updatedAt = nonEmptyText(session.updatedAt) ?? nonEmptyText(session.createdAt)
           if (updatedAt !== undefined) row.updatedAt = updatedAt
         }
+      }
+    }
+    /* Subagent conversations are absent from LS ListConversations; discover them from active/recent
+     * parent transcripts and place them in `byId` (with `parentId`) without listing them in `ids`. */
+    const nowMs = Date.now()
+    const parentCandidates = []
+    const parentSeen = new Set()
+    const addParentCandidate = (id) => {
+      if (parentSeen.has(id) || parentCandidates.length >= MAX_SUBAGENT_PARENTS) return
+      parentSeen.add(id)
+      parentCandidates.push(id)
+    }
+    for (const id of ids) {
+      if (byId[id]?.running === true) addParentCandidate(id)
+    }
+    if (registry !== undefined && registry !== null) {
+      for (const session of registry.sessions.values()) {
+        if (session && typeof session.id === 'string' && session.id.length > 0) addParentCandidate(session.id)
+      }
+    }
+    for (const id of ids) {
+      const updatedMs = parsedTimeMs(byId[id]?.updatedAt)
+      if (updatedMs !== undefined && nowMs - updatedMs <= RECENT_PARENT_MS) addParentCandidate(id)
+    }
+    for (const parentId of parentCandidates) {
+      const parentRow = byId[parentId]
+      if (!parentRow) continue
+      const children = await transcripts.readSubagents(parentId).catch(() => [])
+      if (!Array.isArray(children) || children.length === 0) continue
+      for (const child of children) {
+        if (!child || typeof child.id !== 'string' || child.id.length === 0 || child.id === parentId) continue
+        let running = false
+        if (child.waitingReply === true) {
+          if (parentRow.running === true) {
+            running = true
+          } else {
+            const mtimeMs = await transcripts.readTranscriptMtime(child.id).catch(() => undefined)
+            running = typeof mtimeMs === 'number' && nowMs - mtimeMs < SUBAGENT_ACTIVE_MS
+          }
+        }
+        const label = nonEmptyText(child.label)
+        const existing = byId[child.id]
+        if (existing) {
+          if (existing.parentId === undefined) existing.parentId = parentId
+          if (label !== undefined && existing.projectionValues?.subagent?.label === undefined) {
+            existing.projectionValues = { ...(existing.projectionValues ?? {}), subagent: { label } }
+          }
+          continue
+        }
+        const row = { id: child.id, parentId, running }
+        if (label !== undefined) {
+          row.displayTitle = label
+          row.projectionValues = { subagent: { label } }
+        }
+        const updatedAt = nonEmptyText(child.updatedAt) ?? nonEmptyText(child.startedAt)
+        if (updatedAt !== undefined) row.updatedAt = updatedAt
+        byId[child.id] = row
       }
     }
     return ok({ sessions: { ids, byId } })
