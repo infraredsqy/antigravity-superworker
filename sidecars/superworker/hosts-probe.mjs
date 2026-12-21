@@ -5,7 +5,6 @@
  * adapter, so `cycle preflight` reads the same live doors the `hosts` word reports.
  */
 import { readdir, readFile } from 'node:fs/promises'
-import http from 'node:http'
 import { join } from 'node:path'
 import {
   globalDoorsDir as defaultGlobalDoorsDir,
@@ -13,6 +12,7 @@ import {
   sidecarDiscoveryPaths as defaultSidecarDiscoveryPaths,
 } from './vendor/superworker-core/dist/index.mjs'
 import { DOOR_TOKEN_MIN_LENGTH, SUPPORTED_DOOR_PROTOCOL_VERSIONS, UNIFIED_DOOR_KIND } from './door-convention.mjs'
+import { loopbackRequest } from './loopback-request.mjs'
 import { homeDirOf, nonEmptyString, pidIsAlive } from './sidecar-util.mjs'
 
 const PROBE_TIMEOUT_MS = 2000
@@ -23,32 +23,10 @@ function isRecord(value) {
 }
 
 function loopbackGet(address, port, path, token, timeoutMs = PROBE_TIMEOUT_MS) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const req = http.request(
-      {
-        host: address,
-        port,
-        path,
-        method: 'GET',
-        agent: false,
-        headers: {
-          authorization: `Bearer ${token}`,
-        },
-        timeout: timeoutMs,
-      },
-      (res) => {
-        const chunks = []
-        res.setEncoding('utf8')
-        res.on('data', (chunk) => chunks.push(chunk))
-        res.on('end', () => resolvePromise({ status: res.statusCode ?? 0, text: chunks.join('') }))
-      },
-    )
-    req.on('timeout', () => {
-      req.destroy(new Error('timeout'))
-    })
-    req.on('error', rejectPromise)
-    req.end()
-  })
+  return loopbackRequest(
+    { hostname: address, port, path },
+    { headers: { authorization: `Bearer ${token}` }, timeoutMs },
+  )
 }
 
 function loopbackAddressOf(value) {
