@@ -124,6 +124,17 @@ function isNonTextOrImageModel(catalogId, id, modelVal, entry, imageIds) {
   return false
 }
 
+function effortsOf(value) {
+  if (!Array.isArray(value)) return {}
+  const efforts = value.map((item) => nonEmptyString(typeof item === 'string' ? item : item?.id)).filter((word) => word !== null)
+  return efforts.length > 0 ? { efforts } : {}
+}
+
+function defaultEffortOf(value) {
+  const effort = nonEmptyString(value)
+  return effort === null ? {} : { defaultEffort: effort }
+}
+
 function parseAvailableModelsPayload(resp, configuredDefault) {
   if (resp === null || typeof resp !== 'object' || Array.isArray(resp)) return null
   const container = resp.response && typeof resp.response === 'object' && !Array.isArray(resp.response) ? resp.response : resp
@@ -147,7 +158,13 @@ function parseAvailableModelsPayload(resp, configuredDefault) {
     seen.add(id)
     const label = nonEmptyString(rawEntry.displayName) ?? nonEmptyString(rawEntry.label) ?? id
     const group = groupOfModelEntry(rawEntry)
-    models.push({ id, label, ...(group === undefined ? {} : { group }) })
+    models.push({
+      id,
+      label,
+      ...(group === undefined ? {} : { group }),
+      ...effortsOf(rawEntry.efforts),
+      ...defaultEffortOf(rawEntry.defaultEffort),
+    })
   }
 
   const lsDefault =
@@ -198,6 +215,8 @@ export function modelRoutesFromCatalog(catalog) {
       model,
       name: nonEmptyString(entry?.label) ?? model,
       providerName: groupLabel === 'Alias' ? 'Antigravity' : providerName,
+      ...effortsOf(entry?.efforts),
+      ...defaultEffortOf(entry?.defaultEffort),
     })
   }
   return routes

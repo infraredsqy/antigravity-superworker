@@ -656,7 +656,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         if (root === null) return fail(400, 'invalid_root')
         const outcome = body.kind === 'node'
           ? await doors.openNode(root, { cycle: body.cycle, node: body.node, model: body.model })
-          : ['route', 'conduct', 'migration', 'unassigned'].includes(body.kind)
+          : ['route', 'conduct', 'migration', 'unassigned', 'init'].includes(body.kind)
             ? await doors.consult(root, body.kind)
             : { ok: false, code: 'arg-not-allowed', detail: 'kind' }
         changes.stirRoot(root)
@@ -679,17 +679,20 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
           root,
           ...(typeof body.cycle === 'string' && body.cycle.length > 0 ? { cycle: body.cycle } : {}),
           ...(typeof body.model === 'string' && body.model.length > 0 ? { model: body.model } : {}),
+          ...(typeof body.model === 'string' && body.model.length > 0 && typeof body.effort === 'string' && body.effort.trim().length > 0 ? { effort: body.effort.trim() } : {}),
           ...(typeof body.host === 'string' && body.host.length > 0 ? { host: body.host } : {}),
         }
         const outcome = body.action === 'plan'
           ? await conduct.plan(named)
           : body.action === 'advance'
             ? await conduct.advance(named)
-            : body.action === 'pause'
-              ? await conduct.pause(named)
-              : body.action === 'resume'
-                ? await conduct.resume(named)
-              : { ok: false, code: 'arg-not-allowed', detail: 'action' }
+            : body.action === 'retry'
+              ? await conduct.dispatchCell({ ...named, node: body.node, rework: true })
+              : body.action === 'pause'
+                ? await conduct.pause(named)
+                : body.action === 'resume'
+                  ? await conduct.resume(named)
+                  : { ok: false, code: 'arg-not-allowed', detail: 'action' }
         if (body.action !== 'plan') {
           changes.stirRoot(root)
           changes.stirSessions()

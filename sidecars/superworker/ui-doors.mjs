@@ -20,6 +20,7 @@ import { nowSeconds } from './registry.mjs'
 const CONSULT_PROMPTS = {
   route: '/sw-route',
   conduct: '/sw-conduct',
+  init: '/sw-route',
 }
 
 export function createSessionDoors({ vendorRoot, executor, registry, homeDir, pluginsDir, prefsOf }) {

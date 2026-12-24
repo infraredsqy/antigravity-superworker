@@ -383,16 +383,21 @@ export function createDshAdapter(deps = defaultDshDeps(), options = {}) {
 
     /**
      * Open the session that works one cell: one `/open` call carrying the workspace root, the
-     * first instruction and — when a model word is named — that word verbatim. The answer is the
-     * receipt the moment the door names the session id; the session is live in the DSH GUI from
-     * that answer on, which is the door road's whole point.
+     * first instruction and — when a model word is named — that word verbatim, with its bound
+     * thinking effort beside it when one was stated (an orphan effort without a model is dropped).
+     * The answer is the receipt the moment the door names the session id; the session is live in
+     * the DSH GUI from that answer on, which is the door road's whole point.
      */
-    async open({ cwd, prompt, model } = {}) {
+    async open({ cwd, prompt, model, effort } = {}) {
       if (typeof cwd !== 'string' || cwd.trim().length === 0) return refusal('verb-refused', 'open names no workspace root (cwd)')
       if (typeof prompt !== 'string' || prompt.trim().length === 0) return refusal('verb-refused', 'open carries no first instruction (prompt)')
       const route = modelRouteOf(model)
       const body = { cwd, prompt }
-      if (route.kind === 'route') body.model = route.word
+      if (route.kind === 'route') {
+        body.model = route.word
+        const boundEffort = nonEmptyString(effort)
+        if (boundEffort !== null) body.effort = boundEffort
+      }
       return doorCall('/open', { body: JSON.stringify(body) }, (parsed) => {
         const sessionId = sessionIdOf(parsed)
         if (sessionId === null) return refusal('dsh-invalid-response', '/open named no session id in its answer')

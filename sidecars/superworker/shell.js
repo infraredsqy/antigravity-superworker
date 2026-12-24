@@ -386,8 +386,10 @@
     setGlobalConfig: function (_sessionId, workspaceRoot, key, value) {
       return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'global', action: 'set', key: key, value: value })
     },
-    unsetGlobalConfig: function (_sessionId, workspaceRoot, key) {
-      return postOutcome('/api/ui/config', { root: workspaceRoot, layer: 'global', action: 'unset', key: key })
+    unsetGlobalConfig: function (_sessionId, workspaceRoot, key, host) {
+      var body = { root: workspaceRoot, layer: 'global', action: 'unset', key: key }
+      if (typeof host === 'string' && host.length > 0) body.host = host
+      return postOutcome('/api/ui/config', body)
     },
     applyGlobalPreset: function (_sessionId, workspaceRoot, preset) {
       return postOutcome('/api/ui/preset', { root: workspaceRoot, layer: 'global', action: 'apply', preset: preset })
@@ -437,6 +439,31 @@
     openNodeSession: function (_sessionId, workspaceRoot, cycle, node) {
       return openDoor({ root: workspaceRoot, kind: 'node', cycle: cycle, node: node })
     },
+    advanceCycle: function (_sessionId, workspaceRoot, cycle) {
+      var payload = { root: workspaceRoot, action: 'advance' }
+      if (typeof cycle === 'string' && cycle.length > 0) payload.cycle = cycle
+      return postOutcome('/api/ui/conduct', payload).then(function (answer) {
+        if (answer.ok !== true) return answer
+        var sessions = Array.isArray(answer.sessions) ? answer.sessions : []
+        var failures = Array.isArray(answer.failures) ? answer.failures : []
+        if (sessions.length === 0 && failures.length > 0) {
+          var first = failures[0]
+          var detail = first && typeof first.error === 'string' ? first.error : 'dispatch-refused'
+          return { ok: false, code: 'dispatch-refused', detail: detail }
+        }
+        return sessions.length > 0 ? { ok: true, text: '', session: sessions[0] } : { ok: true, text: '' }
+      })
+    },
+    retryNode: function (_sessionId, workspaceRoot, cycle, node) {
+      var payload = { root: workspaceRoot, action: 'retry', node: node }
+      if (typeof cycle === 'string' && cycle.length > 0) payload.cycle = cycle
+      return postOutcome('/api/ui/conduct', payload).then(function (answer) {
+        if (answer.ok !== true) return answer
+        return typeof answer.session === 'string' && answer.session.length > 0
+          ? { ok: true, text: '', session: answer.session }
+          : { ok: true, text: '' }
+      })
+    },
     consultMigration: function (_sessionId, workspaceRoot) {
       return openDoor({ root: workspaceRoot, kind: 'migration' })
     },
@@ -448,6 +475,9 @@
     },
     consultUnassigned: function (_sessionId, workspaceRoot) {
       return openDoor({ root: workspaceRoot, kind: 'unassigned' })
+    },
+    consultInit: function (_sessionId, workspaceRoot) {
+      return openDoor({ root: workspaceRoot, kind: 'init' })
     },
   }
 

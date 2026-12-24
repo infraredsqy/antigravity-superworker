@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { disabledPluginsFromPrefs } from './ui-prefs-store.mjs'
-import { createHostsProbe, createPreflightHostProbe } from './hosts-probe.mjs'
+import { createHostsProbe, createPreflightHostProbe, memoizeHostsProbe } from './hosts-probe.mjs'
 
 /**
  * The one engine seam the UI faces share: the loader (`engineAt`), the disabled-plugin closure, and
@@ -37,7 +37,7 @@ export function disabledOf(prefsOf) {
  * words face and the doors face open the same engine with the same convention.
  */
 export function engineOpenOptions({ pluginsDir, homeDir, packageRoot, disabled, executor } = {}) {
-  const hostsProbe = createHostsProbe()
+  const hostsProbe = memoizeHostsProbe(createHostsProbe())
   return {
     pluginsDir,
     drivingHost: DRIVING_HOST,

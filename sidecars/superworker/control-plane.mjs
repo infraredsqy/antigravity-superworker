@@ -40,7 +40,7 @@ import { nonEmptyString } from './sidecar-util.mjs'
  * refusal keeps its `code` as the envelope's error word.
  */
 
-const REQUEST_KEYS = ['path', 'project', 'sessionId', 'prompt', 'model']
+const REQUEST_KEYS = ['path', 'project', 'sessionId', 'prompt', 'model', 'effort']
 
 /** One callback knock's own key set: the `Stop` hook's words, and nothing else. */
 const STOP_NOTICE_KEYS = ['sessionId', 'fullyIdle', 'terminationReason', 'error']
@@ -57,8 +57,8 @@ const CONDUCT_VERBS = {
   '/conduct/resume': 'resume',
 }
 
-/** One conduct request's closed key set: the workspace, the line, the node, the model and the host word. */
-const CONDUCT_KEYS = ['root', 'cycle', 'node', 'model', 'host']
+/** One conduct request's closed key set: the workspace, the line, the node, the model, the bound effort, and the host word. */
+const CONDUCT_KEYS = ['root', 'cycle', 'node', 'model', 'effort', 'host']
 
 /** The adapter refusal word each DSH road outcome maps to; anything unnamed is a plain refusal. */
 const DSH_ERROR_WORDS = {
@@ -238,6 +238,7 @@ export function createRequestHandler(ctx) {
         ...(request.cycle === undefined ? {} : { cycle: request.cycle }),
         ...(request.node === undefined ? {} : { node: request.node }),
         ...(request.model === undefined ? {} : { model: request.model }),
+        ...(request.model === undefined || request.effort === undefined ? {} : { effort: request.effort }),
         ...(request.host === undefined ? {} : { host: request.host }),
       })
       if (conductVerb !== 'plan') {
@@ -403,7 +404,12 @@ export function createRequestHandler(ctx) {
         if (!gated.ok) {
           return gated.error === 'project_not_registered' ? fail(404, 'project_not_registered') : refuse(gated.error)
         }
-        const answer = await dsh.open({ cwd: target, prompt: body.prompt, model: body.model })
+        const answer = await dsh.open({
+          cwd: target,
+          prompt: body.prompt,
+          model: body.model,
+          ...(typeof body.model === 'string' && typeof body.effort === 'string' ? { effort: body.effort } : {}),
+        })
         if (!answer.ok) return dshFail(answer)
         const now = nowSeconds()
         return ok({ session: { id: answer.sessionId, project: target, state: 'created', createdAt: now, updatedAt: now, lastPrompt: body.prompt } })

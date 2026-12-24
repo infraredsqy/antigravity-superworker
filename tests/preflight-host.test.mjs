@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { createPreflightHostProbe } from '../sidecars/superworker/hosts-probe.mjs'
+import { createHostsProbe, createPreflightHostProbe, memoizeHostsProbe } from '../sidecars/superworker/hosts-probe.mjs'
 
 /**
  * The `cycle preflight` host adapter's own pins, judged on a fake probe (no network): an online
@@ -121,4 +125,89 @@ test('a discovery failure resolves as a warn the engine can report, never a thro
   assert.equal(checks.length, 1)
   assert.equal(checks[0].severity, 'warn')
   assert.match(checks[0].summary, /discovery exploded/)
+})
+
+test('memoizeHostsProbe shares one discover and one fetchModels per target within a call', async () => {
+  const requested = []
+  const memoized = memoizeHostsProbe(fakeProbeOf({ models: CATALOG, requested }))
+  const [first, second] = await Promise.all([memoized.discover('/h'), memoized.discover('/h')])
+  assert.deepEqual(first, second)
+  const [m1, m2] = await Promise.all([memoized.fetchModels(DSH_ENTRY), memoized.fetchModels(DSH_ENTRY)])
+  assert.deepEqual(m1, m2)
+  assert.deepEqual(requested, ['discover', 'models'])
+})
+
+test('hostsProbe preserves effort metadata on /models and degraded label/defaultEffort from /health', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-probe-efforts-'))
+  let serveModels = true
+  const server = http.createServer((req, res) => {
+    if (req.url === '/models') {
+      if (!serveModels) {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        ok: true,
+        host: 'dsh',
+        defaultModel: { id: 'p/m1', label: 'Model One', efforts: ['low', 'high'], defaultEffort: 'high' },
+        models: [{ id: 'p/m1', label: 'Model One', group: 'P', efforts: ['low', 'high'], defaultEffort: 'high' }],
+        complete: true,
+      }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      ok: true,
+      pid: process.pid,
+      host: 'dsh',
+      defaultModel: { id: 'p/m1', label: 'Model One' },
+      defaultEffort: 'medium',
+    }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const doorFile = join(root, 'dsh-door.json')
+  const saved = {
+    SW_DSH_DOOR_FILE: process.env.SW_DSH_DOOR_FILE,
+    SW_DSH_DOORS_DIR: process.env.SW_DSH_DOORS_DIR,
+    SW_DOORS_DIR: process.env.SW_DOORS_DIR,
+    SW_SIDECAR_DISCOVERY_FILE: process.env.SW_SIDECAR_DISCOVERY_FILE,
+  }
+  try {
+    await writeFile(doorFile, JSON.stringify({
+      kind: 'superworker-dsh-door',
+      protocolVersion: '1',
+      pid: process.pid,
+      address: '127.0.0.1',
+      port: server.address().port,
+      token: 'efforts-door-token-0123456789',
+      startedAt: '2026-01-01T00:00:00Z',
+    }), 'utf8')
+    process.env.SW_DSH_DOOR_FILE = doorFile
+    process.env.SW_DSH_DOORS_DIR = join(root, 'none')
+    delete process.env.SW_DOORS_DIR
+    delete process.env.SW_SIDECAR_DISCOVERY_FILE
+
+    const probe = createHostsProbe()
+    const [target] = await probe.discover(join(root, 'home'))
+    assert.ok(target)
+    const full = await probe.fetchModels(target)
+    assert.equal(full.supported, true)
+    assert.deepEqual(full.defaultModel, { id: 'p/m1', label: 'Model One', efforts: ['low', 'high'], defaultEffort: 'high' })
+    assert.deepEqual(full.models, [{ id: 'p/m1', label: 'Model One', group: 'P', efforts: ['low', 'high'], defaultEffort: 'high' }])
+
+    serveModels = false
+    const degraded = await probe.fetchModels(target)
+    assert.equal(degraded.supported, false)
+    assert.deepEqual(degraded.defaultModel, { id: 'p/m1', label: 'Model One', defaultEffort: 'medium' })
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    server.close()
+    server.closeAllConnections()
+    await rm(root, { recursive: true, force: true })
+  }
 })

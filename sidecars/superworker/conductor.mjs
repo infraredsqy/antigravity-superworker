@@ -459,7 +459,7 @@ export async function createConductor(options = {}) {
           const cell = cellKeyOf(rootKey, request.cycle, request.node)
           const woken = await reuseSession(root, cell, request, targetHost)
           if (woken !== null) return woken
-          const opened = await openSession(root, request.prompt, request.model, targetHost)
+          const opened = await openSession(root, request.prompt, request.model, request.effort, targetHost)
           if (!opened.ok) {
             const detail = opened.detail ?? opened.error ?? 'executor_failed'
             const err = await landFault(detail, classifyFaultCode(typeof opened.error === 'string' ? opened.error : undefined))
@@ -467,7 +467,7 @@ export async function createConductor(options = {}) {
             throw err
           }
           remember(cellSessions, cell, { sessionId: opened.sessionId, host: targetHost })
-          await adopt(opened.sessionId, { root, cycle: request.cycle, node: request.node, host: targetHost, prompt: request.prompt, model: request.model })
+          await adopt(opened.sessionId, { root, cycle: request.cycle, node: request.node, host: targetHost, prompt: request.prompt, model: request.model, effort: request.effort })
           return { sessionId: opened.sessionId, host: targetHost }
         },
       },
@@ -493,15 +493,22 @@ export async function createConductor(options = {}) {
       note({ action: 'wake-refused', session: known.sessionId, cycle: request.cycle, node: request.node, error: woken.error ?? null })
       return null
     }
-    await adopt(known.sessionId, { root, cycle: request.cycle, node: request.node, host, model: request.model, reused: true })
+    await adopt(known.sessionId, { root, cycle: request.cycle, node: request.node, host, model: request.model, effort: request.effort, reused: true })
     note({ action: 'reused', session: known.sessionId, cycle: request.cycle, node: request.node, host })
     return { sessionId: known.sessionId, host }
   }
 
   /** Open one session on the chosen host; both roads answer the same `{ ok, sessionId | error }`. */
-  async function openSession(root, prompt, model, host) {
+  async function openSession(root, prompt, model, effort, host) {
+    const hasModel = typeof model === 'string' && model.length > 0
+    const hasEffort = hasModel && typeof effort === 'string' && effort.trim().length > 0
     if (host === 'dsh') {
-      const answer = await dsh.open({ cwd: root, prompt, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
+      const answer = await dsh.open({
+        cwd: root,
+        prompt,
+        ...(hasModel ? { model } : {}),
+        ...(hasEffort ? { effort: effort.trim() } : {}),
+      })
       return answer.ok ? { ok: true, sessionId: answer.sessionId } : { ok: false, error: answer.code, detail: answer.detail }
     }
     if (executor === undefined) return { ok: false, error: 'executor_unavailable' }
@@ -520,7 +527,7 @@ export async function createConductor(options = {}) {
   }
 
   /** Register one session: AG sessions join ownership/conduct-stop.json; DSH sessions are one-way baton-pass dispatches. */
-  async function adopt(sessionId, { root, cycle, node, host, prompt, model, reused }) {
+  async function adopt(sessionId, { root, cycle, node, host, prompt, model, effort, reused }) {
     if (disposed) {
       note({ action: 'adopt-refused', session: sessionId, note: 'the sidecar is stopping: no session joins a table the callback record would have to name' })
       return
@@ -537,6 +544,7 @@ export async function createConductor(options = {}) {
       ...(typeof cycle === 'string' && cycle.length > 0 ? { cycle } : {}),
       ...(typeof node === 'string' && node.length > 0 ? { node } : {}),
       ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+      ...(typeof model === 'string' && model.length > 0 && typeof effort === 'string' && effort.trim().length > 0 ? { effort: effort.trim() } : {}),
       host,
     })
     if (!reused && registry !== undefined) {
@@ -629,13 +637,20 @@ export async function createConductor(options = {}) {
     }
   }
 
+  /** One optional bound selection (`model` + optional `effort` only beside `model`). */
+  function boundSelectionFields(model, effort) {
+    if (typeof model !== 'string' || model.length === 0) return {}
+    const trimmedEffort = typeof effort === 'string' ? effort.trim() : ''
+    return { model, ...(trimmedEffort.length > 0 ? { effort: trimmedEffort } : {}) }
+  }
+
   /** The plan read, and the step carried when it asks for one — the relay's own judge, spelled once. */
-  async function carryLine(handle, cycle, model, rootKey) {
+  async function carryLine(handle, cycle, model, effort, rootKey) {
     const plan = await handle.conductor.next({ cycle })
     if (plan.action !== 'dispatch' && plan.action !== 'open_node') {
       return { carried: false, plan: plan.action }
     }
-    const receipt = await handle.conductor.advance({ cycle, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
+    const receipt = await handle.conductor.advance({ cycle, ...boundSelectionFields(model, effort) })
     await restoreDispatchFaults(rootKey, cycle, receipt.failures)
     await noteReceiptSessions(handle, receipt)
     const sessions = receipt.dispatches
@@ -649,7 +664,7 @@ export async function createConductor(options = {}) {
    * verb, wait the backoff, then hand the same cell out again — the order `relay.ts:recoverCell`
    * walks, and the reason it is that order: a claim still on disk would answer `already_open`.
    */
-  async function recoverCell({ root, rootKey, cycle, node, model, host, summary }) {
+  async function recoverCell({ root, rootKey, cycle, node, model, effort, host, summary }) {
     if (typeof node !== 'string' || node.length === 0) return { ok: true, action: 'wait', reason: 'no-cell' }
     const key = cellKeyOf(rootKey, cycle, node)
     const spent = retriesSpent.get(key) ?? 0
@@ -683,7 +698,7 @@ export async function createConductor(options = {}) {
       const handle = await handleOf(root, rootKey, host)
       try {
         await handle.ledger.cycles.retry(cycle, node, { drop: true })
-        const receipt = await handle.conductor.dispatch({ cycle, node, ...(typeof model === 'string' && model.length > 0 ? { model } : {}) })
+        const receipt = await handle.conductor.dispatch({ cycle, node, ...boundSelectionFields(model, effort) })
         await noteReceiptSessions(handle, receipt)
         note({
           action: 'recovered',
@@ -751,7 +766,7 @@ export async function createConductor(options = {}) {
   async function verdictJudge({ handle, cycle, sessionId, entry, consume }) {
     const { settled, carried } = await chained(async () => {
       const verdict = await settleVerdict(handle, cycle, entry.node)
-      const step = await carryLine(handle, cycle, entry.model ?? null, projectKeyOf(entry.root))
+      const step = await carryLine(handle, cycle, entry.model ?? null, entry.effort ?? null, projectKeyOf(entry.root))
       return { settled: verdict, carried: step }
     })
     if (carried.carried) {
@@ -791,6 +806,7 @@ export async function createConductor(options = {}) {
       cycle,
       node: entry.node,
       model: entry.model ?? null,
+      effort: entry.effort ?? null,
       host: entry.host,
       summary,
     })
@@ -855,11 +871,11 @@ export async function createConductor(options = {}) {
      * Carry one line one step — the start and the continue are this one word, because they are the
      * same act: claim the free slots, land the material, open one session per cell.
      */
-    async advance({ root, cycle, model, host } = {}) {
+    async advance({ root, cycle, model, effort, host } = {}) {
       return withLineHandle({ root, cycle, host, refuseOf: carryingRefusalOf('advance-refused') }, async (handle, line, chosen) => {
         const receipt = await handle.conductor.advance({
           cycle: line,
-          ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+          ...boundSelectionFields(model, effort),
           ...(isConductHost(host) ? { host } : {}),
         })
         await restoreDispatchFaults(projectKeyOf(root), line, receipt.failures)
@@ -892,7 +908,7 @@ export async function createConductor(options = {}) {
      * puts the claim down first through the engine's retry verb (`cycles.retry --drop`), which is what
      * a cell whose session died needs before it can be handed out again.
      */
-    async dispatchCell({ root, cycle, node, model, host, rework } = {}) {
+    async dispatchCell({ root, cycle, node, model, effort, host, rework } = {}) {
       return withLineHandle(
         { root, cycle, host, fields: [[node, 'invalid_node']], refuseOf: carryingRefusalOf('dispatch-refused') },
         async (handle, line, chosen) => {
@@ -900,7 +916,7 @@ export async function createConductor(options = {}) {
           const receipt = await handle.conductor.dispatch({
             cycle: line,
             node,
-            ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
+            ...boundSelectionFields(model, effort),
             ...(isConductHost(host) ? { host } : {}),
           })
           await noteReceiptSessions(handle, receipt)

@@ -375,7 +375,9 @@ export function createWordsFace({ vendorRoot, packageRoot, homeDir, prefsOf }) {
       const listed = await this.configReading(effectiveRoot, { global: true }, [])
       if (listed.ok) {
         for (const [key, entry] of Object.entries(listed.entries)) {
-          if (entry.layer === 'global') keys.add(key)
+          if (entry.layer === 'global' || (entry.sources !== undefined && Object.values(entry.sources).includes('global'))) {
+            keys.add(key)
+          }
         }
       }
       const lines = [...keys].map((key) => ['config', 'unset', key, '--global'])

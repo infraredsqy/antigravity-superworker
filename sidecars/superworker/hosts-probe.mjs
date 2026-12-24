@@ -91,6 +91,17 @@ function candidateOf(record, requireKind, fallbackHost) {
   }
 }
 
+function effortsOf(value) {
+  if (!Array.isArray(value)) return {}
+  const efforts = value.map(nonEmptyString).filter((word) => word !== null)
+  return efforts.length > 0 ? { efforts } : {}
+}
+
+function defaultEffortOf(value) {
+  const effort = nonEmptyString(value)
+  return effort === null ? {} : { defaultEffort: effort }
+}
+
 function defaultModelOf(value) {
   if (value === null || value === undefined) return null
   if (typeof value === 'string') {
@@ -100,7 +111,12 @@ function defaultModelOf(value) {
   if (!isRecord(value)) return null
   const id = nonEmptyString(value.id)
   if (id === null) return null
-  return { id, label: nonEmptyString(value.label) ?? id }
+  return {
+    id,
+    label: nonEmptyString(value.label) ?? id,
+    ...effortsOf(value.efforts),
+    ...defaultEffortOf(value.defaultEffort),
+  }
 }
 
 async function probeCandidate(candidate) {
@@ -123,7 +139,10 @@ async function probeCandidate(candidate) {
   if (body.ok !== true || body.pid !== candidate.pid) return null
   const host = nonEmptyString(body.host) ?? candidate.namedHost
   if (host === null) return null
-  const defaultModel = defaultModelOf(body.defaultModel)?.id ?? null
+  const defaultModel = defaultModelOf(body.defaultModel)
+  const defaultModelEffort =
+    defaultModel?.defaultEffort ??
+    (defaultModel === null ? undefined : defaultEffortOf(body.defaultEffort).defaultEffort)
   const capabilities = Array.isArray(body.capabilities)
     ? body.capabilities.map(nonEmptyString).filter((word) => word !== null)
     : []
@@ -135,10 +154,12 @@ async function probeCandidate(candidate) {
       pid: candidate.pid,
       port: candidate.port,
       modelFormat: nonEmptyString(body.modelFormat),
-      defaultModel,
+      defaultModel: defaultModel?.id ?? null,
       capabilities,
       requireExplicitModel,
     },
+    ...(defaultModel === null ? {} : { defaultModelLabel: defaultModel.label }),
+    ...(defaultModelEffort === undefined ? {} : { defaultModelEffort }),
     token: candidate.token,
     address: candidate.address,
     startedAt: candidate.startedAt,
@@ -165,6 +186,8 @@ function modelsOf(value) {
       id,
       label: nonEmptyString(entry.label) ?? id,
       ...(group === null ? {} : { group }),
+      ...effortsOf(entry.efforts),
+      ...defaultEffortOf(entry.defaultEffort),
     })
   }
   return out
@@ -175,7 +198,14 @@ export async function fetchHostModels(host, timeoutMs = MODELS_TIMEOUT_MS) {
   const degraded = (detail) => ({
     host: capability.host,
     supported: false,
-    defaultModel: defaultModelOf(capability.defaultModel),
+    defaultModel:
+      capability.defaultModel === null
+        ? null
+        : {
+            id: capability.defaultModel,
+            label: host.defaultModelLabel ?? capability.defaultModel,
+            ...(host.defaultModelEffort === undefined ? {} : { defaultEffort: host.defaultModelEffort }),
+          },
     models: [],
     complete: false,
     modelFormat: capability.modelFormat,
@@ -378,6 +408,35 @@ export function createHostsProbe(paths = {}) {
       return out
     },
     fetchModels: fetchHostModels,
+  }
+}
+
+/**
+ * Wrap one hosts probe so `discover` and `fetchModels` run at most once per host target inside a
+ * single engine call (sharing the result between `preflightHost` and the engine's derived
+ * `modelsCatalog` check without caching stale door state across calls).
+ */
+export function memoizeHostsProbe(probe) {
+  const discoverBase = probe?.discover ?? hostsProbe.discover
+  const fetchBase = probe?.fetchModels ?? fetchHostModels
+  const discoveredByHome = new Map()
+  const modelsByTarget = new Map()
+  return {
+    discover(homeDir, env) {
+      const key = `${homeDir ?? ''}\0${env === undefined ? '' : 'env'}`
+      if (env === undefined && discoveredByHome.has(key)) return discoveredByHome.get(key)
+      const pending = discoverBase(homeDir, env)
+      if (env === undefined) discoveredByHome.set(key, pending)
+      return pending
+    },
+    fetchModels(host, timeoutMs) {
+      const cap = host?.capability
+      const key = cap === undefined ? '' : `${cap.host}:${cap.pid}:${cap.port}:${timeoutMs ?? ''}`
+      if (key.length > 0 && modelsByTarget.has(key)) return modelsByTarget.get(key)
+      const pending = fetchBase(host, timeoutMs)
+      if (key.length > 0) modelsByTarget.set(key, pending)
+      return pending
+    },
   }
 }
 

@@ -902,3 +902,66 @@ test('GET/POST /api/ui/roster and /api/ui/roster/models round-trip with anti-blo
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('POST /api/ui/open accepts kind init and POST /api/ui/conduct routes action retry with rework and effort', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-init-retry-'))
+  const executor = fakeExecutor()
+  const conductCalls = []
+  const conduct = {
+    plan: async (arg) => ({ ok: true, word: 'plan', ...arg }),
+    advance: async (arg) => {
+      conductCalls.push({ verb: 'advance', arg })
+      return { ok: true, word: 'advance', sessions: ['s1'], plan: 'dispatch' }
+    },
+    dispatchCell: async (arg) => {
+      conductCalls.push({ verb: 'dispatchCell', arg })
+      return { ok: true, word: 'dispatch', session: 's2' }
+    },
+    pause: async (arg) => ({ ok: true, word: 'pause', ...arg }),
+    resume: async (arg) => ({ ok: true, word: 'resume', ...arg }),
+  }
+  const registry = new SidecarRegistry(join(root, 'data'))
+  await registry.load()
+  const gateway = createUiGateway({
+    vendorRoot: VENDOR_ROOT,
+    dataDir: join(root, 'data'),
+    registry,
+    executor,
+    conduct,
+  })
+  const call = callGateway.bind(null, gateway)
+
+  try {
+    const initRes = await call('POST', '/api/ui/open', JSON.stringify({ root, kind: 'init' }))
+    assert.equal(initRes.status, 200)
+    assert.equal(initRes.body.ok, true)
+    assert.equal(executor.created.length, 1)
+    assert.equal(executor.created[0].prompt, '/sw-route')
+
+    const retryRes = await call('POST', '/api/ui/conduct', JSON.stringify({
+      root,
+      action: 'retry',
+      cycle: 'c1',
+      node: 'n1',
+      model: 'p/m1',
+      effort: ' high ',
+    }))
+    assert.equal(retryRes.status, 200)
+    assert.equal(retryRes.body.ok, true)
+    assert.equal(retryRes.body.session, 's2')
+    assert.deepEqual(conductCalls, [
+      { verb: 'dispatchCell', arg: { root, cycle: 'c1', node: 'n1', model: 'p/m1', effort: 'high', rework: true } },
+    ])
+
+    const orphanRes = await call('POST', '/api/ui/conduct', JSON.stringify({
+      root,
+      action: 'advance',
+      cycle: 'c1',
+      effort: 'high',
+    }))
+    assert.equal(orphanRes.body.ok, true)
+    assert.equal(Object.hasOwn(conductCalls[1].arg, 'effort'), false, 'orphan effort without model is dropped')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

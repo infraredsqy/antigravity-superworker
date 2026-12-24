@@ -62,9 +62,30 @@ test('cross-harness fixture records and vocabulary satisfy their schemas', async
       ok: true,
       protocolVersion: '1',
       host: 'antigravity',
-      defaultModel: { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
-      models: [{ id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)', group: 'Google' }],
+      defaultModel: {
+        id: 'gemini-4-argon-high',
+        label: 'Gemini 4 Argon (High)',
+        efforts: ['low', 'high'],
+        defaultEffort: 'high',
+      },
+      models: [{
+        id: 'gemini-4-argon-high',
+        label: 'Gemini 4 Argon (High)',
+        group: 'Google',
+        efforts: ['low', 'high'],
+        defaultEffort: 'high',
+      }],
       complete: true,
+    }),
+    [],
+  )
+  const requestSchema = JSON.parse(await readFile(join(schemasDir, 'control-plane-request.schema.json'), 'utf8'))
+  assert.deepEqual(
+    validate(requestSchema, {
+      project: 'C:/demo/project',
+      prompt: 'hold the next node',
+      model: 'flash',
+      effort: 'high',
     }),
     [],
   )

@@ -446,3 +446,25 @@ test('disabledPlugins defaults match DSH factory defaults and resetGlobalConfig 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('resetGlobalConfig clears host-keyed global model overrides', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-reset-model-'))
+  const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+  try {
+    const setDsh = await words.setConfig('', 'global', undefined, 'model', '{"dsh":{"model":"p/m1","effort":"high"},"antigravity":"flash"}')
+    assert.equal(setDsh.ok, true, setDsh.detail ?? '')
+    const before = await words.readGlobalConfig('')
+    assert.equal(before.entries.model?.sources?.dsh, 'global')
+    assert.equal(before.entries.model?.sources?.antigravity, 'global')
+
+    const reset = await words.resetGlobalConfig('')
+    assert.equal(reset.ok, true, reset.detail ?? '')
+    const after = await words.readGlobalConfig('')
+    assert.equal(after.ok, true)
+    assert.notEqual(after.entries.model?.layer, 'global')
+    assert.equal(after.entries.model?.sources?.dsh, undefined)
+    assert.equal(after.entries.model?.sources?.antigravity, undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

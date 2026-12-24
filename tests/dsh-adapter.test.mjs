@@ -529,3 +529,38 @@ test('open preserves model_required code from DSH inbound door and discoverDshDo
     await rm(unifiedDir, { recursive: true, force: true })
   }
 })
+
+test('open forwards effort beside model and drops orphan or blank effort', async () => {
+  const fake = await startFakeDshDoor({ pid: PID_A, token: TOKEN_A, requireExplicitModel: false })
+  const strictFake = await startFakeDshDoor({ pid: PID_B, token: TOKEN_A, requireExplicitModel: true })
+  const doorsDir = await tempDoorsDir()
+  const strictDir = await tempDoorsDir()
+  try {
+    await writeDshDoorFile(doorsDir, `${PID_A}.json`, doorRecord({ pid: PID_A, port: fake.port(), token: TOKEN_A, startedAt: isoAt(0) }))
+    const adapter = adapterOf({ SW_DSH_DOORS_DIR: doorsDir }, { alivePids: new Set([PID_A]) })
+
+    await adapter.open({ cwd: 'C:/demo/project', prompt: 'with effort', model: 'zhipu/glm-5.3-flash', effort: ' high ' })
+    await adapter.open({ cwd: 'C:/demo/project', prompt: 'blank effort', model: 'zhipu/glm-5.3-flash', effort: '   ' })
+    await adapter.open({ cwd: 'C:/demo/project', prompt: 'orphan effort', effort: 'high' })
+
+    assert.equal(fake.state.opens.length, 3)
+    assert.equal(fake.state.opens[0].model, 'zhipu/glm-5.3-flash')
+    assert.equal(fake.state.opens[0].effort, 'high')
+    assert.equal(fake.state.opens[1].model, 'zhipu/glm-5.3-flash')
+    assert.equal(Object.hasOwn(fake.state.opens[1], 'effort'), false)
+    assert.equal(Object.hasOwn(fake.state.opens[2], 'model'), false)
+    assert.equal(Object.hasOwn(fake.state.opens[2], 'effort'), false)
+
+    await writeDshDoorFile(strictDir, `${PID_B}.json`, doorRecord({ pid: PID_B, port: strictFake.port(), token: TOKEN_A, startedAt: isoAt(1) }))
+    const strictAdapter = adapterOf({ SW_DSH_DOORS_DIR: strictDir }, { alivePids: new Set([PID_B]) })
+    const refused = await strictAdapter.open({ cwd: 'C:/demo/project', prompt: 'effort only', effort: 'high' })
+    assert.equal(refused.ok, false)
+    assert.equal(refused.code, 'model_required')
+    assert.equal(strictFake.state.opens.length, 0)
+  } finally {
+    await stopFake(fake)
+    await stopFake(strictFake)
+    await rm(doorsDir, { recursive: true, force: true })
+    await rm(strictDir, { recursive: true, force: true })
+  }
+})

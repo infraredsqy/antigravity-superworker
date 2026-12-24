@@ -780,3 +780,61 @@ test('the sandbox host globals mirror the panel artifact: every PANEL_PREF_FIELD
     'the hand-carried fixture names exactly the fields the real panel declares — the artifact moving means one edit here',
   )
 })
+
+test('port wires advanceCycle, retryNode, consultInit, and host-scoped unsetGlobalConfig', async (t) => {
+  const seen = []
+  let advanceReply = { ok: true, word: 'advance', sessions: ['s-adv'], plan: 'dispatch' }
+  const sandbox = await mountShellSandbox(t, {
+    getWorkspaceUris: () => Promise.resolve(['file:///c%3A/Users/demo/dsh-superworker']),
+    fetchImpl: defaultShellFetch({
+      routes: {
+        '/api/ui/conduct': (_path, init) => {
+          const body = JSON.parse(init.body)
+          seen.push({ route: '/api/ui/conduct', body })
+          if (body.action === 'advance') return jsonResponse(200, advanceReply)
+          return jsonResponse(200, { ok: true, word: 'dispatch', session: 's-retry' })
+        },
+        '/api/ui/open': (_path, init) => {
+          const body = JSON.parse(init.body)
+          seen.push({ route: '/api/ui/open', body })
+          return jsonResponse(200, { ok: true, session: 's-init' })
+        },
+        '/api/ui/config': (_path, init) => {
+          const body = JSON.parse(init.body)
+          seen.push({ route: '/api/ui/config', body })
+          return jsonResponse(200, { ok: true, text: '' })
+        },
+      },
+    }),
+  })
+
+  assert.ok(sandbox.mounted)
+  const { port } = sandbox.mounted
+
+  const advOk = JSON.parse(JSON.stringify(await port.advanceCycle('antigravity', 'c:/repo', 'c1')))
+  assert.deepEqual(advOk, { ok: true, text: '', session: 's-adv' })
+
+  advanceReply = { ok: true, word: 'advance', sessions: [], plan: 'stop_pipeline' }
+  const advParked = JSON.parse(JSON.stringify(await port.advanceCycle('antigravity', 'c:/repo', 'c1')))
+  assert.deepEqual(advParked, { ok: true, text: '' })
+
+  advanceReply = { ok: true, word: 'advance', sessions: [], failures: [{ node_id: 'n1', error: 'boom' }], plan: 'dispatch' }
+  const advFail = JSON.parse(JSON.stringify(await port.advanceCycle('antigravity', 'c:/repo', 'c1')))
+  assert.deepEqual(advFail, { ok: false, code: 'dispatch-refused', detail: 'boom' })
+
+  const retried = JSON.parse(JSON.stringify(await port.retryNode('antigravity', 'c:/repo', 'c1', 'n1')))
+  assert.deepEqual(retried, { ok: true, text: '', session: 's-retry' })
+
+  const inited = JSON.parse(JSON.stringify(await port.consultInit('antigravity', 'c:/repo')))
+  assert.deepEqual(inited, { ok: true, text: '', session: 's-init' })
+
+  await port.unsetGlobalConfig('antigravity', '', 'model', 'antigravity')
+  await port.unsetGlobalConfig('antigravity', '', 'max_agents')
+
+  assert.deepEqual(seen.slice(3), [
+    { route: '/api/ui/conduct', body: { root: 'c:/repo', action: 'retry', node: 'n1', cycle: 'c1' } },
+    { route: '/api/ui/open', body: { root: 'c:/repo', kind: 'init' } },
+    { route: '/api/ui/config', body: { root: '', layer: 'global', action: 'unset', key: 'model', host: 'antigravity' } },
+    { route: '/api/ui/config', body: { root: '', layer: 'global', action: 'unset', key: 'max_agents' } },
+  ])
+})
