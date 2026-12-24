@@ -2475,12 +2475,8 @@ const BUILTIN_KNOBS = {
 	model: {
 		kind: "routes",
 		default: null,
-		layers: [
-			"node",
-			"cycle",
-			"project"
-		],
-		summary: "which model the sessions this node or line opens use, per host: a map of host name to that host's own route, so a project naming both a local model and a remote one never hands one host the other's word. The map is laid on host by host (node > cycle > project): a narrower layer stating one host leaves every other host on the wider layer's entry, so stating a model for one harness never silences the inherited default for another. Only a host no layer names opens on that host's own default, which is the only thing one host may say about another; a call's own --model wins over the whole chain"
+		layers: CHAIN_LAYERS,
+		summary: "which model the sessions this node, line or workspace opens use, per host: a map of host name to that host's own bound selection — the route, with an optional thinking effort beside it (`{\"dsh\": {\"model\": \"provider/model\", \"effort\": \"high\"}}`; a bare route string reads as the model at its default effort). The map is laid on host by host (node > cycle > project > global): a narrower layer stating one host leaves every other host on the wider layer's entry, and restating a host's model without an effort resets that host to the new model's default effort — an effort is bound to its model and never carried across a model change. Only a host no layer names opens on that host's own default, which is the only thing one host may say about another; a call's own --model wins over the whole chain"
 	},
 	host: {
 		kind: "word",
@@ -2657,10 +2653,14 @@ function parseConfigValue(kind, value, values, literal) {
 * One host-keyed route map, moved into the knob's own domain; `null` when it does not move.
 *
 * The shape is the whole rule this gate enforces, and it is deliberately the *only* rule: a plain
-* object whose every key is a non-empty host name and every value a non-empty route. Nothing here
-* judges what a route looks like — `provider/model` is one harness's spelling and another's is a bare
-* alias — because a word only its own host can resolve is exactly the fact this kind exists to keep.
-*
+* object whose every key is a non-empty host name and every value that host's own entry — a
+* non-empty route (the older spelling, the model at its default effort), or the bound entry object
+* `{"model": route, "effort": effort}` where the model is required and the effort optional. Nothing
+* here judges what a route or an effort looks like — `provider/model` is one harness's spelling and
+* another's is a bare alias, and the effort is that harness's own reasoning-level word — because a
+* word only its own host can resolve is exactly the fact this kind exists to keep. The one thing
+* judged about the binding is its shape: an entry carrying an effort without a model is refused,
+* whole, exactly as the write side refuses it.
 * An empty map is refused rather than read as "nothing stated": a layer that wants to say nothing
 * leaves the key out (`unset`), so `{}` on disk is a hand edit with no meaning to honour. The one
 * string form taken is the legacy one (`parseRouteMap` never sees it) — see {@link legacyRouteOf}.
@@ -2671,10 +2671,24 @@ function parseRouteMap(value) {
 	const keys = Object.keys(value);
 	if (keys.length === 0) return null;
 	for (const key of keys) {
-		const route = value[key];
 		if (typeof key !== "string" || key.trim().length === 0) return null;
-		if (typeof route !== "string" || route.trim().length === 0) return null;
-		out[key] = route;
+		const entry = value[key];
+		if (typeof entry === "string") {
+			if (entry.trim().length === 0) return null;
+			out[key] = entry;
+			continue;
+		}
+		if (!isJsonObject(entry)) return null;
+		if (Object.keys(entry).some((field) => field !== "model" && field !== "effort")) return null;
+		const model = entry["model"];
+		const effort = entry["effort"];
+		if (typeof model !== "string" || model.trim().length === 0) return null;
+		if (effort !== void 0 && (typeof effort !== "string" || effort.trim().length === 0)) return null;
+		const trimmedEffort = effort === void 0 ? void 0 : effort.trim();
+		out[key] = trimmedEffort === void 0 ? { model } : {
+			model,
+			effort: trimmedEffort
+		};
 	}
 	return out;
 }
@@ -2693,19 +2707,37 @@ function parseRouteMap(value) {
 *   leak this kind removes; doctor names the file so the person can rewrite it once.
 *
 * Neither shape is judged for what a route looks like: only the serving host knows that.
+*
+* The route is the model half of the host's **bound selection**: the entry object may carry a
+* thinking effort beside the model, and this reader hands both back (`selectionForHostOf`) so a
+* caller that spells selections can carry the effort with it. An effort an entry states without a
+* model never gets this far — the map gate refuses the whole cell first.
 */
-function routeForHostOf(value, host, drivingHost) {
+function selectionForHostOf(value, host, drivingHost) {
 	if (value === null || value === void 0) return void 0;
 	if (typeof value === "string") {
 		const word = value.trim();
 		if (word.length === 0) return void 0;
 		if (host === void 0 || drivingHost === void 0) return void 0;
-		return host === drivingHost ? word : void 0;
+		return host === drivingHost ? { model: word } : void 0;
 	}
 	if (typeof value !== "object") return void 0;
 	if (host === void 0) return void 0;
 	const held = value[host];
-	return typeof held === "string" && held.trim().length > 0 ? held : void 0;
+	if (typeof held === "string") return held.trim().length > 0 ? { model: held } : void 0;
+	if (isJsonObject(held)) {
+		if (Object.keys(held).some((key) => key !== "model" && key !== "effort")) return void 0;
+		const model = held["model"];
+		if (typeof model !== "string" || model.trim().length === 0) return void 0;
+		const effort = held["effort"];
+		if (effort === void 0) return { model };
+		if (typeof effort !== "string") return void 0;
+		const trimmedEffort = effort.trim();
+		return trimmedEffort.length === 0 ? void 0 : {
+			model,
+			effort: trimmedEffort
+		};
+	}
 }
 /**
 * Whether one parsed value sits under a count's own floor: the half of the count gate the kind does
@@ -2744,7 +2776,7 @@ function defaultOf(spec, root) {
 * expectation with these words, so the sentence cannot drift apart between the two gates.
 */
 function routesExpectation() {
-	return "a map of host name to that host's own model route (for example {\"dsh\": \"provider/model\"})";
+	return "a map of host name to that host's own model route (for example {\"dsh\": \"provider/model\"} or {\"dsh\": {\"model\": \"provider/model\", \"effort\": \"high\"}}; an effort never lands without its model)";
 }
 /** The refusal sentence of the write side: it names the key and what this kind takes (a knob with a vocabulary names the vocabulary along with it, and a count with its own floor names the floor). */
 function refuseMessage(key, spec, value) {
@@ -2982,14 +3014,20 @@ async function chainValues(root, options, narrow, wide = ["global", "project"], 
 	return out;
 }
 /**
-* One `routes` layer laid onto the reading beneath it: the narrower layer's cell wins **host by host**,
-* and every host it does not name keeps the route — and the source layer — it already had.
+* One `routes` layer laid onto the reading beneath it: the narrower layer's cell wins **host by
+* host**, and every host it does not name keeps the entry — and the source layer — it already had.
 *
 * This is what keying a cell by host is for. A line that routes its sessions to another harness says
 * nothing about the harness it did not name, so reading its whole cell as one unit would silently drop
 * the project's entry for this one. `source` and `sources` therefore move together: `sources` maps each
 * host to the layer that stated **that host's** entry, and `source` stays the layer that spoke most
 * recently, which is a true statement about the cell rather than about any one host.
+*
+* An entry travels **whole**: the narrower layer's selection for a host replaces the wider layer's
+* entry for that host, model and effort together. That is the binding kept honest — a narrower layer
+* that restates a host's model without an effort lands as "the new model at its default effort", not
+* as the old model's effort carried across the model change; and an effort alone can never travel,
+* because the gate refuses an entry that carries one without a model.
 *
 * A legacy bare word is not a map and cannot be keyed for a host it never named, so it travels whole
 * and leaves no per-host source behind: that shape belongs to the host reading the record
@@ -3179,10 +3217,11 @@ function refuseNotARouteCell(key, spec, shown, host, path) {
 * read through the knob gate (`parseKnobValue`), a well-formed map is the map the merge lays onto,
 * and anything else it answers (a cell that states nothing, the legacy bare word, a broken shape)
 * merges over an empty map — the same preparatory reading `layerValuesOf` gives the words layer.
-* The merge lays one key on (`route`) or takes one off (`null`); a map emptied by the merge lands as
-* "no cell" (`null`), because an empty map on disk is a hand edit with no meaning to honour
-* (`parseRouteMap`). The merged value goes back through the knob gate: a map that does not parse is
-* a refusal naming the key, thrown inside the caller's lock.
+* The merge lays one key on (`route`: the older bare route string, or the bound entry object with
+* its effort) or takes one off (`null`); a map emptied by the merge lands as "no cell" (`null`),
+* because an empty map on disk is a hand edit with no meaning to honour (`parseRouteMap`). The
+* merged value goes back through the knob gate: a map that does not parse — an orphan effort
+* included — is a refusal naming the key, thrown inside the caller's lock.
 */
 function mergedRouteCell(spec, key, path, raw, host, route) {
 	const parsed = parseKnobValue(spec, raw);
@@ -3609,22 +3648,16 @@ async function cycleWhenShelved(root, options = {}) {
 	})).whenShelved;
 }
 /**
-* The model route one line's sessions open with, **read for one host**: the chain's `model` cell is a
-* map of host to route, so the answer is that map's entry for the host this session will really run on
-* — never a blanket value handed to whichever harness happens to open next.
-*
-* `host` is the host that will open this session (the caller resolves it first, `cycleHost`), and
-* `drivingHost` is the harness reading the records; a legacy bare-string cell (a build before the map
-* shape) resolves for the driving host alone, see `routeForHostOf`. Nothing anywhere leaves it
-* `undefined`, and the opener then sends no model at all — the target host's own default is in charge,
-* which is the only thing one host may say about another.
-*
-* The two readers are one shape because the two knobs are: both take the line layer and a wide one, so
-* neither is in the folded set `cyclePolicy` returns, and the verbs that print a whole set lay these on
-* top of it. The route is carried whole — splitting it is the opener's business.
+* The **bound selection** one line's or node's sessions open with for one host: the model route and,
+* when the winning entry states one, the thinking effort bound to it. The resolution is `cycleModel`'s
+* own — the chain's `model` cell read for the host this session will really run on — and the effort
+* travels only while it stays bound: a narrower layer that restated the model without an effort has
+* already reset it to the new model's default (the effort is absent here), and an effort can never
+* appear without the model, because no gate lets one land alone. The empty answer (neither field) is
+* the host's own default speaking, model and effort alike.
 */
-async function cycleModel(root, options = {}) {
-	return routeForHostOf((await resolveConfig(root, {
+async function cycleSelection(root, options = {}) {
+	return selectionForHostOf((await resolveConfig(root, {
 		homeDir: options.homeDir,
 		cycle: options.cycle,
 		...options.node === void 0 ? {} : { node: options.node }
@@ -9771,7 +9804,7 @@ const GROUPS = {
 		"word": "config",
 		"prog": "config",
 		"summary": "this machine's and this project's settings",
-		"description": "Every setting is a knob with a kind, and one chain: this node -> this line -> this project -> this machine -> factory default. Narrower layers cover wider ones, and the same name may be stated on several layers at once: the resolution is deterministic, and `list` says which layer each value in force came from -- one layer word for a scalar, and one per host for the one host-keyed kind (`model`), because its entries can come from different layers at once; `describe <key>` says the same for one knob, and `get` prints the value alone. The table is the built-in settings plus every knob the installed plugins declare -- `list` prints it as one JSON document, and a name nobody declares is refused. Not every knob takes every layer: `max_agents` and `worktree_mode` take the two wide layers (`project`, `global`); `starter_preset` takes `global` alone; `when_shelved` and `parallel` take `cycle`, `project`, `global`; `node_review_rounds` and `on_review_limit` take all four (`node`, `cycle`, `project`, `global`); `model` takes `node`, `cycle`, `project`; `host` takes only the two narrow layers (`--node <id>`, `--cycle <id>`). A plugin's knob takes all four by default unless its declaration narrows it. The two file layers are `~/.superworker/config.json` (global: travels with the person and the machine, never generated for you) and `<project>/.superworker/config.json` (travels with the project; `init` lands the starter preset's fields there); the two narrow ones ride on the cycle record and on one node's own `config.json`. `set` stores a value and `unset` drops that one layer's entry -- a switch is turned off by setting `off`, while dropping its entry is `unset`; for a number / integer / word `off` is not a value, and `unset` is the only way off. `set` / `unset` write exactly one layer: the project layer unless --global / --cycle / --node says otherwise.",
+		"description": "Every setting is a knob with a kind, and one chain: this node -> this line -> this project -> this machine -> factory default. Narrower layers cover wider ones, and the same name may be stated on several layers at once: the resolution is deterministic, and `list` says which layer each value in force came from -- one layer word for a scalar, and one per host for the one host-keyed kind (`model`), because its entries can come from different layers at once; `describe <key>` says the same for one knob, and `get` prints the value alone. The table is the built-in settings plus every knob the installed plugins declare -- `list` prints it as one JSON document, and a name nobody declares is refused. Not every knob takes every layer: `max_agents` and `worktree_mode` take the two wide layers (`project`, `global`); `starter_preset` takes `global` alone; `when_shelved` and `parallel` take `cycle`, `project`, `global`; `node_review_rounds` and `on_review_limit` take all four (`node`, `cycle`, `project`, `global`); `model` takes all four (`node`, `cycle`, `project`, `global` -- unset everywhere follows the host's own default); `host` takes only the two narrow layers (`--node <id>`, `--cycle <id>`). A plugin's knob takes all four by default unless its declaration narrows it. The `model` cell is a bound selection per host: the route, with an optional thinking effort beside it (`{\"dsh\": {\"model\": \"provider/model\", \"effort\": \"high\"}}` -- `config set model <route> --host dsh --effort high` writes the same thing, and a bare route string reads as the model at its default effort). The effort is bound to its model: restating a host's model without an effort resets that host to the new model's default effort, and an effort without a model is refused -- switching models never silently carries an old effort across. The two file layers are `~/.superworker/config.json` (global: travels with the person and the machine, never generated for you) and `<project>/.superworker/config.json` (travels with the project; `init` lands the starter preset's fields there); the two narrow ones ride on the cycle record and on one node's own `config.json`. `set` stores a value and `unset` drops that one layer's entry -- a switch is turned off by setting `off`, while dropping its entry is `unset`; for a number / integer / word `off` is not a value, and `unset` is the only way off. `set` / `unset` write exactly one layer: the project layer unless --global / --cycle / --node says otherwise.",
 		"dest": "config_command",
 		"commands": [
 			{
@@ -9867,6 +9900,11 @@ const GROUPS = {
 						"flags": ["--host"],
 						"metavar": "HOST",
 						"help": "For a host-keyed knob (`model`), which host's entry this value states: the other hosts' entries are kept. Default: the harness running this command"
+					},
+					{
+						"flags": ["--effort"],
+						"metavar": "EFFORT",
+						"help": "For a host-keyed knob (`model`), the thinking effort bound to the model just named (a host's own reasoning-level word): it lands beside that model and never without one. Refused on a scalar knob, a whole-map value, and every verb but `set`"
 					},
 					{ "flags": ["--project"] }
 				],
@@ -10177,14 +10215,19 @@ const BASE = pluginBase();
 const NEW_NODE = "%DUID%";
 /**
 * The config.json cells one route spells: the host as the plain word, the model as the one-host map
-* it was resolved for. A cell that resolved to nothing writes nothing — this is the "only a non-empty
-* override lands" half of the rule, kept beside the writer so the two cannot drift.
+* it was resolved for — the bound entry object when the selection states an effort, the bare route
+* string when it does not (the model at its default effort, the shape every older reader takes). A
+* cell that resolved to nothing writes nothing — this is the "only a non-empty override lands" half
+* of the rule, kept beside the writer so the two cannot drift.
 */
 function routeCellsOf(route) {
 	if (route === void 0) return {};
 	const cells = {};
 	if (route.host !== void 0 && route.host !== "") cells["host"] = route.host;
-	if (route.model !== void 0 && route.model !== "" && route.modelHost !== void 0 && route.modelHost !== "") cells["model"] = { [route.modelHost]: route.model };
+	if (route.model !== void 0 && route.model !== "" && route.modelHost !== void 0 && route.modelHost !== "") cells["model"] = { [route.modelHost]: route.modelEffort === void 0 || route.modelEffort === "" ? route.model : {
+		model: route.model,
+		effort: route.modelEffort
+	} };
 	return cells;
 }
 /**
@@ -10287,9 +10330,9 @@ function policyOf(value, key) {
 		key
 	};
 }
-/** The model one map states for one host, or undefined. */
-function modelFor(map, host, drivingHost) {
-	return routeForHostOf(map, host, drivingHost);
+/** The bound selection one map states for one host — the model, and the effort bound to it — or undefined when it states none for it. */
+function selectionFor(map, host, drivingHost) {
+	return selectionForHostOf(map, host, drivingHost);
 }
 /**
 * One offer's route verdict. `apply` carries only the cells that actually resolved — a landing with
@@ -10315,7 +10358,8 @@ async function resolveInsertRoute(input) {
 	const genericModel = chain["model"]?.value ?? null;
 	const target = pluginHost ?? genericHost;
 	const modelHost = target ?? drivingHost;
-	const model = modelHost === void 0 ? void 0 : modelFor(pluginModel, modelHost, drivingHost) ?? modelFor(genericModel, modelHost, drivingHost);
+	const selection = modelHost === void 0 ? void 0 : selectionFor(pluginModel, modelHost, drivingHost) ?? selectionFor(genericModel, modelHost, drivingHost);
+	const model = selection?.model;
 	if (target !== void 0 && target !== drivingHost && probe !== void 0) {
 		if ((await hostOfflineOf(probe, target, root, model, warnings, folder.name)).offline) {
 			if (offline.policy === "skip") return {
@@ -10324,16 +10368,17 @@ async function resolveInsertRoute(input) {
 				key: offline.key
 			};
 			if (offline.policy === "fallback") {
-				const fallbackModel = drivingHost === void 0 ? void 0 : modelFor(pluginModel, drivingHost, drivingHost) ?? modelFor(genericModel, drivingHost, drivingHost);
+				const fallbackSelection = drivingHost === void 0 ? void 0 : selectionFor(pluginModel, drivingHost, drivingHost) ?? selectionFor(genericModel, drivingHost, drivingHost);
 				return {
 					kind: "fallback",
 					target,
 					key: offline.key,
 					route: {
 						...drivingHost === void 0 ? {} : { host: drivingHost },
-						...fallbackModel === void 0 || drivingHost === void 0 ? {} : {
+						...fallbackSelection === void 0 || drivingHost === void 0 ? {} : {
 							modelHost: drivingHost,
-							model: fallbackModel
+							model: fallbackSelection.model,
+							...fallbackSelection.effort === void 0 ? {} : { modelEffort: fallbackSelection.effort }
 						}
 					}
 				};
@@ -10342,9 +10387,10 @@ async function resolveInsertRoute(input) {
 	}
 	const route = {
 		...target === void 0 ? {} : { host: target },
-		...model === void 0 || modelHost === void 0 ? {} : {
+		...selection === void 0 || modelHost === void 0 ? {} : {
 			modelHost,
-			model
+			model: selection.model,
+			...selection.effort === void 0 ? {} : { modelEffort: selection.effort }
 		}
 	};
 	if (route.host === void 0 && route.model === void 0) return { kind: "none" };
@@ -10767,6 +10813,21 @@ async function placeholderHolderGone(file) {
 	if (!Number.isInteger(pid) || pid <= 0) return true;
 	return !holderAlive(pid);
 }
+/**
+* Validate and trim an explicit call-time `(model, effort)` selection: whitespace-only `effort`
+* is refused, and `effort` without a non-empty `model` is refused so it cannot be orphaned from
+* its route. Returns `undefined` when the call names neither (leaving the chain to decide).
+*/
+function normalizeNamedSelection(path, named, namedEffort) {
+	const trimmedModel = named === void 0 ? void 0 : named.trim();
+	const trimmedEffort = namedEffort === void 0 ? void 0 : namedEffort.trim();
+	if (namedEffort !== void 0 && trimmedEffort === "") throw new RecordError("invalid_value", path, "effort must be a non-empty string when provided (omit it to use the model's default effort)");
+	if (trimmedEffort !== void 0 && (trimmedModel === void 0 || trimmedModel === "")) throw new RecordError("invalid_value", path, `effort ${JSON.stringify(trimmedEffort)} requires a model: pass model beside effort, or omit effort`);
+	if (trimmedModel !== void 0 && trimmedModel !== "") return {
+		model: trimmedModel,
+		...trimmedEffort === void 0 ? {} : { effort: trimmedEffort }
+	};
+}
 /** Build the per-root context the conductor verb groups are wired over. */
 function createConductorContext(root, executor, options, paths, dag, cycles) {
 	const chainOptions = { homeDir: options.homeDir };
@@ -10952,20 +11013,24 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 			});
 		});
 	};
-	async function modelOf(line, nodeId, named, host) {
-		if (named !== void 0 && named !== "") return named;
+	async function selectionOf(line, nodeId, named, namedEffort, host) {
+		const explicit = normalizeNamedSelection(paths.stateJson, named, namedEffort);
+		if (explicit !== void 0) return explicit;
 		const target = host ?? options.drivingHost;
-		const policy = await cycleModel(root, {
+		const bound = await cycleSelection(root, {
 			homeDir: options.homeDir,
 			cycle: String(line.id ?? ""),
 			node: nodeId,
 			...target === void 0 ? {} : { host: target },
 			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
 		});
-		if (policy !== void 0) return policy;
+		if (bound !== void 0) return {
+			model: bound.model,
+			...bound.effort === void 0 ? {} : { effort: bound.effort }
+		};
 		const fromEnv = envModel();
-		if (fromEnv === void 0) return void 0;
-		return target === void 0 || options.drivingHost === void 0 || target === options.drivingHost ? fromEnv : void 0;
+		if (fromEnv === void 0) return {};
+		return target === void 0 || options.drivingHost === void 0 || target === options.drivingHost ? { model: fromEnv } : {};
 	}
 	async function hostOf(line, nodeId, named) {
 		if (named !== void 0 && named !== "") return named;
@@ -11029,7 +11094,7 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		prepareOptions,
 		landOffers,
 		settleNode,
-		modelOf,
+		selectionOf,
 		hostOf,
 		applySteps
 	};
@@ -11160,7 +11225,10 @@ function buildRunDoc(input) {
 		...cyclePolicy(cycle),
 		when_shelved: input.whenShelved,
 		parallel: input.parallel,
-		...input.model === void 0 ? {} : { model: input.model }
+		...input.model === void 0 ? {} : {
+			model: input.model,
+			...input.effort === void 0 ? {} : { model_effort: input.effort }
+		}
 	}).map(([key, value]) => `${key}=${String(value)}`).join(", ");
 	const holding = cycleHoldingIds(cycle).map(short$1);
 	return `${[
@@ -11223,6 +11291,7 @@ async function prepareDispatch(root, target = {}, options = {}) {
 			declaredKnobs,
 			node: entry.node_id
 		});
+		const selection = selectionForHostOf(nodeChain["model"]?.value, typeof nodeChain["host"]?.value === "string" && nodeChain["host"].value !== "" ? nodeChain["host"].value : options.drivingHost, options.drivingHost);
 		const doc = buildRunDoc({
 			cycle,
 			node: record,
@@ -11231,7 +11300,8 @@ async function prepareDispatch(root, target = {}, options = {}) {
 			method,
 			whenShelved: nodeChain["when_shelved"]?.value === "continue" ? "continue" : "stop",
 			parallel: typeof nodeChain["parallel"]?.value === "number" ? nodeChain["parallel"].value : 1,
-			model: routeForHostOf(nodeChain["model"]?.value, typeof nodeChain["host"]?.value === "string" && nodeChain["host"].value !== "" ? nodeChain["host"].value : options.drivingHost, options.drivingHost)
+			model: selection?.model,
+			effort: selection?.effort
 		});
 		const runDocPath = nodeRunDocPath(paths, entry.node_id);
 		try {
@@ -11318,7 +11388,7 @@ function conductorDispatchVerbs(ctx) {
 				material = slot;
 			}
 			const host = await ctx.hostOf(cycle, nodeId, input?.host);
-			const model = await ctx.modelOf(cycle, nodeId, input?.model, host);
+			const selection = await ctx.selectionOf(cycle, nodeId, input?.model, input?.effort, host);
 			const dryRun = envSpawnDryRun();
 			const request = {
 				cycle: cycleId,
@@ -11326,7 +11396,8 @@ function conductorDispatchVerbs(ctx) {
 				role: "execute",
 				...known.inserted_by === void 0 ? {} : { inserted_by: known.inserted_by },
 				prompt: material.prompt_text,
-				...model === void 0 ? {} : { model },
+				...selection.model === void 0 ? {} : { model: selection.model },
+				...selection.effort === void 0 ? {} : { effort: selection.effort },
 				...host === void 0 ? {} : { host },
 				...dryRun ? { dryRun: true } : {}
 			};
@@ -11387,7 +11458,7 @@ function conductorDispatchVerbs(ctx) {
 			const blocked = await collectGates("dispatch", pluginContextValue, folders, warnings, true, assembly);
 			const prompt = launchPromptPath(paths, cycleId, nodeId);
 			const host = await ctx.hostOf(cycle, nodeId, input?.host);
-			const model = await ctx.modelOf(cycle, nodeId, input?.model, host);
+			const selection = await ctx.selectionOf(cycle, nodeId, input?.model, input?.effort, host);
 			return {
 				action: "dispatch",
 				dry_run: true,
@@ -11397,7 +11468,8 @@ function conductorDispatchVerbs(ctx) {
 				prompt,
 				prompt_text: promptTextOf(nodeId),
 				material: cell.prompt_on_disk ? "on_disk" : "to_land",
-				...model === void 0 ? {} : { model },
+				...selection.model === void 0 ? {} : { model: selection.model },
+				...selection.effort === void 0 ? {} : { effort: selection.effort },
 				...host === void 0 ? {} : { host },
 				blocked,
 				warnings
@@ -11946,10 +12018,15 @@ async function modelCellOfFile(path) {
 		return null;
 	}
 }
-/** The host names one `model` map states, in the order the file lists them. */
+/** The host names one `model` map states, in the order the file lists them: a bare route string or a bound entry object (model, optional effort) both count — an entry the map gate would read is an entry this check-up sees. */
 function routeHostsOf(value) {
 	if (!isJsonObject(value)) return [];
-	return Object.entries(value).filter(([, route]) => typeof route === "string").map(([host]) => host);
+	return Object.entries(value).filter(([, route]) => {
+		if (typeof route === "string") return route.trim().length > 0;
+		if (!isJsonObject(route)) return false;
+		const model = route["model"];
+		return typeof model === "string" && model.trim().length > 0;
+	}).map(([host]) => host);
 }
 /**
 * The two model-shape cells, each present only when the state it names is here:
@@ -11971,17 +12048,18 @@ async function modelChecks(root, options = {}) {
 	const paths = recordPaths(root);
 	if (!isDirectoryThere(paths.recordDir)) return cells;
 	const found = [];
-	const take = async (where, cycle, path) => {
+	const take = async (where, cycle, path, isGlobal = false) => {
 		const data = await modelCellOfFile(path);
 		if (data === null || !Object.hasOwn(data, "model")) return;
 		found.push({
 			where,
 			cycle,
+			isGlobal,
 			value: data["model"]
 		});
 	};
 	await take(`${RECORD_DIR_NAME}/config.json`, null, paths.configJson);
-	await take("~/.superworker/config.json", null, globalConfigPath(options.homeDir));
+	await take("~/.superworker/config.json", null, globalConfigPath(options.homeDir), true);
 	try {
 		const { nodes } = await readNodeTable(paths);
 		for (const id of Object.keys(nodes)) await take(`${RECORD_DIR_NAME}/nodes/${id}/config.json`, null, nodeConfigPath(paths, id));
@@ -12011,6 +12089,7 @@ async function modelChecks(root, options = {}) {
 			if (policies !== void 0 && policies !== null && Object.hasOwn(policies, "model")) found.push({
 				where: `${RECORD_DIR_NAME}/state.json line ${JSON.stringify(id)}`,
 				cycle: id,
+				isGlobal: false,
 				value: policies["model"]
 			});
 			hostsByCycle.set(id, await hostsOfCycle(record));
@@ -12025,6 +12104,7 @@ async function modelChecks(root, options = {}) {
 			});
 			continue;
 		}
+		if (cell.isGlobal) continue;
 		const hosts = routeHostsOf(cell.value);
 		if (hosts.length === 0) continue;
 		const used = cell.cycle === null ? [...new Set([...hostsByCycle.values()].flat())] : hostsByCycle.get(cell.cycle) ?? [];
@@ -12313,32 +12393,37 @@ async function preflightCycle(root, cycle, options = {}) {
 			...chainOpts,
 			node: nodeId
 		}) ?? fallbackHost;
-		const model = await cycleModel(root, {
+		const selection = selectionForHostOf((await resolveConfig(root, {
 			...chainOpts,
-			node: nodeId,
-			host,
-			...options.drivingHost === void 0 ? {} : { drivingHost: options.drivingHost }
-		});
+			node: nodeId
+		}))["model"]?.value, host, options.drivingHost);
 		let group = groups.get(host);
 		if (group === void 0) {
 			group = {
 				nodeIds: [],
-				models: /* @__PURE__ */ new Set()
+				models: /* @__PURE__ */ new Set(),
+				selections: /* @__PURE__ */ new Map()
 			};
 			groups.set(host, group);
 		}
 		group.nodeIds.push(nodeId);
-		if (model !== void 0 && model !== "") group.models.add(model);
+		if (selection !== void 0) {
+			group.models.add(selection.model);
+			const key = `${selection.model}\u0000${selection.effort ?? ""}`;
+			if (!group.selections.has(key)) group.selections.set(key, selection);
+		}
 	}
 	const hosts = [];
 	for (const [host, group] of groups) {
 		const models = [...group.models];
+		const selections = [...group.selections.values()];
 		const checks = [];
 		if (options.preflightHost !== void 0) try {
 			const probed = await options.preflightHost({
 				host,
 				workspaceRoot: root,
 				models,
+				...selections.length === 0 ? {} : { selections },
 				nodeIds: group.nodeIds
 			});
 			checks.push(...probed);
@@ -12360,6 +12445,32 @@ async function preflightCycle(root, cycle, options = {}) {
 			severity: "ok",
 			summary: `static check passed for "${host}" (${group.nodeIds.length} unfinished node(s))`
 		});
+		if (options.modelsCatalog !== void 0 && selections.length > 0) {
+			let catalog = null;
+			try {
+				catalog = await options.modelsCatalog(host);
+			} catch {
+				catalog = null;
+			}
+			if (catalog !== null) {
+				const effortsOf = (modelId) => {
+					const listed = catalog.models.find((entry) => entry.id === modelId);
+					if (listed?.efforts !== void 0) return listed.efforts;
+					if (catalog.defaultModel?.id === modelId && catalog.defaultModel.efforts !== void 0) return catalog.defaultModel.efforts;
+				};
+				for (const selection of selections) {
+					if (selection.effort === void 0) continue;
+					const efforts = effortsOf(selection.model);
+					if (efforts === void 0 || efforts.includes(selection.effort)) continue;
+					checks.push({
+						check: "model-effort-unknown",
+						severity: "warn",
+						summary: `host "${host}" serves "${selection.model}" without the configured effort ${JSON.stringify(selection.effort)} (its catalog lists: ${efforts.join(", ")})`,
+						remediation: "Set the model without an effort to open at the model's own default, or pick one of the levels the catalog lists (`config set model ... --host ... --effort ...`)."
+					});
+				}
+			}
+		}
 		hosts.push({
 			host,
 			nodes: group.nodeIds,
@@ -12481,6 +12592,7 @@ function conductorDoctorVerbs(ctx) {
 				homeDir: options.homeDir,
 				drivingHost: options.drivingHost,
 				preflightHost: options.preflightHost,
+				modelsCatalog: options.modelsCatalog,
 				pluginsDir: options.pluginsDir,
 				disabledPlugins: options.disabledPlugins
 			});
@@ -12498,10 +12610,12 @@ function conductorDoctorVerbs(ctx) {
 */
 function createAdvanceVerb(ctx, base) {
 	return async (input) => {
+		const explicit = normalizeNamedSelection(ctx.paths.stateJson, input?.model, input?.effort);
 		const cycle = await ctx.resolveCycle(input?.cycle);
 		const cycleId = String(cycle.id ?? "");
 		const shared = {
-			...input?.model === void 0 ? {} : { model: input.model },
+			...explicit?.model === void 0 ? {} : { model: explicit.model },
+			...explicit?.effort === void 0 ? {} : { effort: explicit.effort },
 			...input?.host === void 0 ? {} : { host: input.host }
 		};
 		return ctx.applySteps(cycleId, {
@@ -12975,6 +13089,7 @@ function open(root, options = {}) {
 			pluginsDir: options.pluginsDir,
 			disabledPlugins: options.disabledPlugins,
 			preflightHost: options.preflightHost,
+			modelsCatalog: options.modelsCatalog,
 			drivingHost: options.drivingHost
 		}),
 		config: createConfigNamespace(root, {
@@ -13269,12 +13384,24 @@ function run(verb, body) {
 }
 /** The engine handle of one project, opened on this call's own seams. */
 function handleOf(root, io) {
+	let discovered;
+	const modelsCatalog = io.modelsCatalog ?? (io.hostsProbe === void 0 ? void 0 : async (host) => {
+		try {
+			if (discovered === void 0) discovered = io.hostsProbe.discover(io.homeDir);
+			const target = (await discovered).find((entry) => entry.capability.host === host);
+			if (target === void 0) return null;
+			return await io.hostsProbe.fetchModels(target);
+		} catch {
+			return null;
+		}
+	});
 	return open(root, {
 		executor: io.executor,
 		...io.homeDir === void 0 ? {} : { homeDir: io.homeDir },
 		...io.pluginsDir === void 0 ? {} : { pluginsDir: io.pluginsDir },
 		...io.disabledPlugins === void 0 ? {} : { disabledPlugins: io.disabledPlugins },
 		...io.preflightHost === void 0 ? {} : { preflightHost: io.preflightHost },
+		...modelsCatalog === void 0 ? {} : { modelsCatalog },
 		...io.drivingHost === void 0 ? {} : { drivingHost: io.drivingHost }
 	});
 }
@@ -14257,9 +14384,13 @@ const shownValue = (value) => {
 * when the word is not one.
 *
 * One host's route is also a legal word and may contain slashes and spaces, so the test is narrow on
-* purpose: only text that starts with `{` and parses to an object of non-empty string routes is a
-* map. Everything else is one host's route, which is what `--host` names. This is the road a caller
-* takes when it already holds a whole map — the shape `config get model` prints without `--host`.
+* purpose: only text that starts with `{` and parses to an object of well-formed entries is a map —
+* an entry is that host's bare route (the model at its default effort) or the bound entry object
+* `{"model": ..., "effort": ...}` with the model required. Everything else is one host's route, which
+* is what `--host` names. A word that *parses* as an object but carries a broken entry (an effort
+* without its model, an empty route) is refused rather than stored as a route string: an
+* object-shaped value is plainly meant as a map, and silently filing it under one host's route would
+* bury the mistake in the record.
 */
 function routeMapText(raw) {
 	const text = raw.trim();
@@ -14272,10 +14403,24 @@ function routeMapText(raw) {
 	}
 	if (!isJsonObject(parsed)) return null;
 	const out = {};
-	for (const [host, route] of Object.entries(parsed)) {
-		if (typeof route !== "string" || route.trim().length === 0) return null;
+	for (const [host, entry] of Object.entries(parsed)) {
 		if (host.trim().length === 0) return null;
-		out[host] = route;
+		if (typeof entry === "string") {
+			if (entry.trim().length === 0) return null;
+			out[host] = entry;
+			continue;
+		}
+		if (!isJsonObject(entry)) return null;
+		if (Object.keys(entry).some((field) => field !== "model" && field !== "effort")) return null;
+		const model = entry["model"];
+		const effort = entry["effort"];
+		if (typeof model !== "string" || model.trim().length === 0) return null;
+		if (effort !== void 0 && (typeof effort !== "string" || effort.trim().length === 0)) return null;
+		const trimmedEffort = effort === void 0 ? void 0 : effort.trim();
+		out[host] = trimmedEffort === void 0 ? { model } : {
+			model,
+			effort: trimmedEffort
+		};
 	}
 	return Object.keys(out).length === 0 ? null : out;
 }
@@ -14323,7 +14468,7 @@ function valueLines(reading, cycle, node) {
 	return hosts.map(([host, route], index) => {
 		const lead = index === 0 ? "  value: " : "         ";
 		const layer = layerLabel(sources[host] ?? reading?.source ?? "builtin", cycle, node);
-		return `${lead}${host.padEnd(width)} = ${pyScalar(route)} (from ${layer})`;
+		return `${lead}${host.padEnd(width)} = ${typeof route === "string" ? pyScalar(route) : pyCompact(route)} (from ${layer})`;
 	});
 }
 /**
@@ -14371,14 +14516,31 @@ function refuseHostOnScalar(key, kind, values, verb) {
 	if (kind === void 0 || kind === "routes") return;
 	throw new Error(`config ${verb} ${key} took --host ${values.host}, but ${key} is not keyed by host: only a routes cell is (the model knobs, the core's and the plugins' own). A scalar setting is one value, the same for every host. Drop --host.`);
 }
+/**
+* Refuse `--effort` everywhere it cannot travel: on a verb other than `config set` (a read answers
+* the entry whole, and an unset drops the entry whole — neither has an effort of its own to name),
+* and on a knob that is not a routes cell (an effort is bound to a model route, and a scalar has
+* none to bind to). The bound spelling is refused with the routes expectation, the same sentence
+* the engine's own write gate answers with.
+*/
+function refuseEffort(key, kind, values, verb) {
+	const named = typeof values.effort === "string" && values.effort !== "" ? values.effort : "";
+	if (named === "") return;
+	if (verb !== "set") throw new Error(`config ${verb} ${key} took --effort ${named}, but only \`config set\` states an effort: a read answers the entry whole and an unset drops the entry whole, so there is no effort of its own to name here. Drop --effort.`);
+	if (kind === void 0 || kind === "routes") return;
+	throw new Error(`config set ${key} took --effort ${named}, but ${key} wants ${routesExpectation()}: an effort is bound to a model route and never lands alone. Drop --effort.`);
+}
 const configGetVerb = run("config get", async (call) => {
 	const { values, io, superworker, root } = call;
 	const key = call.at(0);
 	const reading = await superworker.config.get(key, readLayerOf(values));
 	if (typeof values.host === "string" && values.host !== "") {
-		refuseHostOnScalar(key, await knobKindOf(root, io, key), values, "get");
-		const route = routeForHostOf(reading.value, values.host, io.drivingHost);
-		return { stdout: route === void 0 ? "-" : route };
+		const kind = await knobKindOf(root, io, key);
+		refuseHostOnScalar(key, kind, values, "get");
+		refuseEffort(key, kind, values, "get");
+		const selection = selectionForHostOf(reading.value, values.host, io.drivingHost);
+		if (selection === void 0) return { stdout: "-" };
+		return { stdout: selection.effort === void 0 ? selection.model : pyCompact(selection) };
 	}
 	return { stdout: shownValue(reading.value) };
 });
@@ -14397,21 +14559,29 @@ const configSetVerb = run("config set", async (call) => {
 	const [key, raw] = positionals.map((words) => words[0]);
 	const target = targetLayer(values);
 	const host = typeof values.host === "string" && values.host !== "" ? values.host : io.drivingHost;
+	const effort = typeof values.effort === "string" && values.effort !== "" ? values.effort : "";
 	const kind = await knobKindOf(root, io, key);
 	refuseHostOnScalar(key, kind, values, "set");
+	refuseEffort(key, kind, values, "set");
 	if (kind === "routes") {
 		const whole = routeMapText(raw);
 		if (whole !== null) {
 			const namedHost = typeof values.host === "string" && values.host !== "" ? values.host : "";
 			if (namedHost !== "") throw new Error(`config set ${key} took a whole map and --host ${namedHost} together: a map already names its hosts, so the flag has nothing left to say. Drop one of the two.`);
+			if (effort !== "") throw new Error(`config set ${key} took a whole map and --effort ${effort} together: a map already names each host's effort beside its model, so the flag has nothing left to say. Put the effort in the map, or drop it.`);
 			await superworker.config.set(key, whole, target.at);
 			const reading = await superworker.config.get(key, target.at);
 			return { stdout: `CONFIG: ${key} = ${shownValue(whole)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
 		}
+		if (raw.trim().startsWith("{")) throw new Error(`config set ${key} read a JSON object that is not a well-formed route map: ${key} wants ${routesExpectation()}, but read ${JSON.stringify(raw)}`);
 		if (host === void 0 || host === "") throw new Error(`config set ${key} needs the host this route belongs to: pass --host <name> (a route is a word only the host that serves it can read, so one value cannot stand for every host)`);
-		await superworker.config.setRoute(key, host, raw, target.at);
+		const stated = effort === "" ? raw : {
+			model: raw,
+			effort
+		};
+		await superworker.config.setRoute(key, host, stated, target.at);
 		const reading = await superworker.config.get(key, target.at);
-		return { stdout: `CONFIG: ${key}[${host}] = ${pyScalar(raw)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
+		return { stdout: `CONFIG: ${key}[${host}] = ${typeof stated === "string" ? pyScalar(stated) : pyCompact(stated)} (written to ${layerLabel(target.layer, values.cycle, values.node)})\nCONFIG: effective ${key} = ${shownValue(reading.value)} (from ${sourceText(reading, values.cycle, values.node)})` };
 	}
 	await superworker.config.set(key, raw, target.at);
 	const reading = await superworker.config.get(key, target.at);
@@ -14422,8 +14592,9 @@ const configUnsetVerb = run("config unset", async (call) => {
 	const key = call.at(0);
 	const target = targetLayer(values);
 	const namedHost = typeof values.host === "string" && values.host !== "" ? values.host : "";
-	const kind = namedHost === "" ? void 0 : await knobKindOf(root, io, key);
+	const kind = namedHost === "" && (values.effort === void 0 || values.effort === "") ? void 0 : await knobKindOf(root, io, key);
 	if (namedHost !== "") refuseHostOnScalar(key, kind, values, "unset");
+	refuseEffort(key, kind, values, "unset");
 	if (namedHost !== "" && kind === "routes") {
 		await superworker.config.unsetRoute(key, namedHost, target.at);
 		const after = await superworker.config.get(key, target.at);
@@ -15404,6 +15575,32 @@ function hostLines(host, lines, indent) {
 function modelLabelOf(model) {
 	return model.label === model.id ? model.id : `${model.label} (${model.id})`;
 }
+/** The efforts one model lists in a catalog reading, or `undefined` when the host names none for it. */
+function effortsOf(reading, modelId) {
+	const listed = reading.models.find((entry) => entry.id === modelId);
+	if (listed?.efforts !== void 0) return listed.efforts;
+	if (reading.defaultModel?.id === modelId && reading.defaultModel.efforts !== void 0) return reading.defaultModel.efforts;
+}
+/**
+* The configured bound selections this project states for one host, judged against the catalog the
+* host just served — one line per effort the catalog contradicts, and silence everywhere else: no
+* project readable here (the word also runs with no record directory under it), no selection stated,
+* no effort bound, no efforts list for that model in the catalog. The check never invents a failure
+* out of a missing catalog, which is exactly the false alarm the listing must not raise.
+*/
+async function configuredEffortWarnings(root, homeDir, drivingHost, host, reading) {
+	if (root === void 0 || root === "") return [];
+	const warnings = [];
+	try {
+		const value = (await resolveConfig(root, { ...homeDir === void 0 ? {} : { homeDir } }))["model"]?.value;
+		const selection = selectionForHostOf(value, host, drivingHost);
+		if (selection?.effort === void 0) return warnings;
+		const efforts = effortsOf(reading, selection.model);
+		if (efforts === void 0 || efforts.includes(selection.effort)) return warnings;
+		warnings.push(`  configured effort ${JSON.stringify(selection.effort)} for "${selection.model}" is not one this host lists (its catalog lists: ${efforts.join(", ")})`);
+	} catch {}
+	return warnings;
+}
 const hostsVerb = run("hosts", async (call) => {
 	const { values, io } = call;
 	const probed = io.hostsProbe === void 0 ? [] : await io.hostsProbe.discover(io.homeDir);
@@ -15419,10 +15616,14 @@ const hostsVerb = run("hosts", async (call) => {
 			return { stdout: `no online host named ${wanted} was discovered on this machine.` };
 		}
 		const reading = await io.hostsProbe.fetchModels(target);
-		if (values.json === true) return { stdout: pyIndented({
-			hosts: [target.capability],
-			models: reading
-		}) };
+		if (values.json === true) {
+			const effortWarnings = await configuredEffortWarnings(io.root, io.homeDir, io.drivingHost, target.capability.host, reading);
+			return { stdout: pyIndented({
+				hosts: [target.capability],
+				models: reading,
+				...effortWarnings.length === 0 ? {} : { effort_warnings: effortWarnings.map((line) => line.trim()) }
+			}) };
+		}
 		const lines = [`Online host ${target.capability.host} (pid ${target.capability.pid}, port ${target.capability.port}):`];
 		hostLines(target.capability, lines, "  ");
 		if (reading.supported) {
@@ -15437,6 +15638,7 @@ const hostsVerb = run("hosts", async (call) => {
 			if (reading.defaultModel !== null) lines.push(`  defaultModel: ${modelLabelOf(reading.defaultModel)}`);
 			if (reading.modelFormat !== null) lines.push(`  modelFormat: ${reading.modelFormat}`);
 		}
+		lines.push(...await configuredEffortWarnings(io.root, io.homeDir, io.drivingHost, target.capability.host, reading));
 		return { stdout: lines.join("\n") };
 	}
 	if (values.json === true) return { stdout: pyIndented({ hosts }) };
@@ -15813,7 +16015,7 @@ const dispatchVerb = run("dispatch", async (call) => {
 		};
 		const lines = ["dry run: nothing was opened, nothing was written"];
 		for (const cell of cells) {
-			const route = [cell.model === void 0 ? "" : `(model ${cell.model})`].filter((part) => part !== "").join(" ");
+			const route = [cell.model === void 0 ? "" : `(model ${cell.model})`, cell.effort === void 0 ? "" : `(effort ${cell.effort})`].filter((part) => part !== "").join(" ");
 			lines.push(`would open ${short(cell.node_id)}  ${JSON.stringify(cell.node_title)}${route === "" ? "" : `  ${route}`}`);
 			lines.push(`  prompt   ${cell.prompt}  (${cell.material === "on_disk" ? "already on disk" : "not on disk yet: the dispatch would land it"})`);
 			for (const reason of cell.blocked) lines.push(`  blocked  ${reason}`);

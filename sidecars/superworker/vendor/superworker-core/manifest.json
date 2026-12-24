@@ -4,13 +4,13 @@
   "files": [
     {
       "path": "dist/index.d.mts",
-      "bytes": 174954,
-      "sha256": "1d992ceadf70d8351222666fd773340c778687140949abf31ca33f8fd9debfa5"
+      "bytes": 180187,
+      "sha256": "2df489e5ebea632f2860dcf0be9e47369eb9f7cce0cee1acbe7a5fc30d50c27b"
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 759477,
-      "sha256": "21446cc55bba0ac845955632098b1c3b2ffaef040b5da75fb1cc56f8087dbc82"
+      "bytes": 772759,
+      "sha256": "b30e5f9ee0fe77a5acb332b4286061106ce546be684a5b397914d3fe5d60d728"
     },
     {
       "path": "dist/merge-ledger.mjs",
@@ -79,8 +79,8 @@
     },
     {
       "path": "plugins/file-split/plugin.json",
-      "bytes": 1582,
-      "sha256": "cfa69c66a6906cb0894f0942d998866e65cfe57cfda50e537642af0ceadcb385"
+      "bytes": 1763,
+      "sha256": "cccb12a93d329a3c84a5f20a7b86d6b5ac7af84f80bd8b0447169cf8df862c08"
     },
     {
       "path": "plugins/file-split/skills/en/sw-split/SKILL.md",
@@ -149,8 +149,8 @@
     },
     {
       "path": "plugins/issue/plugin.json",
-      "bytes": 1964,
-      "sha256": "681e669e6d934d8ef3b4d2955116dc342d97e48f7970589160fa17bd00f450ed"
+      "bytes": 2145,
+      "sha256": "d66816b9fbdb4061dd46907749d358f43c77ce069ea2f06e3dc7cb8649f12b72"
     },
     {
       "path": "plugins/issue/skills/en/sw-issue-discuss/SKILL.md",
@@ -309,8 +309,8 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/conduct-state.md",
-      "bytes": 25223,
-      "sha256": "0fc7aefa2ba8f1d26efbb65e9affadc291a91535907fe988fb919ce49b805374"
+      "bytes": 25451,
+      "sha256": "f69fbcd74e945f2602d42f568e2e6a0544a3a1273a7c6a9f3c3ebe2e89e87822"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-conduct/docs/git-and-worktree.md",
@@ -369,8 +369,8 @@
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/docs/cross-host.md",
-      "bytes": 1956,
-      "sha256": "01f42d5d7c10662d986f2832eb69be27a59fb0fd9f6ea08b0540574f9a9d1157"
+      "bytes": 2359,
+      "sha256": "9d2319cf8b2b28d97c8eccfc6837fdb017e36c84513a8b93ca1891b3280dda1e"
     },
     {
       "path": "plugins/pipeline/skills/en/sw-route/docs/cycle-launch.md",
@@ -419,8 +419,8 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/conduct-state.md",
-      "bytes": 23954,
-      "sha256": "683b67293da8c7989b8af8e777837b780661449bf4317e759644bc7405c81ae0"
+      "bytes": 24123,
+      "sha256": "ea08d7da778b85d936cd23861353e5830c5b6e34c2bb38f90dc95411757c28e9"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-conduct/docs/git-and-worktree.md",
@@ -479,8 +479,8 @@
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/docs/cross-host.md",
-      "bytes": 1867,
-      "sha256": "f8fa057a60c150face040a67390d73e5daa57221a9a374a79d019b1ce144e0e1"
+      "bytes": 2198,
+      "sha256": "5b5d8e9fc8e06eddb301bfd65a01b8d34c0e27e2418fa88b606acc58ccc23b9a"
     },
     {
       "path": "plugins/pipeline/skills/zh/sw-route/docs/cycle-launch.md",
@@ -569,8 +569,8 @@
     },
     {
       "path": "plugins/test-audit/plugin.json",
-      "bytes": 2507,
-      "sha256": "20213c8e9f60fffe9ab89625d2aaa313bd641b3c2062af9710324d24f6babd5e"
+      "bytes": 2688,
+      "sha256": "d60f0cc7dca34b92098db7418bd0ad1cb0b8d132cd2a7db54b9b4d692c2e23e1"
     },
     {
       "path": "plugins/test-audit/skills/en/sw-test-audit/SKILL.md",

@@ -24,6 +24,13 @@ interface DispatchRequest {
    */
   readonly model?: string;
   /**
+   * The thinking effort bound to `model` (a host's own reasoning-level word), carried only when the
+   * winning selection states one: an absent effort means the model's own default speaks, and the
+   * field never appears without a model, because the selection is bound — an effort that named no
+   * model is refused at the settings gate. A caller that only reads `model` keeps working unchanged.
+   */
+  readonly effort?: string;
+  /**
    * Which harness opens this session (e.g. `dsh`, `antigravity`). Resolved in order: call override >
    * node layer > cycle layer > project layer; absent when unset everywhere so the driving host uses
    * its own default.
@@ -76,236 +83,72 @@ export declare class SimulatedExecutor implements Executor {
   dispatch(request: DispatchRequest): Promise<OpenedSession>;
 }
 /**
- * Settings: reading and writing along one resolution chain — the same set of knobs is written on the
- * narrower layer and resolved by the chain into the value in use. The layers, narrowest first;
- * narrow overrides wide, whoever states it first wins:
- *
- *     node      `<root>/.superworker/nodes/<id>/config.json`   one node's own round
- *     cycle     the `policies` slot of the line record         one work line
- *     project   `<root>/.superworker/config.json`              travels with the project (init lands the starter preset's fields there)
- *     global    `<home>/.superworker/config.json`              travels with this machine (nobody generates it for you)
- *     builtin   the `default` of the knob list                 where it lands when nobody said anything
- *
- * The four verbs divide the work: `set` / `unset` land on exactly one layer **named by the caller** —
- * there is no default layer, because a hidden default is the easiest way to change a setting in the
- * wrong place; naming none, naming two, a line / node id that does not exist, or a layer the knob does
- * not accept is refused on the spot (nothing is created for the caller; that refusal names the layers
- * the knob does accept). `get` / `list` read the chain from the widest layer inward, stopping at the
- * layer the caller named (`at`) — the two wide layers when nothing was named — and hand back
- * `{ value, source }`: `source` says which layer the value in force came from, and `builtin` says
- * nobody on the chain stated anything. A `{ node }` read resolves its id the way a write does
- * (`node_not_found` off the graph) and is placed on the one line holding that node — no holder skips
- * the line layer, and a record putting one node in two lines' hands is refused by name instead of
- * guessed past; a node on the graph with no settings file of its own is no error, that layer states
- * nothing and the reading goes on below it. Every verb takes an optional directory to work in; it has
- * to hold a `.superworker` of its own and is never guessed upward to a wider directory — a fork-mode
- * node's worktree carries no `.superworker` (the records stay out of every repository), so the agent
- * there is told the directory is not a superworker project instead of being handed the main tree's
- * settings. A relative path is resolved against the process's current directory.
- *
- * There are only five kinds: `number` (a positive numeric value), `integer` (a positive integer),
- * `count` (a non-negative whole number, or the single word `unlimited` for "no bound at all"), `word`
- * (a word from a vocabulary), `switch` (on / off). The read side and the write side go through the
- * same gate (`parseConfigValue`, then the knob's `parseKnobValue`), so the boundary of a kind is
- * written once: number / integer take positive values only (a layer file carrying 0 or a negative is
- * skipped exactly as `set` refuses it); `count` is the one kind that takes 0 — the stated 0 is a
- * value in force ("this many, and that is none"), never the alias of an absence, while `unset` stays
- * the way a layer says nothing, so a count's 0, `unlimited` and unset are three different answers;
- * for a non-switch kind writing `off` is refused just like any word outside the vocabulary — taking a
- * layer off is the job of `unset`. A knob may raise its own floor above the kind's 0 (`floor` on its
- * cell); the knob gate applies it wherever the kind gate runs, and a count with no floor carries the
- * kind's three answers unchanged.
- *
- * Which layers each knob accepts is stated in its own cell: a built-in setting governs the whole
- * project or the whole machine, so it takes only the project / global layers; a knob a plugin declares
- * is read along the whole chain, taking all four layers by default, and a declaration that narrows it
- * is followed. `set` / `unset` refuse a layer the knob does not take, naming the layers it does take,
- * and `get` refuses the same way; `list` has no key to refuse, so it shows the chain up to the named
- * layer — a knob that does not take that layer is shown from the layer below it. The line record's own
- * policy keys (`when_shelved` / `model`) ride in its `policies` slot and are written by
- * `ledger.cycles.setPolicy`; `parallel` takes both wide layers as well, so the chain answers it and no
- * fold sees it. This module does not know them.
- *
- * Defaults: every setting the engine declares carries one — a literal, or a function of the project
- * root when the answer is worked out per project (the worktree mode follows whether the project has a
- * `.git`). A core declaration that carries none, or carries a `null`, is refused the moment the list
- * is merged, naming the setting, so no core reading runs into "not configured": the factory value is
- * always there and its source is `builtin`. A plugin declaration is not put through that gate, but
- * `null` in its cells is the spelling for "no factory value" and stays a reading; a declared default
- * that is not of its own kind is a broken cell — the cell does not enter the list, the knob reads as
- * unknown, and the whole plugin it belongs to takes no part until the cell is fixed (doctor names the
- * plugin and the knob). A malformed declaration never stops a settings verb or a dispatch: the read
- * side keeps answering for every knob that can be honoured.
- *
- * Only two kinds of thing stop a reading: the caller's pointer — a layer the knob does not accept, or
- * a line / node id that is not on the record — and a layer file that cannot be read or parsed.
- * Everything else about the files is silent, because none of it changes a reading: an unknown name (a
- * plugin was removed, a key was renamed), a known name sitting in a layer that does not take it, and
- * a value that is not of its kind are all skipped — the value that counts is the next layer's, or the
- * declaration's default. The write side is where those mistakes are caught: `set` refuses the wrong
- * layer, the unknown name and the value of the wrong kind, so a file carrying one of them was edited
- * by hand.
- *
- * Writing the line layer goes through the `policies` slot of the line's record in `state.json` from
- * this one place (`ledger.cycles.setPolicy` goes through the same slot), read and rewritten as a whole
- * document, past the init gate first, holding the record tree's lock throughout. Writing the machine
- * layer is one record file's write under the lock of the record directory it lives in
- * (`<home>/.superworker/meta/ledger.lock`) — the same protocol, its own file, never the project
- * tree's.
+ * The host-discovery contract: what one online host reads as, and the seam (`HostsProbe`) the
+ * words layer answers the `hosts` word through. The engine package holds only these shapes; the
+ * scan and loopback probing live in the host half, and the caller injects the seam through `WordsIO`.
  */
 /**
- * One host's model routes, keyed by the host that owns them: `{ dsh: "zhipu/glm-5.3-flash",
- * antigravity: "hydrogen" }`.
- *
- * A route is a name only the host that serves it can read — DSH spells one `provider/model`, another
- * harness spells one its own way — so a single route cannot stand for "the model of this project":
- * inheriting one blanket value across hosts hands a harness a word it cannot resolve. The key is the
- * host, the value is that host's own opaque route, and a host with no key here reads as "this host's
- * own default", which is the only answer one host may give about another.
+ * One online host, read off its own `/health` self-description. Named apart from `plugins/base.ts`'s
+ * `HostCapability` (the host half's `meta/host.json` capability statement): this is the discovery
+ * reading, not a capability declaration.
  */
-type ConfigRouteMap = Readonly<Record<string, string>>;
-/**
- * A setting value: word, number, true/false, or a host-keyed route map (the one `routes` kind).
- *
- * A route map is one cell of one layer, but it does not travel the chain as a whole: the `routes` kind
- * reads per host, so the value in force is the layers' maps laid one on another with the narrower
- * layer winning **for each host separately** (`chainValues`). One layer naming the host it cares about
- * therefore never silences a wider layer's answer for the hosts it did not mention — which is the
- * whole point of keying by host: a harness's route is that harness's business, and stating one is not
- * a statement about the rest.
- */
-type ConfigValue = string | number | boolean | ConfigRouteMap;
-/**
- * The layer one verb works on, named explicitly by the caller: one layer at a time, and there is no
- * default layer. `project` is the project root's own file, `global` is this machine's, `cycle` is one
- * line's own layer (it rides on the line record) and `node` is one node's own file.
- */
-type ConfigLayer = {
-  readonly project: true;
-} | {
-  readonly global: true;
-} | {
-  readonly cycle: string;
-} | {
-  readonly node: string;
-};
-/**
- * The reading of one setting: the value in force, and the layer it came from.
- *
- * `source` is spelled in the value's own shape. A scalar value's source is one layer word, because a
- * scalar cell is one statement. A host-keyed cell (`routes`) is several statements that can come from
- * several layers at once — a line stating its own harness's route while the project keeps the other
- * harness's — so its source is a map keyed the same way the value is, and `sources` carries it.
- *
- * `sources` is present exactly for a `routes` cell that states at least one host, and absent for every
- * scalar. It is absent for a legacy bare-word cell too: that shape names no host, so there is no key
- * to put a layer under (the one host it resolves for is the one reading the record, `routeForHostOf`).
- */
-interface ConfigReading {
-  readonly value: ConfigValue | null;
-  /**
-   * The layer the cell's value in force came from. For a host-keyed cell this is the narrowest layer
-   * that stated anything about it — a true statement about the cell, not about any one host; ask
-   * `sources` for "why is this host on that route".
-   */
-  readonly source: ConfigSource;
-  /** A host-keyed cell's layer per host, spelled like the value it describes. Absent for a scalar. */
-  readonly sources?: Readonly<Record<string, ConfigSource>>;
+interface DiscoveredHost {
+  readonly host: string;
+  readonly pid: number;
+  readonly port: number;
+  readonly modelFormat: string | null;
+  readonly defaultModel: string | null;
+  /** The capabilities the host advertises in `/health`; an empty list means it named none. */
+  readonly capabilities: readonly string[];
+  /** Whether the host refuses an open that names no model; `null` when the host states neither way. */
+  readonly requireExplicitModel: boolean | null;
 }
-/**
- * The config namespace: reading and writing along one settings chain, these seven verbs. Each takes
- * an optional directory to work in (the handle's project root when left out).
- */
-interface ConfigNamespace {
-  /** Read one setting up to the named layer (the two wide layers when no layer is named); the value and its source. */
-  get(key: string, at?: ConfigLayer, dir?: string): Promise<ConfigReading>;
-  /** Write one setting onto exactly the named layer. */
-  set(key: string, value: ConfigValue, at: ConfigLayer, dir?: string): Promise<void>;
-  /** Take one setting off exactly the named layer, so the next layer shows through. */
-  unset(key: string, at: ConfigLayer, dir?: string): Promise<void>;
+/** One model route a host lists for its `/models` query, with its optional effort metadata. */
+interface HostModel {
+  readonly id: string;
+  readonly label: string;
+  readonly group?: string;
   /**
-   * Lay one host's route onto exactly the named layer's `routes` cell, keeping the other hosts'
-   * entries: the layer's own cell is read, that one key is laid on and the cell is written back —
-   * read, merge and write inside the same lock `set` holds, so two calls each naming one host queue
-   * behind one another and both entries land. A cell that states nothing (or a legacy bare word)
-   * merges over an empty map, and a knob that takes no map is refused at the door.
+   * The reasoning levels (thinking efforts) this model serves, when the host names them; absent
+   * means the host states none and a caller that configured an effort is judged by no list — the
+   * lenient reading. A model that names the list judges a configured effort against it.
    */
-  setRoute(key: string, host: string, route: string, at: ConfigLayer, dir?: string): Promise<void>;
-  /**
-   * Take one host's entry off exactly the named layer's `routes` cell, keeping the others, under the
-   * same lock `unset` holds. When the last entry goes the cell itself comes off the layer (an empty
-   * map on disk is a hand edit with no meaning to honour), and a cell that stated nothing lands
-   * there as well — taking one host's entry off an absent cell reads the same as taking the cell off.
-   */
-  unsetRoute(key: string, host: string, at: ConfigLayer, dir?: string): Promise<void>;
-  /** Every setting with the value in force and its source, up to the named layer. */
-  list(at?: ConfigLayer, dir?: string): Promise<Record<string, ConfigReading>>;
-  /**
-   * The names the settings verbs accept here, sorted. No layer named: the knob list in force narrowed
-   * to the names that take one of the two wide layers, which is what a `get` / `set` / `unset` answer
-   * is about on the wide layers (the project pane's vocabulary). A layer named: every knob that layer
-   * takes — naming `--cycle <id>` widens `key` to the line's own policies, which no wide layer carries.
-   * A name narrowed to the machine layer alone is on the wide list too: refusing it here would leave a
-   * knob doctor lists and `list` prints with no word able to name it. A caller printing the vocabulary
-   * prints these names.
-   */
-  keys(at?: ConfigLayer, dir?: string): Promise<string[]>;
-  /**
-   * The names the write verbs (`set` / `unset`) accept at the named layer (project layer when
-   * omitted), sorted: every knob whose declared layers include that single target layer.
-   */
-  writableKeys(at?: ConfigLayer, dir?: string): Promise<string[]>;
+  readonly efforts?: readonly string[];
+  /** The level this model opens at when none is named; meaningful beside `efforts`, judged by no one when absent. */
+  readonly defaultEffort?: string;
 }
-/**
- * The kind of a value: numeric / integer / count / word / switch / routes, six and no others.
- *
- * `routes` is the one kind whose value is a table rather than a scalar: a host-keyed route map, for
- * the knobs that name a model. It is a kind of its own rather than six `word` knobs or a free-form
- * object because the *shape* is the rule the engine enforces — a host name keying one opaque route —
- * while which routes exist is the serving host's business and is never judged here.
- */
-type ConfigKind = 'number' | 'integer' | 'count' | 'word' | 'switch' | 'routes';
-/** The layer names on the resolution chain, narrowest first. */
-type ConfigLayerName = 'node' | 'cycle' | 'project' | 'global';
-/** The source layer of one reading; `builtin` is the declaration's default, where it lands when nobody on the chain said anything. */
-type ConfigSource = ConfigLayerName | 'builtin';
-/** A factory value that is worked out per project rather than written down (the worktree mode follows the project). */
-type ConfigDefault = ConfigValue | ((root: string) => ConfigValue);
-/** One knob-list cell: kind, factory default, the vocabulary of a word, which layers it accepts, a one-line description. */
-interface KnobSpec {
-  readonly kind: ConfigKind;
-  /**
-   * The factory value in force when nobody on the chain states anything: a literal, or a function of the
-   * project root for a value worked out per project. A declaration that leaves the key out is refused
-   * when the list is merged, and so is one stating `null` — a default is required and may not be null,
-   * except in the two shapes of absence that are a reading rather than a gap: a knob that takes no wide
-   * layer (no wide reader exists, so `null` never reaches one), and a free-word knob (no vocabulary to
-   * fall back into, so "no word" is a real answer on every layer it takes). The line's model route is
-   * the second shape today: unset everywhere, the call and the host's own default decide. A default that
-   * is not of its own kind is a broken cell wherever it comes from: it keeps out of the merged list, so
-   * the knob reads as unknown and doctor names the plugin and the knob.
-   */
-  readonly default: ConfigValue | ConfigDefault | null;
-  /** The vocabulary of a word; absent means any word is taken. */
-  readonly values?: readonly string[];
-  /**
-   * The smallest whole number a count takes, stated by the knob's own cell; absent keeps the kind's
-   * own floor of 0. The knob gate (`parseKnobValue`) applies it wherever the kind gate runs — write
-   * side, layer reading, defaults — so a stated value below the floor is refused on a write exactly
-   * as it is skipped on a read, the way a value outside the kind is. Only a count carries one (a
-   * floor on another kind is a declaration problem), and it is a whole number 1 and up when stated.
-   */
-  readonly floor?: number;
-  /** Which layers this knob accepts; absent takes all four (the reading of a plugin knob). */
-  readonly layers?: readonly ConfigLayerName[];
-  readonly summary: string;
+/** The answer of one targeted `GET /models` query, or its graceful fallback when the host lacks it. */
+interface HostModelsReading {
+  readonly host: string;
+  /** Whether the host served `/models`; `false` is the degraded reading built off `/health`. */
+  readonly supported: boolean;
+  readonly defaultModel: {
+    readonly id: string;
+    readonly label: string;
+    readonly efforts?: readonly string[];
+    readonly defaultEffort?: string;
+  } | null;
+  readonly models: readonly HostModel[];
+  readonly complete: boolean;
+  readonly modelFormat: string | null;
+  readonly requireExplicitModel: boolean | null;
+  /** Why the degraded answer was taken, when `/models` itself did not answer. */
+  readonly detail?: string;
 }
-/** The settings the core itself reads. Vocabulary and defaults are in the table below. The line policies live here too: a line policy is a knob the line layer takes, and `config set --cycle` is their door. */
-export declare const BUILTIN_KNOBS: Readonly<Record<string, KnobSpec>>;
-/** The merge point of the knob list: the core built-ins plus the plugin declarations. A built-in name keeps its own cell and declarations are appended after it. */
-export declare function knobSpecs(declared?: Readonly<Record<string, KnobSpec>>): Record<string, KnobSpec>;
-/** Which layers a knob accepts: what its cell declares is followed, otherwise all four are taken. */
-export declare function acceptedLayers(spec: KnobSpec): readonly ConfigLayerName[];
+/** One candidate after its own `/health` answered: the capability, and the credential it needs for `/models`. */
+interface ProbedHost {
+  readonly capability: DiscoveredHost;
+  readonly token: string;
+  readonly address: string;
+  readonly startedAt: string;
+}
+/** The seam the `hosts` word discovers and probes through: implemented and injected by the host half. */
+interface HostsProbe {
+  /** Every online host this machine holds, read off its own door record and `/health`. */
+  readonly discover: (homeDir?: string) => Promise<readonly ProbedHost[]>;
+  /** Ask one host for its live model list, only that host. */
+  readonly fetchModels: (host: ProbedHost, timeoutMs?: number) => Promise<HostModelsReading>;
+}
 /**
  * The frozen record types: node, line, issue, handoff ticket, session file.
  *
@@ -366,14 +209,28 @@ interface CyclePathStep {
   ended_at: SecondsTimestamp | null;
   result: NodeResult;
 }
+/**
+ * One host's bound model selection, as the records and the settings chain spell it: that host's own
+ * route, plus the thinking effort bound to it. The two travel together — an effort never lands
+ * without the model it belongs to — and an entry without one reads as "this model at its own
+ * default effort", which is also what an older record's bare route string spells.
+ */
+interface ModelSelectionEntry {
+  /** The model route, in the serving host's own spelling (`provider/model`, or a bare alias). */
+  model: string;
+  /** The thinking effort bound to this model (a host's own reasoning-level word); absent reads as the model's own default. */
+  effort?: string;
+}
+/** One routes cell's map: keyed by the host that owns each entry, whose value is that host's bound selection — the older bare route string, or the entry object with its effort. */
+type ModelRouteMap = Record<string, string | ModelSelectionEntry>;
 /** The policy layer a line declares itself; besides the core keys these are knobs a plugin declares, which land on this layer under the same name. */
 interface CyclePolicies {
   /** When a node is put down without being delivered: stop the line and wait for someone, or record it as shelved and keep picking. Defaults to stop. */
   when_shelved?: 'stop' | 'continue';
   /** How many nodes this line claims at once and how many sessions it opens. It is a ceiling: whether they can run in parallel is up to the graph. A line that states none inherits the chain (project layer, machine layer, factory 1). */
   parallel?: number;
-  /** The model route the sessions this line opens use, as `provider/model`. A line that states none inherits the project layer, then the call's own `--model`, the machine's `DSH_CONDUCT_MODEL` and the host's default. */
-  model?: string;
+  /** The bound model selection the sessions this line opens use, keyed by the host that owns each entry (a bare string is the older whole-cell shape). A line that states none inherits the project layer, then the machine layer, the call's own `--model`, and the host's default. */
+  model?: string | ModelRouteMap;
   /** The harness that opens sessions for this line (e.g. `dsh`, `antigravity`). A line that states none inherits the project layer, and unset everywhere leaves the driving host in charge. */
   host?: string;
   /** Knobs a plugin declares and that are allowed to be declared on the line layer. */
@@ -469,6 +326,246 @@ interface SessionNoteRecord {
   discussion: SessionNoteEntry[];
   run: SessionNoteEntry[];
 }
+/**
+ * Settings: reading and writing along one resolution chain — the same set of knobs is written on the
+ * narrower layer and resolved by the chain into the value in use. The layers, narrowest first;
+ * narrow overrides wide, whoever states it first wins:
+ *
+ *     node      `<root>/.superworker/nodes/<id>/config.json`   one node's own round
+ *     cycle     the `policies` slot of the line record         one work line
+ *     project   `<root>/.superworker/config.json`              travels with the project (init lands the starter preset's fields there)
+ *     global    `<home>/.superworker/config.json`              travels with this machine (nobody generates it for you)
+ *     builtin   the `default` of the knob list                 where it lands when nobody said anything
+ *
+ * The four verbs divide the work: `set` / `unset` land on exactly one layer **named by the caller** —
+ * there is no default layer, because a hidden default is the easiest way to change a setting in the
+ * wrong place; naming none, naming two, a line / node id that does not exist, or a layer the knob does
+ * not accept is refused on the spot (nothing is created for the caller; that refusal names the layers
+ * the knob does accept). `get` / `list` read the chain from the widest layer inward, stopping at the
+ * layer the caller named (`at`) — the two wide layers when nothing was named — and hand back
+ * `{ value, source }`: `source` says which layer the value in force came from, and `builtin` says
+ * nobody on the chain stated anything. A `{ node }` read resolves its id the way a write does
+ * (`node_not_found` off the graph) and is placed on the one line holding that node — no holder skips
+ * the line layer, and a record putting one node in two lines' hands is refused by name instead of
+ * guessed past; a node on the graph with no settings file of its own is no error, that layer states
+ * nothing and the reading goes on below it. Every verb takes an optional directory to work in; it has
+ * to hold a `.superworker` of its own and is never guessed upward to a wider directory — a fork-mode
+ * node's worktree carries no `.superworker` (the records stay out of every repository), so the agent
+ * there is told the directory is not a superworker project instead of being handed the main tree's
+ * settings. A relative path is resolved against the process's current directory.
+ *
+ * There are only five kinds: `number` (a positive numeric value), `integer` (a positive integer),
+ * `count` (a non-negative whole number, or the single word `unlimited` for "no bound at all"), `word`
+ * (a word from a vocabulary), `switch` (on / off). The read side and the write side go through the
+ * same gate (`parseConfigValue`, then the knob's `parseKnobValue`), so the boundary of a kind is
+ * written once: number / integer take positive values only (a layer file carrying 0 or a negative is
+ * skipped exactly as `set` refuses it); `count` is the one kind that takes 0 — the stated 0 is a
+ * value in force ("this many, and that is none"), never the alias of an absence, while `unset` stays
+ * the way a layer says nothing, so a count's 0, `unlimited` and unset are three different answers;
+ * for a non-switch kind writing `off` is refused just like any word outside the vocabulary — taking a
+ * layer off is the job of `unset`. A knob may raise its own floor above the kind's 0 (`floor` on its
+ * cell); the knob gate applies it wherever the kind gate runs, and a count with no floor carries the
+ * kind's three answers unchanged.
+ *
+ * Which layers each knob accepts is stated in its own cell: a built-in setting governs the whole
+ * project or the whole machine, so it takes only the project / global layers; a knob a plugin declares
+ * is read along the whole chain, taking all four layers by default, and a declaration that narrows it
+ * is followed. `set` / `unset` refuse a layer the knob does not take, naming the layers it does take,
+ * and `get` refuses the same way; `list` has no key to refuse, so it shows the chain up to the named
+ * layer — a knob that does not take that layer is shown from the layer below it. The line record's own
+ * policy keys (`when_shelved` / `model`) ride in its `policies` slot and are written by
+ * `ledger.cycles.setPolicy`; `parallel` takes both wide layers as well, so the chain answers it and no
+ * fold sees it. This module does not know them.
+ *
+ * Defaults: every setting the engine declares carries one — a literal, or a function of the project
+ * root when the answer is worked out per project (the worktree mode follows whether the project has a
+ * `.git`). A core declaration that carries none, or carries a `null`, is refused the moment the list
+ * is merged, naming the setting, so no core reading runs into "not configured": the factory value is
+ * always there and its source is `builtin`. A plugin declaration is not put through that gate, but
+ * `null` in its cells is the spelling for "no factory value" and stays a reading; a declared default
+ * that is not of its own kind is a broken cell — the cell does not enter the list, the knob reads as
+ * unknown, and the whole plugin it belongs to takes no part until the cell is fixed (doctor names the
+ * plugin and the knob). A malformed declaration never stops a settings verb or a dispatch: the read
+ * side keeps answering for every knob that can be honoured.
+ *
+ * Only two kinds of thing stop a reading: the caller's pointer — a layer the knob does not accept, or
+ * a line / node id that is not on the record — and a layer file that cannot be read or parsed.
+ * Everything else about the files is silent, because none of it changes a reading: an unknown name (a
+ * plugin was removed, a key was renamed), a known name sitting in a layer that does not take it, and
+ * a value that is not of its kind are all skipped — the value that counts is the next layer's, or the
+ * declaration's default. The write side is where those mistakes are caught: `set` refuses the wrong
+ * layer, the unknown name and the value of the wrong kind, so a file carrying one of them was edited
+ * by hand.
+ *
+ * Writing the line layer goes through the `policies` slot of the line's record in `state.json` from
+ * this one place (`ledger.cycles.setPolicy` goes through the same slot), read and rewritten as a whole
+ * document, past the init gate first, holding the record tree's lock throughout. Writing the machine
+ * layer is one record file's write under the lock of the record directory it lives in
+ * (`<home>/.superworker/meta/ledger.lock`) — the same protocol, its own file, never the project
+ * tree's.
+ */
+/**
+ * One host's bound model selection, keyed by the host that owns it: `{ dsh: "zhipu/glm-5.3-flash",
+ * antigravity: { model: "hydrogen", effort: "high" } }`.
+ *
+ * A route is a name only the host that serves it can read — DSH spells one `provider/model`, another
+ * harness spells one its own way — so a single route cannot stand for "the model of this project":
+ * inheriting one blanket value across hosts hands a harness a word it cannot resolve. The key is the
+ * host, and the value is that host's own **bound selection**: the route plus, where one is stated,
+ * the thinking effort bound to it (`ModelSelectionEntry`). The binding is the rule — an effort never
+ * lands without the model it belongs to — so a narrower layer restating a host's model without an
+ * effort *is* the statement "this model, at its own default effort": the wider layer's effort is
+ * never carried onto the newly named model, because silently moving a strong (expensive) effort onto
+ * a different model is exactly the bill the binding exists to prevent. An entry without an effort,
+ * and an older record's bare route string, read the same way: the model, at its default. A host
+ * with no key here reads as "this host's own default (model and effort)", the only answer one host
+ * may give about another.
+ */
+type ConfigRouteMap = Readonly<ModelRouteMap>;
+/**
+ * A setting value: word, number, true/false, or a host-keyed route map (the one `routes` kind).
+ *
+ * A route map is one cell of one layer, but it does not travel the chain as a whole: the `routes` kind
+ * reads per host, so the value in force is the layers' maps laid one on another with the narrower
+ * layer winning **for each host separately** (`chainValues`). One layer naming the host it cares about
+ * therefore never silences a wider layer's answer for the hosts it did not mention — which is the
+ * whole point of keying by host: a harness's route is that harness's business, and stating one is not
+ * a statement about the rest.
+ */
+type ConfigValue = string | number | boolean | ConfigRouteMap;
+/**
+ * The layer one verb works on, named explicitly by the caller: one layer at a time, and there is no
+ * default layer. `project` is the project root's own file, `global` is this machine's, `cycle` is one
+ * line's own layer (it rides on the line record) and `node` is one node's own file.
+ */
+type ConfigLayer = {
+  readonly project: true;
+} | {
+  readonly global: true;
+} | {
+  readonly cycle: string;
+} | {
+  readonly node: string;
+};
+/**
+ * The reading of one setting: the value in force, and the layer it came from.
+ *
+ * `source` is spelled in the value's own shape. A scalar value's source is one layer word, because a
+ * scalar cell is one statement. A host-keyed cell (`routes`) is several statements that can come from
+ * several layers at once — a line stating its own harness's route while the project keeps the other
+ * harness's — so its source is a map keyed the same way the value is, and `sources` carries it.
+ *
+ * `sources` is present exactly for a `routes` cell that states at least one host, and absent for every
+ * scalar. It is absent for a legacy bare-word cell too: that shape names no host, so there is no key
+ * to put a layer under (the one host it resolves for is the one reading the record, `routeForHostOf`).
+ */
+interface ConfigReading {
+  readonly value: ConfigValue | null;
+  /**
+   * The layer the cell's value in force came from. For a host-keyed cell this is the narrowest layer
+   * that stated anything about it — a true statement about the cell, not about any one host; ask
+   * `sources` for "why is this host on that route".
+   */
+  readonly source: ConfigSource;
+  /** A host-keyed cell's layer per host, spelled like the value it describes. Absent for a scalar. */
+  readonly sources?: Readonly<Record<string, ConfigSource>>;
+}
+/**
+ * The config namespace: reading and writing along one settings chain, these seven verbs. Each takes
+ * an optional directory to work in (the handle's project root when left out).
+ */
+interface ConfigNamespace {
+  /** Read one setting up to the named layer (the two wide layers when no layer is named); the value and its source. */
+  get(key: string, at?: ConfigLayer, dir?: string): Promise<ConfigReading>;
+  /** Write one setting onto exactly the named layer. */
+  set(key: string, value: ConfigValue, at: ConfigLayer, dir?: string): Promise<void>;
+  /** Take one setting off exactly the named layer, so the next layer shows through. */
+  unset(key: string, at: ConfigLayer, dir?: string): Promise<void>;
+  /**
+   * Lay one host's selection onto exactly the named layer's `routes` cell, keeping the other hosts'
+   * entries: the layer's own cell is read, that one key is laid on and the cell is written back —
+   * read, merge and write inside the same lock `set` holds, so two calls each naming one host queue
+   * behind one another and both entries land. The route is the older bare spelling (the model at
+   * its default effort) or the bound entry object carrying its effort; a cell that states nothing
+   * (or a legacy bare word) merges over an empty map, and a knob that takes no map is refused at
+   * the door.
+   */
+  setRoute(key: string, host: string, route: string | ModelSelectionEntry, at: ConfigLayer, dir?: string): Promise<void>;
+  /**
+   * Take one host's entry off exactly the named layer's `routes` cell, keeping the others, under the
+   * same lock `unset` holds. When the last entry goes the cell itself comes off the layer (an empty
+   * map on disk is a hand edit with no meaning to honour), and a cell that stated nothing lands
+   * there as well — taking one host's entry off an absent cell reads the same as taking the cell off.
+   */
+  unsetRoute(key: string, host: string, at: ConfigLayer, dir?: string): Promise<void>;
+  /** Every setting with the value in force and its source, up to the named layer. */
+  list(at?: ConfigLayer, dir?: string): Promise<Record<string, ConfigReading>>;
+  /**
+   * The names the settings verbs accept here, sorted. No layer named: the knob list in force narrowed
+   * to the names that take one of the two wide layers, which is what a `get` / `set` / `unset` answer
+   * is about on the wide layers (the project pane's vocabulary). A layer named: every knob that layer
+   * takes — naming `--cycle <id>` widens `key` to the line's own policies, which no wide layer carries.
+   * A name narrowed to the machine layer alone is on the wide list too: refusing it here would leave a
+   * knob doctor lists and `list` prints with no word able to name it. A caller printing the vocabulary
+   * prints these names.
+   */
+  keys(at?: ConfigLayer, dir?: string): Promise<string[]>;
+  /**
+   * The names the write verbs (`set` / `unset`) accept at the named layer (project layer when
+   * omitted), sorted: every knob whose declared layers include that single target layer.
+   */
+  writableKeys(at?: ConfigLayer, dir?: string): Promise<string[]>;
+}
+/**
+ * The kind of a value: numeric / integer / count / word / switch / routes, six and no others.
+ *
+ * `routes` is the one kind whose value is a table rather than a scalar: a host-keyed route map, for
+ * the knobs that name a model. It is a kind of its own rather than six `word` knobs or a free-form
+ * object because the *shape* is the rule the engine enforces — a host name keying one opaque route —
+ * while which routes exist is the serving host's business and is never judged here.
+ */
+type ConfigKind = 'number' | 'integer' | 'count' | 'word' | 'switch' | 'routes';
+/** The layer names on the resolution chain, narrowest first. */
+type ConfigLayerName = 'node' | 'cycle' | 'project' | 'global';
+/** The source layer of one reading; `builtin` is the declaration's default, where it lands when nobody on the chain said anything. */
+type ConfigSource = ConfigLayerName | 'builtin';
+/** A factory value that is worked out per project rather than written down (the worktree mode follows the project). */
+type ConfigDefault = ConfigValue | ((root: string) => ConfigValue);
+/** One knob-list cell: kind, factory default, the vocabulary of a word, which layers it accepts, a one-line description. */
+interface KnobSpec {
+  readonly kind: ConfigKind;
+  /**
+   * The factory value in force when nobody on the chain states anything: a literal, or a function of the
+   * project root for a value worked out per project. A declaration that leaves the key out is refused
+   * when the list is merged, and so is one stating `null` — a default is required and may not be null,
+   * except in the two shapes of absence that are a reading rather than a gap: a knob that takes no wide
+   * layer (no wide reader exists, so `null` never reaches one), and a free-word knob (no vocabulary to
+   * fall back into, so "no word" is a real answer on every layer it takes). The line's model route is
+   * the second shape today: unset everywhere, the call and the host's own default decide. A default that
+   * is not of its own kind is a broken cell wherever it comes from: it keeps out of the merged list, so
+   * the knob reads as unknown and doctor names the plugin and the knob.
+   */
+  readonly default: ConfigValue | ConfigDefault | null;
+  /** The vocabulary of a word; absent means any word is taken. */
+  readonly values?: readonly string[];
+  /**
+   * The smallest whole number a count takes, stated by the knob's own cell; absent keeps the kind's
+   * own floor of 0. The knob gate (`parseKnobValue`) applies it wherever the kind gate runs — write
+   * side, layer reading, defaults — so a stated value below the floor is refused on a write exactly
+   * as it is skipped on a read, the way a value outside the kind is. Only a count carries one (a
+   * floor on another kind is a declaration problem), and it is a whole number 1 and up when stated.
+   */
+  readonly floor?: number;
+  /** Which layers this knob accepts; absent takes all four (the reading of a plugin knob). */
+  readonly layers?: readonly ConfigLayerName[];
+  readonly summary: string;
+}
+/** The settings the core itself reads. Vocabulary and defaults are in the table below. The line policies live here too: a line policy is a knob the line layer takes, and `config set --cycle` is their door. */
+export declare const BUILTIN_KNOBS: Readonly<Record<string, KnobSpec>>;
+/** The merge point of the knob list: the core built-ins plus the plugin declarations. A built-in name keeps its own cell and declarations are appended after it. */
+export declare function knobSpecs(declared?: Readonly<Record<string, KnobSpec>>): Record<string, KnobSpec>;
+/** Which layers a knob accepts: what its cell declares is followed, otherwise all four are taken. */
+export declare function acceptedLayers(spec: KnobSpec): readonly ConfigLayerName[];
 type PreflightSeverity = 'ok' | 'warn' | 'block';
 interface HostPreflightCheck {
   readonly check: string;
@@ -480,6 +577,16 @@ interface HostPreflightInput {
   readonly host: string;
   readonly workspaceRoot: string;
   readonly models: readonly string[];
+  /**
+   * The bound selections behind `models` — the model with the thinking effort bound to it, when one
+   * is — deduped in first-seen order. Absent means no node of this group states a bound effort; a
+   * probe that judges efforts against its host's catalog reads them here, and one that only knows
+   * models keeps reading `models` and never sees a change.
+   */
+  readonly selections?: readonly {
+    readonly model: string;
+    readonly effort?: string;
+  }[];
   readonly nodeIds: readonly string[];
 }
 type HostPreflightProbe = (input: HostPreflightInput) => Promise<readonly HostPreflightCheck[]>;
@@ -500,6 +607,15 @@ interface CyclePreflightOptions {
   readonly homeDir?: string;
   readonly drivingHost?: string;
   readonly preflightHost?: HostPreflightProbe;
+  /**
+   * The host model catalog seam, when the caller holds one: asked once per host, it answers the
+   * `/models` reading (or `null` when that host has no catalog here). Wired, a configured thinking
+   * effort is judged against the catalog — a model that names its `efforts` list and does not
+   * include the configured one is a `warn` check naming both. Unwired, or answered without the
+   * catalog, the effort list, or the model itself, nothing is judged: the lenient reading that
+   * never turns a missing catalog into a false alarm.
+   */
+  readonly modelsCatalog?: (host: string) => Promise<HostModelsReading | null>;
   readonly pluginsDir?: string;
   readonly disabledPlugins?: readonly string[];
   readonly declaredKnobs?: Readonly<Record<string, KnobSpec>>;
@@ -2278,22 +2394,29 @@ interface PreparedDispatch {
   readonly nodes: readonly PreparedNode[];
 }
 /**
- * What one dispatch names on the call itself: the line, the node and the model route. The route
- * resolves the most specific answer first: the call's own name beats the line's `model` knob, which
- * beats the project's, which beats the machine's switch (`DSH_CONDUCT_MODEL`); left out, the executor's
- * own default opens the session. The model is the ecosystem's route spelling (`provider/model`),
- * carried whole.
+ * What one dispatch names on the call itself: the line, the node, and the bound selection — the model
+ * route with the thinking effort beside it. The route resolves the most specific answer first: the
+ * call's own names beat the line's `model` knob, which beats the project's, the machine layer and the
+ * machine's switch (`DSH_CONDUCT_MODEL`); left out, the executor's own default opens the session. The
+ * effort travels only beside the model it is bound to — naming it without a model is refused at the
+ * words layer, and naming a model without an effort leaves that model's own default in charge. The
+ * model is the ecosystem's route spelling (`provider/model`), carried whole.
  */
 interface ConductorDispatchInput extends ConductorTarget {
   model?: string;
+  /** The thinking effort bound to the named model (a host's own reasoning-level word); meaningful only beside `model`. */
+  effort?: string;
   host?: string;
 }
 /**
- * What one advance names on the call itself: which line, and — handed down to every session it opens — the
- * model route and optional host override. The line defaults to the one active line, as every verb of this namespace does.
+ * What one advance names on the call itself: which line, and — handed down to every session it opens —
+ * the bound selection (model, its optional effort) and optional host override. The line defaults to
+ * the one active line, as every verb of this namespace does.
  */
 interface ConductorAdvanceInput extends ConductorTarget {
   model?: string;
+  /** The thinking effort bound to the named model; meaningful only beside `model`. */
+  effort?: string;
   host?: string;
   /**
    * Whether this step opens sessions. `false` claims the free slots and lands their material only —
@@ -2363,6 +2486,8 @@ interface DispatchPreview {
   readonly prompt_text: string;
   readonly material: 'on_disk' | 'to_land';
   readonly model?: string;
+  /** The thinking effort bound to the model in this cell, when the selection states one. */
+  readonly effort?: string;
   readonly host?: string;
   readonly blocked: readonly string[];
   readonly warnings: readonly string[];
@@ -2464,6 +2589,8 @@ interface ConductorNamespaceOptions {
   readonly gitTimeoutMs?: number;
   /** Optional read-only host preflight probe invoked by `preflight()`. */
   readonly preflightHost?: HostPreflightProbe;
+  /** Optional host model catalog reader invoked by `preflight()` to flag unknown configured efforts. */
+  readonly modelsCatalog?: (host: string) => Promise<HostModelsReading | null>;
   /** Host name of the driving process when node/cycle/project layers leave `host` unset. */
   readonly drivingHost?: string;
 }
@@ -2589,6 +2716,8 @@ interface RecordOpenOptions {
   readonly disabledPlugins?: readonly string[];
   /** Optional read-only host preflight probe for `conductor.preflight` / `cycle preflight`. */
   readonly preflightHost?: HostPreflightProbe;
+  /** Optional host model catalog reader used by `conductor.preflight` to flag unknown configured efforts. */
+  readonly modelsCatalog?: (host: string) => Promise<HostModelsReading | null>;
   /** Host name of the process opening this handle, used when node/cycle/project do not pin one. */
   readonly drivingHost?: string;
 }
@@ -2616,63 +2745,6 @@ interface Superworker {
  * that asks, so a plugin installed or removed is in force on the next call rather than at the next open.
  */
 export declare function open(root: string, options?: RecordOpenOptions): Superworker;
-/**
- * The host-discovery contract: what one online host reads as, and the seam (`HostsProbe`) the
- * words layer answers the `hosts` word through. The engine package holds only these shapes; the
- * scan and loopback probing live in the host half, and the caller injects the seam through `WordsIO`.
- */
-/**
- * One online host, read off its own `/health` self-description. Named apart from `plugins/base.ts`'s
- * `HostCapability` (the host half's `meta/host.json` capability statement): this is the discovery
- * reading, not a capability declaration.
- */
-interface DiscoveredHost {
-  readonly host: string;
-  readonly pid: number;
-  readonly port: number;
-  readonly modelFormat: string | null;
-  readonly defaultModel: string | null;
-  /** The capabilities the host advertises in `/health`; an empty list means it named none. */
-  readonly capabilities: readonly string[];
-  /** Whether the host refuses an open that names no model; `null` when the host states neither way. */
-  readonly requireExplicitModel: boolean | null;
-}
-/** One model route a host lists for its `/models` query. */
-interface HostModel {
-  readonly id: string;
-  readonly label: string;
-  readonly group?: string;
-}
-/** The answer of one targeted `GET /models` query, or its graceful fallback when the host lacks it. */
-interface HostModelsReading {
-  readonly host: string;
-  /** Whether the host served `/models`; `false` is the degraded reading built off `/health`. */
-  readonly supported: boolean;
-  readonly defaultModel: {
-    readonly id: string;
-    readonly label: string;
-  } | null;
-  readonly models: readonly HostModel[];
-  readonly complete: boolean;
-  readonly modelFormat: string | null;
-  readonly requireExplicitModel: boolean | null;
-  /** Why the degraded answer was taken, when `/models` itself did not answer. */
-  readonly detail?: string;
-}
-/** One candidate after its own `/health` answered: the capability, and the credential it needs for `/models`. */
-interface ProbedHost {
-  readonly capability: DiscoveredHost;
-  readonly token: string;
-  readonly address: string;
-  readonly startedAt: string;
-}
-/** The seam the `hosts` word discovers and probes through: implemented and injected by the host half. */
-interface HostsProbe {
-  /** Every online host this machine holds, read off its own door record and `/health`. */
-  readonly discover: (homeDir?: string) => Promise<readonly ProbedHost[]>;
-  /** Ask one host for its live model list, only that host. */
-  readonly fetchModels: (host: ProbedHost, timeoutMs?: number) => Promise<HostModelsReading>;
-}
 /**
  * The words layer's own shapes: the table row and its cells, the spec a row becomes, the parse
  * result, the call a verb receives, and the answer the layer hands back. Nothing here is a second
@@ -2814,6 +2886,8 @@ interface WordsIO {
   readonly language?: string;
   /** Optional read-only host preflight probe for `cycle preflight`. */
   readonly preflightHost?: HostPreflightProbe;
+  /** Optional host model catalog reader for `cycle preflight`; derived from `hostsProbe` when omitted. */
+  readonly modelsCatalog?: (host: string) => Promise<HostModelsReading | null>;
   /**
    * The host-discovery seam the `hosts` word answers through: door-record scanning and the
    * loopback `/health` and `/models` probing live in the host half, never in the engine package.

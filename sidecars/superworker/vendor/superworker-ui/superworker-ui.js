@@ -12177,6 +12177,23 @@ var SuperworkerUI = (function(exports) {
 			...field("title", cycle.title)
 		};
 	}
+	function readReadyCycles(project) {
+		const out = [];
+		for (const cycle of project.cycles) {
+			if (cycle.state !== "idle") continue;
+			const cells = project.nodes.filter((node) => node.ownedBy.includes(cycle.id));
+			const pending = cells.filter((node) => node.state !== "completed");
+			if (pending.length === 0) continue;
+			out.push({
+				id: cycle.id,
+				firstWave: pending.filter((node) => node.ready).length,
+				totalNodes: cells.length,
+				checkpoints: pending.filter((node) => node.mode === "checkpoint").length,
+				...field("title", cycle.title)
+			});
+		}
+		return out;
+	}
 	//#endregion
 	//#region src/model/project.ts
 	function readProject(input) {
@@ -12827,7 +12844,7 @@ var SuperworkerUI = (function(exports) {
 	function cutShortOf(ending) {
 		return ending !== void 0 && ending.kind !== "completed";
 	}
-	function verdictOf(input) {
+	function verdictOf$1(input) {
 		if (input.cell?.waiting === true && input.settled) return "waiting";
 		if (input.delivered && input.settled) return "delivered";
 		if (!input.settled || !input.owed) return null;
@@ -12851,7 +12868,7 @@ var SuperworkerUI = (function(exports) {
 	function factsOf(input) {
 		const ending = input.ending === void 0 ? {} : { ending: input.ending };
 		const settled = input.settled ? { settled: true } : {};
-		const verdict = verdictOf(input);
+		const verdict = verdictOf$1(input);
 		if (verdict === "waiting") return {
 			...settled,
 			...ending,
@@ -13053,7 +13070,7 @@ var SuperworkerUI = (function(exports) {
 			};
 			const mine = ctx.links.of.get(id);
 			const moving = mine !== void 0 && [...mine].some((child) => !isLegOf(child, ctx) && ctx.rows[child]?.running === true);
-			const verdict = verdictOf({
+			const verdict = verdictOf$1({
 				cell: cellOf(ctx.judgement, id),
 				settled: ctx.rows[id]?.running !== true,
 				delivered: ctx.sets.delivered.has(id),
@@ -13242,6 +13259,42 @@ var SuperworkerUI = (function(exports) {
 			runnable: input.nodes !== null && input.nodes.some((one) => one.state === "todo")
 		};
 	}
+	function readLastDone(project) {
+		let chosen = null;
+		let chosenAt = null;
+		for (const cycle of project.cycles) {
+			if (cycle.state !== "archived") continue;
+			const done = cycle.path.filter((step) => step.result === "completed");
+			if (done.length === 0) continue;
+			let endedAt = null;
+			let last = null;
+			let seconds = null;
+			for (const step of done) {
+				if (step.seconds !== null) seconds = (seconds ?? 0) + step.seconds;
+				const at = step.endedAt;
+				if (at !== null && (endedAt === null || at.getTime() >= endedAt.getTime())) {
+					endedAt = at;
+					last = step;
+				}
+			}
+			const node = last?.node === void 0 ? void 0 : project.nodeById[last.node];
+			const reading = {
+				cycleId: cycle.id,
+				lastNodeId: last?.node ?? null,
+				completedCount: done.length,
+				elapsedSeconds: seconds,
+				endedAt,
+				...field("title", cycle.title),
+				...field("lastNodeTitle", node?.title),
+				...field("lastNodeSessionId", node?.session)
+			};
+			if (chosen === null || endedAt !== null && (chosenAt === null || endedAt.getTime() > chosenAt.getTime())) {
+				chosen = reading;
+				chosenAt = endedAt;
+			}
+		}
+		return chosen;
+	}
 	//#endregion
 	//#region src/model/milestones.ts
 	function ownershipOf(project, archived) {
@@ -13295,7 +13348,7 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	const foldMemo = new WeakMap();
-	function foldOf(project) {
+	function foldOf$1(project) {
 		const held = foldMemo.get(project);
 		if (held !== void 0) return held;
 		const archived = project.cycles.filter((cycle) => cycle.state === "archived");
@@ -13338,7 +13391,7 @@ var SuperworkerUI = (function(exports) {
 		};
 	}
 	function readMilestones(project) {
-		return foldOf(project).milestones;
+		return foldOf$1(project).milestones;
 	}
 	function lastDeliveryOf(nodeIds, project) {
 		let last = null;
@@ -13355,7 +13408,7 @@ var SuperworkerUI = (function(exports) {
 		});
 	}
 	function readAchievements(project) {
-		const { milestones, work } = foldOf(project);
+		const { milestones, work } = foldOf$1(project);
 		const ordered = byDelivery(milestones);
 		let nodes = 0;
 		let measured = 0;
@@ -14050,6 +14103,9 @@ var SuperworkerUI = (function(exports) {
 		"panel.legacy.link": "Let an agent finish the migration",
 		"workspace.aria": "Workspace",
 		"workspace.ungrouped": "Ungrouped",
+		"workspace.search": "Search workspaces by name or path",
+		"workspace.search.clear": "Clear search",
+		"workspace.empty": "No matching workspace",
 		"state.done": "Delivered",
 		"state.running": "Running",
 		"state.todo": "Not started",
@@ -14114,6 +14170,8 @@ var SuperworkerUI = (function(exports) {
 		"settings.core.name": "Core defaults",
 		"settings.core.desc": "Shared conversation and concurrency defaults across all workspaces",
 		"settings.core.badge": "Always on",
+		"settings.model.name": "Default model & thinking effort",
+		"settings.model.desc": "The model and thinking level this machine’s sessions open with; unset follows each host’s own default",
 		"settings.core.worktree.auto": "Auto by repo (fork with .git, else off)",
 		"settings.defaults.review-rounds.desc": "Machine default for per-node review rounds: no review, a fixed number of rounds, or unlimited until resolved (overridable per project or line).",
 		"settings.defaults.review-limit.desc": "When a capped review still has unresolved items (overridable per project or line).",
@@ -14216,10 +14274,15 @@ var SuperworkerUI = (function(exports) {
 		"board.unassigned.word": " unassigned",
 		"board.unassigned.hand": "Classify with agent",
 		"map.region.aria": "The whole drawing",
-		"map.overview.aria": "Overview / back to the focus",
+		"map.zoom.group.aria": "Map zoom",
+		"map.zoom.out.aria": "Zoom out",
+		"map.zoom.in.aria": "Zoom in",
+		"map.zoom.reset.aria": "Back to 100%",
+		"map.zoom.fit.aria": "Overview",
+		"map.zoom.refocus.aria": "Back to the focus",
 		"map.refresh.aria": "Read the record again",
 		"map.card.aria": "Session for {node}",
-		"map.card.go": "double-press or hold to go to this session",
+		"map.card.go": "hold to go to this session",
 		"map.readout.label": "Full title",
 		"map.lens.pill.aria": "Map lens",
 		"map.lens.pop.aria": "Lens and lines",
@@ -14299,6 +14362,12 @@ var SuperworkerUI = (function(exports) {
 		"config.node.inspector.open": "Open node settings",
 		"config.node.inspector.collapse": "Collapse node settings",
 		"config.node.override.badge": "Node override",
+		"config.node.focus.on": "Custom only",
+		"config.node.focus.off": "Show all",
+		"config.node.focus.hint": "Show only what this node states on its own; expand a group to reach the rest",
+		"config.node.focus.group.open": "Expand every field in this group",
+		"config.node.focus.group.close": "Fold the inherited fields back",
+		"config.node.custom.mark": "Set on this node",
 		"config.node.model.inherit": "Inherit parent setting",
 		"config.action.reset": "Reset",
 		"config.action.inherit": "Inherit from the project",
@@ -14414,7 +14483,23 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.host.caption": "Execution harness for this pipeline (such as dsh or antigravity); leave blank to use the driving host",
 		"config.model.inherit": "Inherit the project setting",
 		"config.model.host-default": "Use DSH’s own default model",
-		"config.model.host-entry.caption": "This row states the local host’s entry only; every other host states its own",
+		"config.model.host-default.antigravity": "Use Antigravity’s own default model",
+		"config.model.menu.aria": "Choose the model and thinking effort",
+		"config.model.menu.model": "Model",
+		"config.model.menu.effort": "Thinking effort",
+		"config.model.menu.back": "Back",
+		"config.model.menu.search": "Search models",
+		"config.model.menu.search.clear": "Clear the search",
+		"config.model.menu.empty": "No matching models",
+		"config.model.follow-host": "Follow the host’s own default",
+		"config.effort.model-default": "Model default",
+		"config.effort.unsupported": "Not supported",
+		"config.effort.follow-default": "Follows the default",
+		"config.effort.word.low": "Low",
+		"config.effort.word.medium": "Medium",
+		"config.effort.word.high": "High",
+		"config.effort.word.xhigh": "XHigh",
+		"config.effort.word.minimal": "Minimal",
 		"config.line.row.code.caption": "Whether this pipeline carries the code engineering kit; overrides project setting",
 		"config.line.row.test_tier.caption": "This pipeline’s verification scope; leave blank to inherit project setting",
 		"config.line.row.doc_sync.caption": "Whether a node’s wrap-up syncs docs on this pipeline; leave blank to inherit project setting",
@@ -14439,6 +14524,36 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.split_host.caption": "Dispatch host for split nodes on this pipeline; blank inherits project",
 		"config.line.row.split_model.caption": "Model for split nodes on the target host; blank inherits project",
 		"config.line.row.split_on_offline.caption": "Offline action for split nodes on this pipeline; blank inherits project",
+		"config.node.row.model.caption": "Model this node’s sessions run on the local DSH; leave blank to inherit the parent setting",
+		"config.node.row.model.caption.antigravity": "Model this node’s sessions run on the local Antigravity; leave blank to inherit the parent setting",
+		"config.node.row.host.caption": "Execution harness for this node (such as dsh or antigravity); leave blank to use the driving host",
+		"config.node.row.parallel.name": "Concurrency",
+		"config.node.row.parallel.caption": "Sessions this node holds at once; leave blank to inherit the parent setting",
+		"config.node.row.when_shelved.caption": "Policy when this node comes back undelivered; leave blank to inherit the parent setting",
+		"config.node.row.code.caption": "Whether this node carries the code engineering kit; overrides the parent setting",
+		"config.node.row.test_tier.caption": "This node’s verification scope; leave blank to inherit the parent setting",
+		"config.node.row.doc_sync.caption": "Whether this node’s wrap-up syncs docs; leave blank to inherit the parent setting",
+		"config.node.row.node_review_rounds.caption": "How this node reviews inside itself before delivery; inherits the parent setting by default",
+		"config.node.row.on_review_limit.caption": "What a capped review does on this node; leave blank to inherit the parent setting",
+		"config.node.row.issue_pool.caption": "Whether to check issue pool weight at this node’s close; overrides the parent setting",
+		"config.node.row.issue_pool_weight_limit.caption": "Node-specific issue pool weight threshold; leave blank to inherit the parent setting",
+		"config.node.row.issue_pool_host.caption": "Dispatch host for repair nodes inserted from this node; blank inherits the parent",
+		"config.node.row.issue_pool_model.caption": "Model for repair nodes on the target host; blank inherits the parent",
+		"config.node.row.issue_pool_on_offline.caption": "Offline action when this node’s routed host is offline; blank inherits the parent",
+		"config.node.row.test_audit.caption": "Whether to check test runtime at this node’s close; overrides the parent setting",
+		"config.node.row.test_seconds_limit.caption": "Node-specific test runtime threshold (seconds); leave blank to inherit the parent setting",
+		"config.node.row.test_audit_delete.caption": "Node-specific gray-area deletion policy; leave blank to inherit the parent setting",
+		"config.node.row.test_audit_split.caption": "Whether this node allows fast/slow lane splitting; leave blank to inherit the parent setting",
+		"config.node.row.test_audit_host.caption": "Dispatch host for test-audit nodes inserted from this node; blank inherits the parent",
+		"config.node.row.test_audit_model.caption": "Model for test-audit nodes on the target host; blank inherits the parent",
+		"config.node.row.test_audit_on_offline.caption": "Offline action when this node’s routed host is offline; blank inherits the parent",
+		"config.node.row.review_auto.caption": "Whether this node declares auto acceptance on (an acceptance-review node when a pipeline drains); overrides the parent setting",
+		"config.node.row.max_review_rounds.caption": "Node-specific cap on auto acceptance rounds; inherits the parent setting by default",
+		"config.node.row.file_split.caption": "Whether to check for large files and insert split nodes at this node’s close; overrides the parent setting",
+		"config.node.row.split_line_threshold.caption": "Node-specific file line threshold; leave blank to inherit the parent setting",
+		"config.node.row.split_host.caption": "Dispatch host for split nodes inserted from this node; blank inherits the parent",
+		"config.node.row.split_model.caption": "Model for split nodes on the target host; blank inherits the parent",
+		"config.node.row.split_on_offline.caption": "Offline action when this node’s routed host is offline; blank inherits the parent",
 		"config.plugin-event.skipped": "skipped",
 		"config.plugin-event.fallback": "fallback",
 		"config.plugin-event.dismiss": "Dismiss notice",
@@ -14473,9 +14588,38 @@ var SuperworkerUI = (function(exports) {
 		"overview.empty.no-session": "No node has run in this workspace yet.",
 		"overview.empty.no-window": "No running session can be recognised right now.",
 		"overview.empty.no-window-running": "{count} nodes are still running, but this DSH cannot find their conversations.",
-		"overview.launch.pin": "Launch",
+		"overview.idle.welcome.title": "Welcome to Superworker!",
+		"overview.idle.welcome.body": "Initialize the workshop, and planning and hands-off progress can start.",
+		"overview.idle.welcome.cta": "Initialize the workshop",
+		"overview.idle.welcome.hint": "A .superworker/ record will be created in the current directory",
+		"overview.idle.ready.title": "“{title}” is ready!",
+		"overview.idle.ready.cta": "Start it",
+		"overview.idle.plan.single": "one node in total — starting it gets going right away",
+		"overview.idle.plan.said": "{wave}, {total}, {gate}.",
+		"overview.idle.plan.wave": "the first wave opens {count} tasks at once",
+		"overview.idle.plan.solo": "it will start with the first task",
+		"overview.idle.plan.total": "{count} nodes in all",
+		"overview.idle.plan.gates": "{count} checkpoints will wait for your word along the way",
+		"overview.idle.plan.auto": "it runs on its own and will let you know when it is done",
+		"overview.idle.switch": "Switch plan",
+		"overview.idle.done.title": "Every node is done!",
+		"overview.idle.done.body": "Plan a new goal with Superworker whenever you like, or start something new.",
+		"overview.idle.done.cta": "Plan something new",
+		"overview.lastdone.label": "Last finished:",
+		"overview.lastdone.aria": "Open the last finished session",
+		"overview.finish.title": "“{title}” is done!",
+		"overview.finish.body": "{elapsed} to see {count} nodes through cleanly — well done.",
+		"overview.finish.body.no-elapsed": "{count} nodes seen through cleanly — well done.",
+		"overview.finish.body.only-elapsed": "{elapsed} on the clock — well done.",
+		"overview.finish.body.bare": "Seen through cleanly — well done.",
+		"overview.finish.ack": "Got it",
+		"overview.finish.view": "See the result",
+		"overview.launch.drawer": "Plans waiting to start",
+		"overview.launch.handle": "Expand or collapse the launch drawer",
+		"overview.launch.start": "Start",
+		"overview.launch.pick": "Make this plan the featured one",
 		"overview.launch.route": "Open a graph session",
-		"overview.launch.conduct": "Open a line session",
+		"overview.retry": "Retry",
 		"overview.weight.light": "light",
 		"overview.weight.standard": "standard",
 		"overview.mode.auto": "auto",
@@ -14699,6 +14843,9 @@ var SuperworkerUI = (function(exports) {
 		"panel.legacy.link": "由 agent 完成迁移",
 		"workspace.aria": "工作区",
 		"workspace.ungrouped": "未分组",
+		"workspace.search": "搜索工作区名称或路径",
+		"workspace.search.clear": "清空搜索",
+		"workspace.empty": "没有匹配的工作区",
 		"state.done": "已交付",
 		"state.running": "进行中",
 		"state.todo": "未开始",
@@ -14763,6 +14910,8 @@ var SuperworkerUI = (function(exports) {
 		"settings.core.name": "通用核心",
 		"settings.core.desc": "所有工作区共享的基础对话与并发行为",
 		"settings.core.badge": "始终启用",
+		"settings.model.name": "默认模型与思考强度",
+		"settings.model.desc": "本机各会话默认打开的模型与思考档位，未设置即跟随宿主自身的默认",
 		"settings.core.worktree.auto": "按仓库自动（有 .git 时 fork，否则 off）",
 		"settings.defaults.review-rounds.desc": "单节点复审轮数的本机默认值：不复审、固定轮数，或不限制（可按项目或管线覆盖）。",
 		"settings.defaults.review-limit.desc": "复审到顶仍有未解决项时的默认处理（可按项目或管线覆盖）。",
@@ -14865,10 +15014,15 @@ var SuperworkerUI = (function(exports) {
 		"board.unassigned.word": " 个节点未归属",
 		"board.unassigned.hand": "由 Agent 归类",
 		"map.region.aria": "整张图",
-		"map.overview.aria": "全览 / 回到焦点",
+		"map.zoom.group.aria": "地图缩放",
+		"map.zoom.out.aria": "缩小",
+		"map.zoom.in.aria": "放大",
+		"map.zoom.reset.aria": "恢复 100%",
+		"map.zoom.fit.aria": "全览",
+		"map.zoom.refocus.aria": "回到焦点",
 		"map.refresh.aria": "重新读一遍",
 		"map.card.aria": "{node} 的会话",
-		"map.card.go": "双击或长按进入这条会话",
+		"map.card.go": "长按进入这条会话",
 		"map.readout.label": "完整标题",
 		"map.lens.pill.aria": "地图镜头",
 		"map.lens.pop.aria": "镜头与管线",
@@ -14940,14 +15094,20 @@ var SuperworkerUI = (function(exports) {
 		"config.section.general": "通用设置",
 		"config.section.general.desc": "Worktree 隔离策略与汇报术语风格",
 		"config.section.line.common": "管线常用",
-		"config.section.line.modules": "覆写项目模块",
-		"config.section.line.overridden": "已覆写 {count} 项",
-		"config.line.overridden-nodes": "已覆写节点",
+		"config.section.line.modules": "自定义项目模块",
+		"config.section.line.overridden": "已自定义 {count} 项",
+		"config.line.overridden-nodes": "已自定义节点",
 		"config.node.inspector.title": "节点配置",
 		"config.node.inspector.readonly": "只读",
 		"config.node.inspector.open": "打开节点配置",
 		"config.node.inspector.collapse": "收起节点配置",
-		"config.node.override.badge": "有节点覆写",
+		"config.node.override.badge": "节点已自定义",
+		"config.node.focus.on": "只看自定义",
+		"config.node.focus.off": "显示全部",
+		"config.node.focus.hint": "只看为此节点单独设置的项，可展开分组查看其余设置",
+		"config.node.focus.group.open": "展开组内全部设置",
+		"config.node.focus.group.close": "收起继承项",
+		"config.node.custom.mark": "此节点已自定义",
 		"config.node.model.inherit": "继承上级配置",
 		"config.action.reset": "重置",
 		"config.action.inherit": "恢复继承",
@@ -15063,7 +15223,23 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.host.caption": "该管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则沿用当前驱动宿主",
 		"config.model.inherit": "继承项目配置",
 		"config.model.host-default": "跟随 DSH 默认模型",
-		"config.model.host-entry.caption": "本机模型只写本机这一格；别的宿主各写自己那一格",
+		"config.model.host-default.antigravity": "跟随 Antigravity 默认模型",
+		"config.model.menu.aria": "选择模型与思考强度",
+		"config.model.menu.model": "模型",
+		"config.model.menu.effort": "思考强度",
+		"config.model.menu.back": "返回",
+		"config.model.menu.search": "搜索模型",
+		"config.model.menu.search.clear": "清空搜索",
+		"config.model.menu.empty": "没有匹配的模型",
+		"config.model.follow-host": "跟随宿主默认",
+		"config.effort.model-default": "模型默认",
+		"config.effort.unsupported": "不支持",
+		"config.effort.follow-default": "跟随默认",
+		"config.effort.word.low": "低",
+		"config.effort.word.medium": "中",
+		"config.effort.word.high": "高",
+		"config.effort.word.xhigh": "极高",
+		"config.effort.word.minimal": "最小",
 		"config.line.row.code.caption": "该管线是否携带代码工程套件，设置后覆盖项目配置",
 		"config.line.row.test_tier.caption": "该管线的验证档位，留空则继承项目配置",
 		"config.line.row.doc_sync.caption": "该管线节点收尾是否同步文档，留空则继承项目配置",
@@ -15088,6 +15264,36 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.split_host.caption": "该管线拆分节点的派发宿主，留空继承项目配置",
 		"config.line.row.split_model.caption": "该管线拆分节点在目标宿主上的模型，留空继承项目配置",
 		"config.line.row.split_on_offline.caption": "该管线目标宿主离线时的处理方式，留空继承项目配置",
+		"config.node.row.model.caption": "该节点的会话在本机 DSH 上使用的模型，留空则继承上级配置",
+		"config.node.row.model.caption.antigravity": "该节点的会话在本机 Antigravity 上使用的模型，留空则继承上级配置",
+		"config.node.row.host.caption": "该节点派发到的执行宿主（如 dsh 或 antigravity），留空则沿用驱动宿主",
+		"config.node.row.parallel.name": "并发数",
+		"config.node.row.parallel.caption": "该节点同时执行的会话数量，留空则继承上级配置",
+		"config.node.row.when_shelved.caption": "该节点未能交付时的处理方式，留空则继承上级配置",
+		"config.node.row.code.caption": "该节点是否携带代码工程套件，设置后覆盖上级配置",
+		"config.node.row.test_tier.caption": "该节点的验证档位，留空则继承上级配置",
+		"config.node.row.doc_sync.caption": "该节点收尾是否同步文档，留空则继承上级配置",
+		"config.node.row.node_review_rounds.caption": "该节点交付前的内部复审方式，默认继承上级配置",
+		"config.node.row.on_review_limit.caption": "该节点复审到顶时的处理动作，留空则继承上级配置",
+		"config.node.row.issue_pool.caption": "该节点完成时是否检查问题池权重，设置后覆盖上级配置",
+		"config.node.row.issue_pool_weight_limit.caption": "该节点的问题池权重阈值，留空则继承上级配置",
+		"config.node.row.issue_pool_host.caption": "该节点修复节点的派发宿主，留空继承上级配置",
+		"config.node.row.issue_pool_model.caption": "该节点修复节点在目标宿主上的模型，留空继承上级配置",
+		"config.node.row.issue_pool_on_offline.caption": "该节点目标宿主离线时的处理方式，留空继承上级配置",
+		"config.node.row.test_audit.caption": "该节点完成时是否检查测试耗时，设置后覆盖上级配置",
+		"config.node.row.test_seconds_limit.caption": "该节点的测试耗时阈值（秒），留空则继承上级配置",
+		"config.node.row.test_audit_delete.caption": "该节点的灰区测试删除策略，留空则继承上级配置",
+		"config.node.row.test_audit_split.caption": "该节点是否允许建立或移入快慢分档，留空则继承上级配置",
+		"config.node.row.test_audit_host.caption": "该节点测试精简节点的派发宿主，留空继承上级配置",
+		"config.node.row.test_audit_model.caption": "该节点测试精简节点在目标宿主上的模型，留空继承上级配置",
+		"config.node.row.test_audit_on_offline.caption": "该节点目标宿主离线时的处理方式，留空继承上级配置",
+		"config.node.row.review_auto.caption": "该节点是否声明启用自动验收（管线排空时插入验收节点），设置后覆盖上级配置",
+		"config.node.row.max_review_rounds.caption": "该节点声明的自动验收轮数上限，默认继承上级配置",
+		"config.node.row.file_split.caption": "该节点完成时是否检查大文件并插入拆分节点，设置后覆盖上级配置",
+		"config.node.row.split_line_threshold.caption": "该节点的文件行数阈值，留空则继承上级配置",
+		"config.node.row.split_host.caption": "该节点拆分节点的派发宿主，留空继承上级配置",
+		"config.node.row.split_model.caption": "该节点拆分节点在目标宿主上的模型，留空继承上级配置",
+		"config.node.row.split_on_offline.caption": "该节点目标宿主离线时的处理方式，留空继承上级配置",
 		"config.plugin-event.skipped": "已跳过",
 		"config.plugin-event.fallback": "已回落",
 		"config.plugin-event.dismiss": "关闭此提示",
@@ -15122,9 +15328,38 @@ var SuperworkerUI = (function(exports) {
 		"overview.empty.no-session": "这个工作区没有已执行的节点。",
 		"overview.empty.no-window": "当前没有可识别的运行中会话。",
 		"overview.empty.no-window-running": "还有 {count} 个节点在运行，但在这个 DSH 里找不到它们的会话。",
-		"overview.launch.pin": "启动",
+		"overview.idle.welcome.title": "欢迎使用超级工坊！",
+		"overview.idle.welcome.body": "初始化工坊后，即可规划节点并自动推进任务。",
+		"overview.idle.welcome.cta": "初始化工坊",
+		"overview.idle.welcome.hint": "将在当前目录生成 .superworker/",
+		"overview.idle.ready.title": "「{title}」已就绪！",
+		"overview.idle.ready.cta": "开始推进",
+		"overview.idle.plan.single": "共 1 个节点，启动后立即开始推进",
+		"overview.idle.plan.said": "{wave}，{total}，{gate}。",
+		"overview.idle.plan.wave": "首轮会同时开启 {count} 个任务",
+		"overview.idle.plan.solo": "将从第 1 个任务开始推进",
+		"overview.idle.plan.total": "共 {count} 个节点",
+		"overview.idle.plan.gates": "中途有 {count} 处需要你确认",
+		"overview.idle.plan.auto": "全程自动推进，完成后提醒你验收",
+		"overview.idle.switch": "切换规划",
+		"overview.idle.done.title": "所有节点都完工啦！",
+		"overview.idle.done.body": "随时使用超级工坊规划新目标，或开启新的任务。",
+		"overview.idle.done.cta": "开启新规划",
+		"overview.lastdone.label": "上次完成：",
+		"overview.lastdone.aria": "打开上次完成的会话",
+		"overview.finish.title": "「{title}」已完成！",
+		"overview.finish.body": "用 {elapsed} 顺利完成了 {count} 个节点，干得漂亮。",
+		"overview.finish.body.no-elapsed": "顺利完成了 {count} 个节点，干得漂亮。",
+		"overview.finish.body.only-elapsed": "用时 {elapsed}，干得漂亮。",
+		"overview.finish.body.bare": "顺利完成，干得漂亮。",
+		"overview.finish.ack": "知道了",
+		"overview.finish.view": "查看结果",
+		"overview.launch.drawer": "待启动的规划",
+		"overview.launch.handle": "展开或收起启动抽屉",
+		"overview.launch.start": "启动",
+		"overview.launch.pick": "将这条规划设为主推",
 		"overview.launch.route": "开一个改图会话",
-		"overview.launch.conduct": "开一个推线会话",
+		"overview.retry": "重试",
 		"overview.weight.light": "轻",
 		"overview.weight.standard": "标准",
 		"overview.mode.auto": "自动",
@@ -15470,7 +15705,7 @@ var SuperworkerUI = (function(exports) {
 		return import_react.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot).t;
 	}
 	//#endregion
-	//#region src/client/shared/config-rows.ts
+	//#region src/client/shared/config-rows/scope.ts
 	const SCOPE_WORDS = {
 		project: "config.scope.project",
 		line: "config.scope.line",
@@ -15520,6 +15755,11 @@ var SuperworkerUI = (function(exports) {
 	function kitSwitchOf(entries) {
 		return entries["code"];
 	}
+	const KIT_KNOB_KEYS = [
+		"code",
+		"test_tier",
+		"doc_sync"
+	];
 	function dependencyGateOf(key, entry, entries) {
 		if (key === "code") return void 0;
 		const declared = entry?.requires;
@@ -15535,6 +15775,8 @@ var SuperworkerUI = (function(exports) {
 			if (kit !== void 0 && kit.value !== "on") return { knob: "code" };
 		}
 	}
+	//#endregion
+	//#region src/client/shared/config-rows/plugin.ts
 	const CONFIG_PLUGINS = [
 		{
 			id: "issue",
@@ -15622,6 +15864,11 @@ var SuperworkerUI = (function(exports) {
 		}
 	];
 	const KIT_DEPENDENT_IDS = CONFIG_PLUGINS.filter((plugin) => plugin.parent === "code").map((plugin) => plugin.id);
+	function pluginEventsFor(events, pluginId, scope, line) {
+		return events.filter((event) => event.plugin === pluginId && (scope === "project" || line !== null && event.cycle === line));
+	}
+	//#endregion
+	//#region src/client/shared/config-rows/rows.ts
 	const KNOWN_CONFIG_ROWS = {
 		worktree_mode: {
 			key: "worktree_mode",
@@ -15829,11 +16076,6 @@ var SuperworkerUI = (function(exports) {
 		"when_shelved",
 		"max_agents"
 	];
-	const KIT_KNOB_KEYS = [
-		"code",
-		"test_tier",
-		"doc_sync"
-	];
 	const CORE_KNOB_ROWS = [
 		{
 			key: "answer",
@@ -15928,10 +16170,66 @@ var SuperworkerUI = (function(exports) {
 		split_model: "config.line.row.split_model.caption",
 		split_on_offline: "config.line.row.split_on_offline.caption"
 	};
+	const KNOWN_NODE_CAPTIONS = {
+		code: "config.node.row.code.caption",
+		test_tier: "config.node.row.test_tier.caption",
+		doc_sync: "config.node.row.doc_sync.caption",
+		node_review_rounds: "config.node.row.node_review_rounds.caption",
+		on_review_limit: "config.node.row.on_review_limit.caption",
+		issue_repair: "config.node.row.issue_pool.caption",
+		issue_pool: "config.node.row.issue_pool.caption",
+		issue_pool_weight_limit: "config.node.row.issue_pool_weight_limit.caption",
+		issue_pool_host: "config.node.row.issue_pool_host.caption",
+		issue_pool_model: "config.node.row.issue_pool_model.caption",
+		issue_pool_on_offline: "config.node.row.issue_pool_on_offline.caption",
+		test_audit: "config.node.row.test_audit.caption",
+		test_seconds_limit: "config.node.row.test_seconds_limit.caption",
+		test_audit_delete: "config.node.row.test_audit_delete.caption",
+		test_audit_split: "config.node.row.test_audit_split.caption",
+		test_audit_host: "config.node.row.test_audit_host.caption",
+		test_audit_model: "config.node.row.test_audit_model.caption",
+		test_audit_on_offline: "config.node.row.test_audit_on_offline.caption",
+		review_auto: "config.node.row.review_auto.caption",
+		max_review_rounds: "config.node.row.max_review_rounds.caption",
+		file_split: "config.node.row.file_split.caption",
+		split_line_threshold: "config.node.row.split_line_threshold.caption",
+		split_host: "config.node.row.split_host.caption",
+		split_model: "config.node.row.split_model.caption",
+		split_on_offline: "config.node.row.split_on_offline.caption"
+	};
+	const KNOWN_NODE_ROWS = {
+		model: {
+			key: "model",
+			name: "config.line.row.model.name",
+			caption: "config.node.row.model.caption",
+			kind: "model"
+		},
+		host: {
+			key: "host",
+			name: "config.line.row.host.name",
+			caption: "config.node.row.host.caption",
+			kind: "text"
+		},
+		parallel: {
+			key: "parallel",
+			name: "config.node.row.parallel.name",
+			caption: "config.node.row.parallel.caption",
+			kind: "num"
+		},
+		when_shelved: {
+			key: "when_shelved",
+			name: "config.line.row.when_shelved.name",
+			caption: "config.node.row.when_shelved.caption",
+			kind: "pick"
+		}
+	};
 	function captionFor(key, known, scope) {
 		if (scope === "project") return known;
+		if (scope === "node") return KNOWN_NODE_CAPTIONS[key] ?? known;
 		return KNOWN_LINE_CAPTIONS[key] ?? known;
 	}
+	//#endregion
+	//#region src/client/shared/config-rows/readings.ts
 	function takesLineLayer(entry) {
 		return entry?.layers?.includes("cycle") ?? false;
 	}
@@ -15953,19 +16251,23 @@ var SuperworkerUI = (function(exports) {
 		if (typeof value === "object") return "";
 		return String(value);
 	}
-	function sourcesOf(entry) {
+	function sourcesOf(entry, localHost) {
 		if (entry === void 0) return {};
 		if (entry.sources !== void 0) return entry.sources;
 		const value = entry.value;
-		if (value === null || typeof value !== "object") return {};
 		const layer = entry.layer;
 		if (layer === null) return {};
+		if (typeof value === "string") {
+			if (localHost === void 0 || unstated(value)) return {};
+			return { [localHost]: layer };
+		}
+		if (value === null || typeof value !== "object") return {};
 		const out = {};
 		for (const host of Object.keys(value)) out[host] = layer;
 		return out;
 	}
-	function sourceOfHost(entry, host) {
-		return sourcesOf(entry)[host] ?? null;
+	function sourceOfHost(entry, host, localHost) {
+		return sourcesOf(entry, localHost)[host] ?? null;
 	}
 	function overriddenOn(entry, scope, globalEntry) {
 		if (entry === void 0) return false;
@@ -15978,6 +16280,135 @@ var SuperworkerUI = (function(exports) {
 	function sameValue(left, right) {
 		return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 	}
+	function pickState(entry, options) {
+		const value = configText(entry);
+		if (value.length === 0) return {
+			value: "",
+			extra: null
+		};
+		return options.includes(value) ? {
+			value,
+			extra: null
+		} : {
+			value,
+			extra: value
+		};
+	}
+	//#endregion
+	//#region src/client/shared/config-rows/row-words.ts
+	const MODEL_ANTIGRAVITY_CAPTIONS = {
+		"config.row.model.caption": "config.row.model.caption.antigravity",
+		"config.line.row.model.caption": "config.line.row.model.caption.antigravity",
+		"config.node.row.model.caption": "config.node.row.model.caption.antigravity"
+	};
+	const MODEL_ANTIGRAVITY_EMPTY_WORDS = { "config.model.host-default": "config.model.host-default.antigravity" };
+	function emptyWordOf(scope, host = "dsh") {
+		const base = scope === "node" ? "config.node.model.inherit" : scope === "line" ? "config.model.inherit" : "config.model.host-default";
+		return host === "antigravity" ? MODEL_ANTIGRAVITY_EMPTY_WORDS[base] ?? base : base;
+	}
+	const ROW_ANTIGRAVITY_NOTICES = { review_auto: "config.row.review_auto.host-notice.antigravity" };
+	function rowCapabilityNote(key, host = "dsh") {
+		return host === "antigravity" ? ROW_ANTIGRAVITY_NOTICES[key] : void 0;
+	}
+	function rowWords(t, row, host = "dsh") {
+		const captionKey = host === "antigravity" ? MODEL_ANTIGRAVITY_CAPTIONS[row.caption] ?? row.caption : row.caption;
+		return {
+			name: row.name === null ? row.key : t(row.name),
+			caption: t(captionKey)
+		};
+	}
+	//#endregion
+	//#region src/client/shared/config-rows/routes.ts
+	function routeMapOf(entry, localHost = "dsh") {
+		const held = entry?.value;
+		if (held === null || held === void 0) return {};
+		if (typeof held === "string") {
+			if (held.length === 0 || unstated(held)) return {};
+			return { [localHost]: held };
+		}
+		if (typeof held !== "object") return {};
+		const out = {};
+		for (const [host, route] of Object.entries(held)) if (typeof route === "string" && route.length > 0) out[host] = route;
+		else if (route !== null && typeof route === "object") {
+			const model = route.model;
+			if (typeof model === "string" && model.length > 0) out[host] = model;
+		}
+		return out;
+	}
+	function hostKeyOfModelKey(modelKey) {
+		if (modelKey === "model") return "host";
+		if (modelKey.endsWith("_model")) return `${modelKey.slice(0, -6)}_host`;
+		return "host";
+	}
+	function hasConfiguredHost(entries, hostKey) {
+		const held = configText(entries[hostKey]);
+		return held.length > 0 && !unstated(held);
+	}
+	function modelHostOf(entries, scope, localHost = "dsh", modelKey = "model") {
+		if (modelKey === "model" && scope === "project") return localHost;
+		const held = configText(entries[hostKeyOfModelKey(modelKey)]);
+		return held.length === 0 || unstated(held) ? localHost : held;
+	}
+	function routeOfHost(entry, host, localHost = "dsh") {
+		return routeMapOf(entry, localHost)[host] ?? "";
+	}
+	function withRouteOfHost(host, route) {
+		return JSON.stringify({ [host]: route });
+	}
+	function selectionMapOf(entry, localHost = "dsh") {
+		const held = entry?.value;
+		if (held === null || held === void 0) return {};
+		if (typeof held === "string") {
+			if (held.length === 0 || unstated(held)) return {};
+			return { [localHost]: { model: held } };
+		}
+		if (typeof held !== "object") return {};
+		const out = {};
+		for (const [host, route] of Object.entries(held)) {
+			if (typeof route === "string") {
+				if (route.length > 0) out[host] = { model: route };
+				continue;
+			}
+			if (route === null || typeof route !== "object") continue;
+			const model = route.model;
+			if (typeof model !== "string" || model.length === 0) continue;
+			const effort = route.effort;
+			out[host] = typeof effort === "string" && effort.trim().length > 0 ? {
+				model,
+				effort
+			} : { model };
+		}
+		return out;
+	}
+	function selectionOfHost(entry, host, localHost = "dsh") {
+		return selectionMapOf(entry, localHost)[host] ?? null;
+	}
+	function withSelectionOfHost(host, model, effort) {
+		return JSON.stringify({ [host]: typeof effort === "string" && effort.trim().length > 0 ? {
+			model,
+			effort
+		} : { model } });
+	}
+	function routesOfferableFor(host, localHost = "dsh") {
+		return host === localHost;
+	}
+	function routeStatedOn(entry, scope, host, globalEntry, localHost = "dsh") {
+		if (entry === void 0) return false;
+		if (sourceOfHost(entry, host, localHost) !== (scope === "node" ? "node" : scope === "line" ? "cycle" : "project")) return false;
+		const held = selectionOfHost(entry, host, localHost);
+		if (held === null) return false;
+		if (scope === "project" && globalEntry !== void 0) {
+			const machine = selectionOfHost(globalEntry, host, localHost);
+			if (machine !== null && machine.model === held.model && machine.effort === held.effort) return false;
+		}
+		return true;
+	}
+	function rowStatedOn(row, entries, scope, host = "dsh", globalEntry) {
+		if (row.kind !== "model") return overriddenOn(entries[row.key], scope, globalEntry);
+		return routeStatedOn(entries[row.key], scope, modelHostOf(entries, scope, host, row.key), globalEntry, host);
+	}
+	//#endregion
+	//#region src/client/shared/config-rows/pages.ts
 	function switchKeyOf(plugin, entries) {
 		for (const key of plugin.switches) if (entries[key] !== void 0) return key;
 		return null;
@@ -16150,8 +16581,8 @@ var SuperworkerUI = (function(exports) {
 	}
 	function leftoverRowOf(key, entry, scope) {
 		if (scope !== "project") {
-			const line = KNOWN_LINE_ROWS[key];
-			if (line !== void 0) return rowFor(line, entry);
+			const narrow = scope === "node" ? KNOWN_NODE_ROWS[key] : KNOWN_LINE_ROWS[key];
+			if (narrow !== void 0) return rowFor(narrow, entry);
 			const known = KNOWN_CONFIG_ROWS[key];
 			if (known !== void 0) return rowFor({
 				...known,
@@ -16224,7 +16655,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	function narrowPageOf(scope, entries, takesLayer) {
 		const placed = new Set(LINE_COMMON_KEYS);
-		const common = rowsOfKeys(LINE_COMMON_KEYS, entries, (key) => KNOWN_LINE_ROWS[key]).filter((row) => scope === "line" || takesLayer(entries[row.key]));
+		const common = rowsOfKeys(LINE_COMMON_KEYS, entries, (key) => scope === "node" ? KNOWN_NODE_ROWS[key] : KNOWN_LINE_ROWS[key]).filter((row) => scope === "line" || takesLayer(entries[row.key]));
 		const kit = kitRowsOf(entries, scope).filter((row) => takesLayer(entries[row.key]));
 		const review = reviewRowsOf(entries, scope).filter((row) => takesLayer(entries[row.key]));
 		for (const row of [...kit, ...review]) placed.add(row.key);
@@ -16300,122 +16731,231 @@ var SuperworkerUI = (function(exports) {
 		if (scope === "node") return nodePageOf(entries);
 		return projectPageOf(entries);
 	}
-	const MODEL_ANTIGRAVITY_CAPTIONS = {
-		"config.row.model.caption": "config.row.model.caption.antigravity",
-		"config.line.row.model.caption": "config.line.row.model.caption.antigravity"
-	};
-	const ROW_ANTIGRAVITY_NOTICES = { review_auto: "config.row.review_auto.host-notice.antigravity" };
-	function rowCapabilityNote(key, host = "dsh") {
-		return host === "antigravity" ? ROW_ANTIGRAVITY_NOTICES[key] : void 0;
+	//#endregion
+	//#region src/client/shared/config-rows/picker.ts
+	const MODEL_EFFORT_SUFFIXES = [
+		"minimal",
+		"low",
+		"medium",
+		"high",
+		"xhigh"
+	];
+	function effortVariantOf(modelId) {
+		const at = modelId.lastIndexOf("-");
+		if (at <= 0) return null;
+		const effort = modelId.slice(at + 1).toLowerCase();
+		return MODEL_EFFORT_SUFFIXES.includes(effort) ? {
+			base: modelId.slice(0, at),
+			effort
+		} : null;
 	}
-	function rowWords(t, row, host = "dsh") {
-		const captionKey = host === "antigravity" ? MODEL_ANTIGRAVITY_CAPTIONS[row.caption] ?? row.caption : row.caption;
-		return {
-			name: row.name === null ? row.key : t(row.name),
-			caption: t(captionKey)
-		};
+	function effortRankOf(effort) {
+		const at = MODEL_EFFORT_SUFFIXES.indexOf(effort);
+		return at === -1 ? MODEL_EFFORT_SUFFIXES.length : at;
 	}
-	function routeGroupsOf(routes) {
+	const PAREN_EFFORT_TAIL = /\s*\((?:minimal|low|medium|high|xhigh|extra\s+high)\)\s*$/iu;
+	function strippedVariantName(name, effort) {
+		const withoutParen = name.replace(PAREN_EFFORT_TAIL, "").trim();
+		if (withoutParen.length > 0 && withoutParen !== name.trim()) return withoutParen;
+		if (name.length > effort.length && name.toLowerCase().endsWith(effort)) {
+			const head = name.slice(0, name.length - effort.length).replace(/[\s-]+$/u, "");
+			if (head.length > 0) return head;
+		}
+		return null;
+	}
+	function foldedNameOf(bare, variants, base) {
+		if (bare !== void 0) return bare.name;
+		for (const { route, effort } of variants) {
+			const stripped = strippedVariantName(route.name, effort);
+			if (stripped !== null) return stripped;
+		}
+		return base;
+	}
+	function defaultRouteOfFolded(model) {
+		if (model.defaultValue !== void 0) return model.defaultValue;
+		const levels = model.levels;
+		if (levels !== void 0 && levels.length > 0) {
+			const medium = levels.find((level) => level.effort === "medium");
+			if (medium !== void 0) return medium.value;
+			return levels[0]?.value ?? model.value;
+		}
+		return model.value;
+	}
+	function pickerModelsOf(routes) {
+		const pools = new Map();
+		for (const route of routes) {
+			const parsed = effortVariantOf(route.model);
+			if (parsed === null) continue;
+			const pool = pools.get(parsed.base) ?? { variants: [] };
+			pools.set(parsed.base, pool);
+			pool.variants.push({
+				route,
+				effort: parsed.effort
+			});
+		}
+		for (const route of routes) {
+			if (effortVariantOf(route.model) !== null) continue;
+			const pool = pools.get(route.model);
+			if (pool !== void 0 && pool.bare === void 0) pool.bare = route;
+		}
+		const rawNames = new Map();
+		const nonTieredNames = new Set();
+		const bareRoutes = new Set();
+		for (const [base, pool] of pools) {
+			if (pool.variants.length < 2 && (pool.variants.length < 1 || pool.bare === void 0)) continue;
+			const rawName = foldedNameOf(pool.bare, pool.variants, base);
+			rawNames.set(base, rawName);
+			if (pool.bare !== void 0) bareRoutes.add(pool.bare);
+			if (!base.toLowerCase().endsWith("-tiered")) nonTieredNames.add(rawName);
+		}
+		for (const route of routes) {
+			if (effortVariantOf(route.model) !== null || bareRoutes.has(route)) continue;
+			nonTieredNames.add(route.name);
+		}
+		const folded = new Map();
+		const consumed = new Set();
+		for (const [base, pool] of pools) {
+			const rawName = rawNames.get(base);
+			if (rawName === void 0) continue;
+			const levels = pool.variants.slice().sort((left, right) => effortRankOf(left.effort) - effortRankOf(right.effort)).map(({ route, effort }) => ({
+				effort,
+				value: `${route.provider}/${route.model}`
+			}));
+			const bareValue = pool.bare !== void 0 ? `${pool.bare.provider}/${pool.bare.model}` : void 0;
+			const anchor = pool.bare ?? pool.variants[0]?.route;
+			if (anchor === void 0) continue;
+			for (const { route } of pool.variants) consumed.add(route);
+			if (pool.bare !== void 0) consumed.add(pool.bare);
+			const name = base.toLowerCase().endsWith("-tiered") && nonTieredNames.has(rawName) ? `${rawName} (Tiered)` : rawName;
+			folded.set(anchor, {
+				value: bareValue ?? levels[0]?.value ?? "",
+				name,
+				...bareValue !== void 0 ? { defaultValue: bareValue } : {},
+				levels
+			});
+		}
+		const out = [];
+		for (const route of routes) {
+			const held = folded.get(route);
+			if (held !== void 0) {
+				out.push(held);
+				continue;
+			}
+			if (consumed.has(route)) continue;
+			out.push({
+				value: `${route.provider}/${route.model}`,
+				name: route.name,
+				...route.efforts === void 0 ? {} : { efforts: route.efforts },
+				...route.defaultEffort === void 0 ? {} : { defaultEffort: route.defaultEffort }
+			});
+		}
+		return out;
+	}
+	function pickerGroupsOf(routes) {
 		const groups = [];
 		const at = new Map();
 		for (const route of routes) {
-			const value = `${route.provider}/${route.model}`;
 			const index = at.get(route.provider);
 			if (index === void 0) {
 				at.set(route.provider, groups.length);
 				groups.push({
 					provider: route.provider,
 					name: route.providerName,
-					models: [{
-						value,
-						name: route.name
-					}]
+					routes: [route]
 				});
 				continue;
 			}
 			const held = groups[index];
-			if (held !== void 0) groups[index] = {
-				...held,
-				models: [...held.models, {
-					value,
-					name: route.name
-				}]
+			if (held !== void 0) held.routes.push(route);
+		}
+		return groups.map((group) => ({
+			provider: group.provider,
+			name: group.name,
+			models: pickerModelsOf(group.routes)
+		}));
+	}
+	function findPickerModel(groups, value) {
+		if (value.length === 0) return null;
+		for (const group of groups) for (const model of group.models) {
+			if (model.levels === void 0) {
+				if (model.value === value) return {
+					model,
+					level: null
+				};
+				continue;
+			}
+			if (model.defaultValue === value) return {
+				model,
+				level: null
+			};
+			const level = model.levels.find((one) => one.value === value);
+			if (level !== void 0) return {
+				model,
+				level
 			};
 		}
-		return groups;
+		return null;
 	}
-	function routeMapOf(entry, localHost = "dsh") {
-		const held = entry?.value;
-		if (held === null || held === void 0) return {};
-		if (typeof held === "string") {
-			if (held.length === 0 || unstated(held)) return {};
-			return { [localHost]: held };
+	function effortReadingOf(selection, found, host) {
+		if (selection === null) return { kind: "follow-default" };
+		if (found === null) return { kind: "unsupported" };
+		const model = found.model;
+		if (model.levels !== void 0) {
+			const options = [];
+			if (model.defaultValue !== void 0) options.push({
+				kind: "default",
+				write: withRouteOfHost(host, model.defaultValue)
+			});
+			for (const level of model.levels) options.push({
+				kind: "level",
+				effort: level.effort,
+				write: withRouteOfHost(host, level.value)
+			});
+			const level = found.level;
+			return {
+				kind: "open",
+				options,
+				current: level !== null ? options.find((option) => option.kind === "level" && option.effort === level.effort) ?? null : model.defaultValue !== void 0 && selection.model === model.defaultValue ? options[0] ?? null : null
+			};
 		}
-		if (typeof held !== "object") return {};
-		const out = {};
-		for (const [host, route] of Object.entries(held)) if (typeof route === "string" && route.length > 0) out[host] = route;
-		return out;
-	}
-	function hostKeyOfModelKey(modelKey) {
-		if (modelKey === "model") return "host";
-		if (modelKey.endsWith("_model")) return `${modelKey.slice(0, -6)}_host`;
-		return "host";
-	}
-	function hasConfiguredHost(entries, hostKey) {
-		const held = configText(entries[hostKey]);
-		return held.length > 0 && !unstated(held);
-	}
-	function pluginEventsFor(events, pluginId, scope, line) {
-		return events.filter((event) => event.plugin === pluginId && (scope === "project" || line !== null && event.cycle === line));
-	}
-	function modelHostOf(entries, scope, localHost = "dsh", modelKey = "model") {
-		if (modelKey === "model" && scope === "project") return localHost;
-		const held = configText(entries[hostKeyOfModelKey(modelKey)]);
-		return held.length === 0 || unstated(held) ? localHost : held;
-	}
-	function routeOfHost(entry, host, localHost = "dsh") {
-		return routeMapOf(entry, localHost)[host] ?? "";
-	}
-	function withRouteOfHost(host, route) {
-		return JSON.stringify({ [host]: route });
-	}
-	function routesOfferableFor(host, localHost = "dsh") {
-		return host === localHost;
-	}
-	function routeStatedOn(entry, scope, host, globalEntry, localHost = "dsh") {
-		if (entry === void 0) return false;
-		if (sourceOfHost(entry, host) !== (scope === "node" ? "node" : scope === "line" ? "cycle" : "project")) return false;
-		const held = routeOfHost(entry, host, localHost);
-		if (held.length === 0) return false;
-		if (scope === "project" && globalEntry !== void 0 && routeOfHost(globalEntry, host, localHost) === held) return false;
-		return true;
-	}
-	function routeState(entry, routes, host = "dsh", localHost = host) {
-		const held = routeOfHost(entry, host, localHost);
-		if (held.length === 0) return {
-			value: "",
-			unset: true,
-			extra: null
-		};
+		const efforts = model.efforts ?? [];
+		if (efforts.length < 2) return { kind: "unsupported" };
+		const options = [{
+			kind: "default",
+			write: withRouteOfHost(host, selection.model)
+		}, ...efforts.map((effort) => ({
+			kind: "level",
+			effort,
+			write: withSelectionOfHost(host, selection.model, effort)
+		}))];
 		return {
-			value: held,
-			unset: false,
-			extra: routes.some((route) => `${route.provider}/${route.model}` === held) ? null : held
+			kind: "open",
+			options,
+			current: selection.effort === void 0 ? options[0] ?? null : options.find((option) => option.kind === "level" && option.effort === selection.effort) ?? null,
+			...model.defaultEffort === void 0 ? {} : { defaultSaid: model.defaultEffort }
 		};
 	}
-	function pickState(entry, options) {
-		const value = configText(entry);
-		if (value.length === 0) return {
-			value: "",
-			extra: null
-		};
-		return options.includes(value) ? {
-			value,
-			extra: null
-		} : {
-			value,
-			extra: value
-		};
+	const EFFORT_WORD_KEYS = {
+		low: "config.effort.word.low",
+		medium: "config.effort.word.medium",
+		high: "config.effort.word.high",
+		xhigh: "config.effort.word.xhigh",
+		minimal: "config.effort.word.minimal"
+	};
+	function localizedEffortWord(t, effort) {
+		const key = EFFORT_WORD_KEYS[effort.toLowerCase()];
+		return key === void 0 ? effort : t(key);
+	}
+	function routeMatches(rows, term) {
+		const folded = term.trim().toLowerCase();
+		const hits = [];
+		for (let at = 0; at < rows.length; at += 1) {
+			const row = rows[at];
+			if (row === void 0) continue;
+			if (folded.length === 0) hits.push(at);
+			else if (row.name.toLowerCase().includes(folded) || row.value !== null && row.value.toLowerCase().includes(folded) || row.group !== null && row.group.toLowerCase().includes(folded)) hits.push(at);
+		}
+		return hits;
 	}
 	//#endregion
 	//#region src/client/shared/constants.ts
@@ -16623,6 +17163,42 @@ var SuperworkerUI = (function(exports) {
 		if (kind === "no-window" && running > 0) return t("overview.empty.no-window-running", { count: running });
 		return t(EMPTY_WORDS[kind]);
 	}
+	function readyPlanSaid(t, plan) {
+		if (plan.totalNodes <= 1) return t("overview.idle.plan.single");
+		const wave = plan.firstWave > 1 ? t("overview.idle.plan.wave", { count: plan.firstWave }) : t("overview.idle.plan.solo");
+		const gate = plan.checkpoints > 0 ? t("overview.idle.plan.gates", { count: plan.checkpoints }) : t("overview.idle.plan.auto");
+		return t("overview.idle.plan.said", {
+			wave,
+			total: t("overview.idle.plan.total", { count: plan.totalNodes }),
+			gate
+		});
+	}
+	function lastDoneName(lastDone) {
+		return lastDone.lastNodeTitle ?? lastDone.title ?? lastDone.cycleId;
+	}
+	function finishWords(t, lastDone, finishedNodes) {
+		const title = t("overview.finish.title", { title: lastDone.title ?? lastDone.cycleId });
+		const elapsed = elapsedOf(t, lastDone.elapsedSeconds);
+		if (finishedNodes === null) return {
+			title,
+			detail: elapsed === "--" ? t("overview.finish.body.bare") : t("overview.finish.body.only-elapsed", { elapsed })
+		};
+		return {
+			title,
+			detail: elapsed === "--" ? t("overview.finish.body.no-elapsed", { count: finishedNodes }) : t("overview.finish.body", {
+				elapsed,
+				count: finishedNodes
+			})
+		};
+	}
+	function emphasizeNumbers(said) {
+		const out = [];
+		for (const [index, piece] of said.split(/(\d+)/u).entries()) {
+			if (piece.length === 0) continue;
+			out.push(index % 2 === 1 ? { n: piece } : piece);
+		}
+		return out;
+	}
 	const FAILURE_WORDS = {
 		"arg-not-allowed": "failure.arg-not-allowed",
 		"root-not-string": "failure.root-not-string",
@@ -16700,6 +17276,13 @@ var SuperworkerUI = (function(exports) {
 			word: t(node.ready ? "state.ready" : "state.next")
 		};
 		return null;
+	}
+	function inspectorStatusWord(t, node, bucket) {
+		if (bucket === "done") return t("state.done");
+		if (bucket === "run") return t("state.running");
+		if (bucket === "gate") return node.gate !== null ? gateWord(t, node.gate) : t("state.shelved");
+		if (bucket === "shelved") return t("state.shelved");
+		return t(node.ready ? "state.ready" : "state.next");
 	}
 	const ALL_SCOPE_WORDS = {
 		global: "config.scope.global",
@@ -17109,7 +17692,7 @@ var SuperworkerUI = (function(exports) {
 			title: props.hover
 		}, props.name), import_react.createElement("span", { className: "superworker-rowfigs" }, props.children));
 	}
-	function FoldSection(props) {
+	function FoldSection$1(props) {
 		const head = import_react.createElement("button", {
 			type: "button",
 			className: "superworker-rowhead",
@@ -17118,7 +17701,7 @@ var SuperworkerUI = (function(exports) {
 		}, import_react.createElement("span", { className: "superworker-rowhead-key" }, props.title), props.figs === void 0 || props.figs === null ? null : import_react.createElement("span", { className: "superworker-rowhead-figs" }, props.figs));
 		return import_react.createElement("section", { className: `superworker-sec${props.folded ? " is-folded" : ""}` }, props.aside === void 0 || props.aside === null ? head : import_react.createElement("div", { className: "superworker-rowhead-bar" }, head, props.aside), props.children);
 	}
-	function ChevronMark(props) {
+	function ChevronMark$1(props) {
 		return import_react.createElement("svg", {
 			className: props.className,
 			viewBox: "0 0 16 16",
@@ -17144,7 +17727,7 @@ var SuperworkerUI = (function(exports) {
 			if (!props.canExpand) return;
 			const target = event.target;
 			if (target !== null && target.closest("button, input, select, a, label") !== null) return;
-			setExpanded((open) => !open);
+			flip();
 		};
 		return import_react.createElement("div", {
 			className: `${props.cardClass}${isOpen ? " is-open" : ""}${props.cardState ?? ""}${props.canExpand ? "" : props.lockedClass ?? ""}`,
@@ -17826,6 +18409,104 @@ var SuperworkerUI = (function(exports) {
 			return false;
 		});
 	}
+	Object.freeze({
+		readingReady: false,
+		rows: new Map()
+	});
+	function factsOfLastDone(lastDone) {
+		const endedAt = lastDone.endedAt;
+		const endedAtMs = endedAt === null ? null : endedAt.getTime();
+		return {
+			key: lastDone.cycleId.length === 0 || endedAt === null ? null : `${lastDone.cycleId}:${endedAt.toISOString()}`,
+			sessionId: lastDone.lastNodeSessionId,
+			endedAtMs
+		};
+	}
+	const NOT_YET = { celebrate: false };
+	function celebrationOf(input, celebrated) {
+		const { facts } = input;
+		if (facts.key === null || facts.sessionId === void 0 || facts.sessionId.length === 0) return NOT_YET;
+		if (celebrated(facts.key)) return NOT_YET;
+		const status = input.status;
+		if (status !== void 0) {
+			if (status.readingReady !== true) return NOT_YET;
+			const row = status.rows.get(facts.sessionId);
+			if (row === void 0 || row.completionUnread !== true || row.completionFailed === true) return NOT_YET;
+			return {
+				celebrate: true,
+				sessionId: facts.sessionId,
+				key: facts.key
+			};
+		}
+		if (input.knownSessions?.has(facts.sessionId) !== true) return NOT_YET;
+		if (facts.endedAtMs === null) return NOT_YET;
+		if (input.baselineAt !== void 0 && facts.endedAtMs <= input.baselineAt) return NOT_YET;
+		return {
+			celebrate: true,
+			sessionId: facts.sessionId,
+			key: facts.key
+		};
+	}
+	const LEDGER_PREFIX = "dsh-superworker.celebration.";
+	function readLedger(store, storageKey) {
+		try {
+			const raw = store.getItem(storageKey);
+			if (raw === null) return null;
+			const parsed = JSON.parse(raw);
+			if (typeof parsed !== "object" || parsed === null) return null;
+			const held = parsed;
+			const baseline = typeof held.baseline === "number" && Number.isFinite(held.baseline) ? held.baseline : null;
+			const keys = Array.isArray(held.keys) ? held.keys.filter((one) => typeof one === "string" && one.length > 0) : null;
+			return baseline === null || keys === null ? null : {
+				baseline,
+				keys
+			};
+		} catch {
+			return null;
+		}
+	}
+	function writeLedger(store, storageKey, record) {
+		try {
+			store.setItem(storageKey, JSON.stringify(record));
+		} catch {}
+	}
+	function createCelebrationGate(workspaceKey, now = Date.now) {
+		const storageKey = LEDGER_PREFIX + workspaceKey;
+		const store = safeStorage("localStorage");
+		if (store === null) {
+			const memory = new Set();
+			return {
+				baselineAt: now(),
+				judge: (input) => celebrationOf(input, (key) => memory.has(key)),
+				mark: (key) => {
+					if (key.length > 0) memory.add(key);
+				}
+			};
+		}
+		const held = readLedger(store, storageKey);
+		const baselineAt = held?.baseline ?? now();
+		if (held === null) writeLedger(store, storageKey, {
+			baseline: baselineAt,
+			keys: []
+		});
+		const fresh = () => readLedger(store, storageKey) ?? {
+			baseline: baselineAt,
+			keys: []
+		};
+		return {
+			baselineAt,
+			judge: (input) => celebrationOf(input, (key) => fresh().keys.includes(key)),
+			mark(key) {
+				if (key.length === 0) return;
+				const record = fresh();
+				if (record.keys.includes(key)) return;
+				writeLedger(store, storageKey, {
+					baseline: record.baseline,
+					keys: [...record.keys, key]
+				});
+			}
+		};
+	}
 	//#endregion
 	//#region src/client/seams/workspaces.ts
 	const EMPTY$1 = { items: [] };
@@ -17837,12 +18518,327 @@ var SuperworkerUI = (function(exports) {
 		if (sessionId === void 0 || sessionId.length === 0) return void 0;
 		return items.find((item) => item.sessionIds.includes(sessionId));
 	}
+	//#endregion
+	//#region src/client/views/workspace-picker.tsx
+	const LIST_ID = "superworker-space-list";
+	const QUERY_ID = "superworker-space-query";
+	const OPTION_ID = "superworker-space-opt-";
+	const MENU_FALLBACK_WIDTH$1 = 332;
+	const PAGE_INSET$1 = 12;
+	const TRIGGER_GAP$1 = 6;
+	const MIN_MENU_ROOM$1 = 112;
+	const MAX_MENU_ROOM$1 = 465;
+	const foldOf = (text) => text.trim().toLowerCase().replaceAll("\\", "/");
+	function workspaceMatches(rows, term) {
+		const folded = foldOf(term);
+		const hits = [];
+		for (let at = 0; at < rows.length; at += 1) {
+			const row = rows[at];
+			if (row === void 0) continue;
+			if (folded.length === 0) hits.push(at);
+			else if (foldOf(row.title).includes(folded) || foldOf(row.path).includes(folded)) hits.push(at);
+		}
+		return hits;
+	}
+	function WorkspacePicker(props) {
+		const t = useT();
+		const { items, chosenId, onPick } = props;
+		const rootRef = import_react.useRef(null);
+		const triggerRef = import_react.useRef(null);
+		const queryRef = import_react.useRef(null);
+		const menuRef = import_react.useRef(null);
+		const composingRef = import_react.useRef(false);
+		const [open, setOpen] = import_react.useState(false);
+		const [term, setTerm] = import_react.useState("");
+		const [hot, setHot] = import_react.useState(-1);
+		const chosen = items.find((item) => item.workspaceId === chosenId);
+		const rows = import_react.useMemo(() => {
+			const list = items.map((item) => ({
+				workspaceId: item.workspaceId,
+				title: item.title,
+				path: item.path
+			}));
+			list.push({
+				workspaceId: "",
+				title: t("workspace.ungrouped"),
+				path: ""
+			});
+			return list;
+		}, [items, t]);
+		const chosenAt = chosen === void 0 ? items.length : items.indexOf(chosen);
+		const matches = import_react.useMemo(() => workspaceMatches(rows, term), [rows, term]);
+		const position = import_react.useCallback(() => {
+			const root = rootRef.current;
+			const menu = menuRef.current;
+			if (root === null || menu === null) return;
+			const page = root.closest(".superworker-page");
+			if (page === null || typeof page.getBoundingClientRect !== "function") return;
+			const box = page.getBoundingClientRect();
+			const spot = root.getBoundingClientRect();
+			const width = menu.offsetWidth > 0 ? menu.offsetWidth : MENU_FALLBACK_WIDTH$1;
+			const left = Math.min(Math.max(spot.left - box.left, PAGE_INSET$1), Math.max(PAGE_INSET$1, box.width - width - PAGE_INSET$1));
+			const top = spot.bottom - box.top + TRIGGER_GAP$1;
+			const room = Math.max(MIN_MENU_ROOM$1, Math.min(MAX_MENU_ROOM$1, box.bottom - spot.bottom - 24));
+			menu.style.left = `${left}px`;
+			menu.style.top = `${top}px`;
+			menu.style.maxHeight = `${room}px`;
+			menu.style.maxWidth = `${Math.max(96, box.width - 24)}px`;
+		}, []);
+		const standOn = import_react.useCallback((nextTerm) => {
+			const hits = workspaceMatches(rows, nextTerm);
+			return nextTerm.trim().length === 0 && hits.includes(chosenAt) ? chosenAt : hits[0] ?? -1;
+		}, [rows, chosenAt]);
+		const scrollRowIntoView = import_react.useCallback((at) => {
+			const row = document.getElementById(`${OPTION_ID}${at}`);
+			if (row !== null && typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
+		}, []);
+		const openMenu = import_react.useCallback(() => {
+			setTerm("");
+			setHot(standOn(""));
+			setOpen(true);
+		}, [standOn]);
+		const closeMenu = import_react.useCallback((handBack) => {
+			setOpen(false);
+			setHot(-1);
+			if (handBack) triggerRef.current?.focus({ preventScroll: true });
+		}, []);
+		const pickAt = import_react.useCallback((at) => {
+			const row = rows[at];
+			if (row === void 0) return;
+			closeMenu(true);
+			if (row.workspaceId !== chosenId) onPick(row.workspaceId);
+		}, [
+			rows,
+			chosenId,
+			onPick,
+			closeMenu
+		]);
+		import_react.useEffect(() => {
+			if (!open) return void 0;
+			const inside = (target) => {
+				const root = rootRef.current;
+				return root !== null && target instanceof Node && root.contains(target);
+			};
+			const onAway = (event) => {
+				if (!inside(event.target)) closeMenu(false);
+			};
+			const onEscape = (event) => {
+				if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+				event.preventDefault();
+				closeMenu(true);
+			};
+			document.addEventListener("pointerdown", onAway, true);
+			document.addEventListener("focusin", onAway);
+			document.addEventListener("keydown", onEscape);
+			window.addEventListener("resize", position);
+			window.visualViewport?.addEventListener("resize", position);
+			return () => {
+				document.removeEventListener("pointerdown", onAway, true);
+				document.removeEventListener("focusin", onAway);
+				document.removeEventListener("keydown", onEscape);
+				window.removeEventListener("resize", position);
+				window.visualViewport?.removeEventListener("resize", position);
+			};
+		}, [
+			open,
+			closeMenu,
+			position
+		]);
+		import_react.useLayoutEffect(() => {
+			if (!open) return;
+			position();
+			queryRef.current?.focus({ preventScroll: true });
+		}, [open, position]);
+		const onTriggerKeyDown = import_react.useCallback((event) => {
+			if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+				event.preventDefault();
+				openMenu();
+			}
+		}, [openMenu]);
+		const onQueryKeyDown = import_react.useCallback((event) => {
+			if (composingRef.current || event.nativeEvent.isComposing) return;
+			if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+				event.preventDefault();
+				if (matches.length === 0) return;
+				const step = event.key === "ArrowDown" ? 1 : -1;
+				const at = matches[(matches.indexOf(hot) + step + matches.length) % matches.length];
+				if (at === void 0) return;
+				setHot(at);
+				scrollRowIntoView(at);
+			} else if (event.key === "Enter") {
+				event.preventDefault();
+				pickAt(hot);
+			}
+		}, [
+			matches,
+			hot,
+			pickAt,
+			scrollRowIntoView
+		]);
+		const onQueryChange = import_react.useCallback((event) => {
+			setTerm(event.target.value);
+			setHot(standOn(event.target.value));
+		}, [standOn]);
+		const said = chosen === void 0 || chosen.path.length === 0 ? chosen?.title ?? t("workspace.ungrouped") : chosen.path;
+		return import_react.createElement("div", {
+			className: "superworker-space",
+			ref: rootRef
+		}, import_react.createElement("button", {
+			type: "button",
+			ref: triggerRef,
+			className: "superworker-space-trigger",
+			"aria-haspopup": "listbox",
+			"aria-expanded": open,
+			"aria-controls": LIST_ID,
+			title: said,
+			onClick: () => {
+				if (open) closeMenu(true);
+				else openMenu();
+			},
+			onKeyDown: onTriggerKeyDown
+		}, import_react.createElement(SpaceMark, { kind: chosen === void 0 ? "ungrouped" : "workspace" }), import_react.createElement("span", { className: "superworker-space-name" }, chosen?.title ?? t("workspace.ungrouped")), import_react.createElement(CaretMark$1, { open })), import_react.createElement("div", {
+			className: "superworker-space-menu",
+			ref: menuRef,
+			hidden: !open
+		}, import_react.createElement("div", { className: "superworker-space-find" }, import_react.createElement(SearchMark$1, null), import_react.createElement("input", {
+			ref: queryRef,
+			id: QUERY_ID,
+			className: "superworker-space-query",
+			role: "combobox",
+			type: "text",
+			autoComplete: "off",
+			autoCapitalize: "none",
+			spellCheck: false,
+			placeholder: t("workspace.search"),
+			"aria-label": t("workspace.aria"),
+			"aria-expanded": open,
+			"aria-autocomplete": "list",
+			"aria-controls": LIST_ID,
+			"aria-activedescendant": matches.includes(hot) ? `${OPTION_ID}${hot}` : void 0,
+			value: term,
+			onChange: onQueryChange,
+			onKeyDown: onQueryKeyDown,
+			onCompositionStart: () => {
+				composingRef.current = true;
+			},
+			onCompositionEnd: () => {
+				composingRef.current = false;
+			}
+		}), term.length === 0 ? null : import_react.createElement("button", {
+			type: "button",
+			className: "superworker-space-clear",
+			"aria-label": t("workspace.search.clear"),
+			onClick: () => {
+				setTerm("");
+				setHot(standOn(""));
+				queryRef.current?.focus();
+			}
+		}, import_react.createElement(CrossMark$1, null))), import_react.createElement("div", {
+			className: "superworker-space-list",
+			id: LIST_ID,
+			role: "listbox",
+			"aria-label": t("workspace.aria")
+		}, matches.map((at) => {
+			const row = rows[at];
+			if (row === void 0) return null;
+			const picked = at === chosenAt;
+			return import_react.createElement("div", {
+				key: row.workspaceId === "" ? "ungrouped" : row.workspaceId,
+				role: "option",
+				id: `${OPTION_ID}${at}`,
+				"aria-selected": picked,
+				className: `superworker-space-row${row.path.length === 0 ? " is-ungrouped" : ""}${at === hot ? " is-hot" : ""}`,
+				title: row.path.length === 0 ? row.title : row.path,
+				onClick: () => pickAt(at),
+				onMouseMove: () => {
+					if (at !== hot) setHot(at);
+				}
+			}, import_react.createElement(SpaceMark, { kind: row.path.length === 0 ? "ungrouped" : "workspace" }), import_react.createElement("span", { className: "superworker-space-who" }, import_react.createElement("b", { className: "superworker-space-title" }, row.title), row.path.length === 0 ? null : import_react.createElement("small", { className: "superworker-space-path" }, row.path)), picked ? import_react.createElement(TickMark$1, null) : null);
+		})), matches.length === 0 ? import_react.createElement("p", {
+			className: "superworker-space-empty",
+			role: "status"
+		}, t("workspace.empty")) : null));
+	}
+	function SpaceMark(props) {
+		return import_react.createElement("svg", {
+			className: "superworker-space-mark",
+			viewBox: "0 0 18 18",
+			width: "17",
+			height: "17",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, props.kind === "workspace" ? import_react.createElement("path", { d: "M2.5 5.2c0-.9.7-1.6 1.6-1.6h3.1l1.6 1.8h5.1c.9 0 1.6.7 1.6 1.6v6.4c0 .9-.7 1.6-1.6 1.6H4.1c-.9 0-1.6-.7-1.6-1.6z" }) : import_react.createElement("path", { d: "M3 3.5h4.6v4.6H3zM10.4 9.9H15v4.6h-4.6zM10.4 5.8H15M5.3 10v.1" }));
+	}
+	function CaretMark$1(props) {
+		return import_react.createElement("svg", {
+			className: "superworker-space-caret",
+			viewBox: "0 0 14 14",
+			width: "14",
+			height: "14",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true",
+			"data-open": props.open || void 0
+		}, import_react.createElement("path", { d: "M3.5 5.5 7 9l3.5-3.5" }));
+	}
+	function SearchMark$1() {
+		return import_react.createElement("svg", {
+			className: "superworker-space-mark",
+			viewBox: "0 0 18 18",
+			width: "17",
+			height: "17",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, import_react.createElement("circle", {
+			cx: "7.8",
+			cy: "7.8",
+			r: "4.6"
+		}), import_react.createElement("path", { d: "m11.2 11.2 4 4" }));
+	}
+	function CrossMark$1() {
+		return import_react.createElement("svg", {
+			viewBox: "0 0 15 15",
+			width: "15",
+			height: "15",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "M4 4l7 7M11 4l-7 7" }));
+	}
+	function TickMark$1() {
+		return import_react.createElement("svg", {
+			className: "superworker-space-tick",
+			viewBox: "0 0 18 18",
+			width: "17",
+			height: "17",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.5",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "m3.5 9.5 3.8 3.8 7.2-7.6" }));
+	}
 	const FRAME_SIDE = .5;
 	function railBarWidth(rows, lit) {
 		return Math.min(10 + Math.max(0, rows) * 2 + (lit ? 8 : 0), 40);
 	}
 	function roomOf(height, head, foot) {
-		return Math.max(0, Math.floor((height - 2 - head - foot) / 24));
+		return Math.max(0, Math.floor((height - 2 - head - foot) / 26));
 	}
 	const READING_CAPACITY = roomOf(380, 96, 20);
 	function layoutOverview(input) {
@@ -17857,14 +18853,14 @@ var SuperworkerUI = (function(exports) {
 		let mainW;
 		let childW;
 		let shownGapX;
-		if (rest >= 860) {
-			mainW = 440;
-			childW = 420;
+		if (rest >= 708) {
+			mainW = 448;
+			childW = 260;
 			shownGapX = gapX;
 		} else {
-			const k = rest / 860;
-			mainW = Math.round(440 * k);
-			childW = Math.round(420 * k);
+			const k = rest / 708;
+			mainW = Math.round(448 * k);
+			childW = Math.round(260 * k);
 			shownGapX = gapX;
 		}
 		const childrenShown = childRows.length > 0 && availW >= 460;
@@ -17874,7 +18870,7 @@ var SuperworkerUI = (function(exports) {
 		}
 		const railVisible = wantRail;
 		if (!childrenShown) {
-			mainW = Math.max(Math.min(240, availW), Math.min(440, availW));
+			mainW = Math.max(Math.min(240, availW), Math.min(448, availW));
 			childW = 0;
 			shownGapX = 0;
 		}
@@ -17883,7 +18879,7 @@ var SuperworkerUI = (function(exports) {
 		const fieldLeft = Math.max(side, Math.min(centred, stage.width - fieldWidth));
 		const fieldTop = Math.max(0, Math.floor((stage.height - fieldHeight) / 2));
 		const plateOut = Math.max(0, Math.min(32, fieldLeft - side));
-		const mainH = Math.min(fieldHeight, 96 + Math.max(0, mainRows) * 24 + 20 + 2);
+		const mainH = Math.min(fieldHeight, 96 + Math.max(0, mainRows) * 26 + 20 + 2);
 		const main = {
 			left: fieldLeft,
 			top: fieldTop + Math.round((fieldHeight - mainH) / 2),
@@ -17894,10 +18890,10 @@ var SuperworkerUI = (function(exports) {
 		const children = [];
 		const n = childrenShown ? childRows.length : 0;
 		if (n > 0) {
-			const least = 70;
+			const least = 72;
 			const even = Math.max(0, Math.floor((fieldHeight - 12 * (n - 1)) / n));
 			const share = fieldHeight >= least * n ? Math.max(least, even) : even;
-			const heights = childRows.map((rows) => Math.min(share, 32 + Math.max(0, rows) * 24 + 12 + 2));
+			const heights = childRows.map((rows) => Math.min(share, 32 + Math.max(0, rows) * 26 + 12 + 2));
 			const stack = heights.reduce((a, b) => a + b, 0);
 			const gapY = n > 1 ? Math.max(0, Math.min(12, Math.floor((fieldHeight - stack) / (n - 1)))) : 0;
 			const total = stack + gapY * (n - 1);
@@ -17987,7 +18983,7 @@ var SuperworkerUI = (function(exports) {
 		if (count <= 1) return count === 1 ? [midY] : [];
 		const edgePad = Math.min(20, main.height / 2);
 		const span = Math.max(0, main.height - edgePad * 2);
-		const step = Math.min(24, span / (count - 1));
+		const step = Math.min(26, span / (count - 1));
 		const start = midY - (count - 1) * step / 2;
 		return Array.from({ length: count }, (_, index) => start + index * step);
 	}
@@ -18003,7 +18999,7 @@ var SuperworkerUI = (function(exports) {
 		const slot = rowIndex - (rowCount - visible);
 		if (slot < 0 || slot >= visible) return void 0;
 		const feedBottom = main.top + main.height - FRAME_SIDE - 20;
-		const fromY = feedBottom - (rowCount - 1 - rowIndex) * 24 - 12;
+		const fromY = feedBottom - (rowCount - 1 - rowIndex) * 26 - 13;
 		if (fromY < main.top + 96 || fromY > feedBottom) return void 0;
 		return buildLink(fromX, fromY, child.left, child.top + child.height / 2, gap);
 	}
@@ -18717,6 +19713,15 @@ var SuperworkerUI = (function(exports) {
 		fail: "overview.row.fail",
 		tool: "overview.row.tool"
 	};
+	function verdictOf(input) {
+		const atGate = input.reads && input.window.waiting === true;
+		const handed = input.reads && input.main && !atGate && input.window.delivered === true;
+		return {
+			atGate,
+			handed,
+			broken: input.reads && !atGate && !handed && input.window.alert === true
+		};
+	}
 	function KindMark(props) {
 		switch (props.kind) {
 			case "input": return import_react.createElement("svg", {
@@ -18886,12 +19891,7 @@ var SuperworkerUI = (function(exports) {
 		const placeholder = props.provisional && count === 0 && props.room > 0;
 		return import_react.createElement("div", {
 			className: `superworker-ofeed${count > props.room ? " is-fade" : ""}${props.veiled ? " is-veiled" : ""}`,
-			style: {
-				left: 24,
-				right: 20,
-				top: props.head,
-				bottom: props.foot
-			}
+			style: props.lift ? { bottom: "calc(var(--superworker-main-foot) + var(--superworker-orow-h))" } : void 0
 		}, placeholder ? import_react.createElement(PlaceholderRows, { count: props.room }) : brief === null ? import_react.createElement(FullRows, {
 			window: props.window,
 			fresh: props.fresh
@@ -18948,6 +19948,16 @@ var SuperworkerUI = (function(exports) {
 			className: `superworker-orow is-${row.kind}${index === props.rows.length - 1 && props.fresh ? " is-fresh" : ""}`
 		}, row.kind === "step" ? import_react.createElement(StepMark, null) : null, import_react.createElement("span", { className: "superworker-orow-t" }, briefLineOf(t, row)))));
 	}
+	function decisionRowOf(t, window, brief) {
+		if (brief !== null) {
+			const last = brief.at(-1);
+			if (last === void 0) return null;
+			return import_react.createElement("div", { className: `superworker-orow is-${last.kind}` }, last.kind === "step" ? import_react.createElement(StepMark, null) : null, import_react.createElement("span", { className: "superworker-orow-t" }, briefLineOf(t, last)));
+		}
+		const last = window.rows.at(-1);
+		if (last === void 0) return null;
+		return import_react.createElement("div", { className: `superworker-orow is-${last.kind}` }, import_react.createElement(KindMark, { kind: last.kind }), import_react.createElement("span", { className: "superworker-orow-t" }, `${t(ROW_WORDS[last.kind])} · ${last.text}`));
+	}
 	function spanOf(pane, now, still) {
 		if (still || pane.settled === true) return pane.elapsedSeconds;
 		return secondsBetween(pane.startedAt, new Date(now));
@@ -18967,15 +19977,18 @@ var SuperworkerUI = (function(exports) {
 				if (target !== null) props.go?.open(target);
 			}
 		});
-		const atGate = reads && pane.waiting === true;
-		const handed = reads && props.main && !atGate && pane.delivered === true;
-		const broken = reads && !atGate && !handed && pane.alert === true;
+		const { atGate, handed, broken } = verdictOf({
+			window: pane,
+			reads,
+			main: props.main
+		});
 		const veiled = atGate || handed || broken;
+		const bandFoot = props.main && veiled ? foot + 26 : foot;
 		const mark = handed || atGate ? layoutMark({
 			width: box.width,
 			height: box.height,
 			head,
-			foot,
+			foot: bandFoot,
 			size: 44,
 			stroke: MARK_CHECK_STROKE
 		}) : void 0;
@@ -18983,11 +19996,13 @@ var SuperworkerUI = (function(exports) {
 			width: box.width,
 			height: box.height,
 			head,
-			foot
+			foot: bandFoot
 		}) : void 0;
 		const moving = !atGate && pane.settled !== true;
 		const ring = !props.main && moving ? layoutRing({ width: box.width }) : void 0;
 		const born = props.born;
+		const decisionRow = props.main && veiled ? decisionRowOf(t, pane, props.brief) : null;
+		const badgeState = atGate ? " is-wait" : broken ? " is-broken" : handed ? " is-done" : moving ? " is-run" : "";
 		const cls = [
 			"superworker-opane",
 			props.main ? "is-main" : "is-child",
@@ -19018,14 +20033,10 @@ var SuperworkerUI = (function(exports) {
 				}
 			},
 			...pressable
-		}, props.main ? import_react.createElement("div", { className: "superworker-oplate" }, import_react.createElement("p", { className: "superworker-oplate-t" }, import_react.createElement("span", { className: "superworker-oplate-n" }, pane.title ?? ""), import_react.createElement("span", { className: "superworker-ocorner" }, import_react.createElement("span", { className: "superworker-num" }, elapsedOf(t, spanOf(pane, props.now, props.verdict === false))))), readings === null ? null : import_react.createElement("p", { className: "superworker-oplate-m" }, import_react.createElement("span", null, readings)), moving ? import_react.createElement("i", {
-			className: "superworker-oring",
-			"aria-hidden": "true",
-			style: {
-				width: 10,
-				height: 10
-			}
-		}) : null) : import_react.createElement("div", {
+		}, props.main ? import_react.createElement("div", { className: "superworker-oplate" }, import_react.createElement("span", {
+			className: `superworker-obadge${badgeState}`,
+			"aria-hidden": "true"
+		}, moving && !atGate ? import_react.createElement("span", { className: "superworker-obadge-wave" }, import_react.createElement("i", null), import_react.createElement("i", null), import_react.createElement("i", null)) : atGate ? import_react.createElement(PauseGlyph, { stroke: 1.7 }) : handed ? import_react.createElement(CheckGlyph, { stroke: 1.7 }) : broken ? import_react.createElement(FaultGlyph, { stroke: 1.2 }) : import_react.createElement("i", { className: "superworker-obadge-dot" })), import_react.createElement("div", { className: "superworker-oplate-id" }, import_react.createElement("p", { className: "superworker-oplate-t" }, import_react.createElement("span", { className: "superworker-oplate-n" }, pane.title ?? "")), readings === null && !broken ? null : import_react.createElement("p", { className: "superworker-oplate-m" }, readings === null ? null : import_react.createElement("span", null, readings), broken ? import_react.createElement("span", { className: "superworker-ofault-word" }, t(faultWordOf(pane.ending))) : null)), import_react.createElement("span", { className: "superworker-ocorner" }, import_react.createElement("span", { className: "superworker-num" }, elapsedOf(t, spanOf(pane, props.now, props.verdict === false))))) : import_react.createElement("div", {
 			className: "superworker-ohead",
 			style: { right: 36 }
 		}, import_react.createElement("span", { className: "superworker-ohead-t" }, pane.title ?? ""), readings === null ? null : import_react.createElement("span", { className: "superworker-ohead-r" }, readings), import_react.createElement("span", { className: "superworker-num" }, elapsedOf(t, spanOf(pane, props.now, props.verdict === false)))), import_react.createElement(Feed, {
@@ -19035,9 +20046,9 @@ var SuperworkerUI = (function(exports) {
 			provisional: props.provisional === true,
 			fresh: props.fresh,
 			veiled,
-			head,
-			foot
-		}), mark === void 0 ? null : import_react.createElement("span", {
+			main: props.main,
+			lift: decisionRow !== null
+		}), decisionRow === null ? null : import_react.createElement("div", { className: "superworker-odecision" }, decisionRow), mark === void 0 ? null : import_react.createElement("span", {
 			className: `superworker-omark${handed ? "" : " is-gate"}`,
 			"aria-hidden": "true",
 			style: {
@@ -19104,7 +20115,11 @@ var SuperworkerUI = (function(exports) {
 		}, props.links.map(({ id, link }) => import_react.createElement("g", { key: id }, import_react.createElement("path", {
 			className: "superworker-olink is-live",
 			d: link.d
-		}), import_react.createElement("circle", {
+		}), props.flow === true ? import_react.createElement("circle", {
+			className: "superworker-olink-spark",
+			r: LINK_DOT_R,
+			style: { offsetPath: `path('${link.d}')` }
+		}) : null, import_react.createElement("circle", {
 			className: "superworker-olink-dot",
 			cx: link.fromX,
 			cy: link.fromY,
@@ -19207,8 +20222,14 @@ var SuperworkerUI = (function(exports) {
 			forgetFlights: flights.forgetFlights
 		});
 		const litId = reading.main?.id;
+		const mainBroken = reading.main !== null && verdictOf({
+			window: reading.main,
+			reads: true,
+			main: true
+		}).broken;
+		const plain = props.mapStyle === "plain";
 		return import_react.createElement("div", {
-			className: `superworker-overview${props.mode === "brief" ? " is-brief" : ""}`,
+			className: `superworker-overview${props.mode === "brief" ? " is-brief" : ""}${plain ? " is-plain" : " is-glow"}`,
 			ref: stage.bodyRef
 		}, import_react.createElement(OverviewRail, {
 			visible: cast.placement.railVisible,
@@ -19219,9 +20240,18 @@ var SuperworkerUI = (function(exports) {
 			className: `superworker-ofield${cast.settling ? " is-settle" : ""}${flights.joining ? " is-join" : ""}${handover.appearing ? " is-first" : ""}`,
 			style: {
 				"--superworker-plate-out": `${cast.placement.plateOut}px`,
-				"--superworker-orow-h": `24px`
+				"--superworker-orow-h": `26px`,
+				"--superworker-main-head": `96px`,
+				"--superworker-main-foot": `20px`,
+				"--superworker-child-head": `32px`,
+				"--superworker-child-foot": `12px`,
+				"--superworker-feed-left": `24px`,
+				"--superworker-feed-right": `20px`
 			}
-		}, import_react.createElement(OverviewLinks, { links: flights.links }), stage.measured && reading.main !== null ? import_react.createElement(WindowPane, {
+		}, import_react.createElement(OverviewLinks, {
+			links: flights.links,
+			flow: !plain
+		}), stage.measured && reading.main !== null ? import_react.createElement(WindowPane, {
 			box: cast.placement.main,
 			window: reading.main,
 			main: true,
@@ -19233,7 +20263,16 @@ var SuperworkerUI = (function(exports) {
 			brief: cast.linesOf(reading.main),
 			now: props.now,
 			go: props.go
-		}) : null, reading.children.map((one) => {
+		}) : null, stage.measured && reading.main !== null && mainBroken && props.onRetry !== void 0 ? import_react.createElement("button", {
+			type: "button",
+			className: "superworker-oretry",
+			disabled: props.retryBusy === true,
+			style: {
+				left: cast.placement.main.left + cast.placement.main.width,
+				top: cast.placement.main.top + cast.placement.main.height + 14
+			},
+			onClick: props.onRetry
+		}, props.retryLabel ?? "↻") : null, reading.children.map((one) => {
 			const box = cast.boxOf(one.id);
 			if (box === void 0 || !stage.measured) return null;
 			return import_react.createElement(WindowPane, {
@@ -19291,57 +20330,145 @@ var SuperworkerUI = (function(exports) {
 	}
 	//#endregion
 	//#region src/client/views/overview-empty.tsx
-	function OverviewEmptyStage(props) {
-		return import_react.createElement("div", { className: "superworker-oempty" }, import_react.createElement("p", null, props.said));
+	function Said(props) {
+		return import_react.createElement(import_react.Fragment, null, emphasizeNumbers(props.said).map((piece, at) => typeof piece === "string" ? import_react.createElement(import_react.Fragment, { key: at }, piece) : import_react.createElement("b", { key: at }, piece.n)));
 	}
-	//#endregion
-	//#region src/client/views/launch-corner.tsx
-	function LaunchCorner(props) {
-		const [open, setOpen] = import_react.useState(false);
-		const root = import_react.useRef(null);
-		const close = import_react.useCallback(() => setOpen(false), []);
-		useDismiss(open, import_react.useCallback((target) => target instanceof Node && root.current?.contains(target) === true, []), close, { escape: false });
-		return import_react.createElement("div", {
-			ref: root,
-			className: `superworker-ofab${open ? " is-open" : ""}`
-		}, props.children(close, open), import_react.createElement("button", {
+	function IdleStamp(props) {
+		return import_react.createElement("g", {
+			className: "superworker-oidle-stamp",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		}, props.kind === "ready" ? import_react.createElement("path", {
+			d: "M-4.4 -7 8.1 0 -4.4 7Z",
+			strokeWidth: "2"
+		}) : props.kind === "done" ? import_react.createElement("path", {
+			d: "M-8 0.5 -2.6 6.4 8.4 -5.8",
+			strokeWidth: "2.6"
+		}) : import_react.createElement("path", {
+			d: "M-7.5 0H7.5M0 -7.5V7.5",
+			strokeWidth: "2.4"
+		}));
+	}
+	function IdleArt(props) {
+		const dashed = props.kind === "uninit";
+		return import_react.createElement("svg", {
+			className: "superworker-oidle-art",
+			viewBox: "0 0 336 104",
+			fill: "none",
+			"aria-hidden": "true"
+		}, import_react.createElement("g", { className: "superworker-oidle-wing" }, import_react.createElement("path", {
+			d: "M6 62h58l12-12h34l10-10h22",
+			strokeDasharray: dashed ? "3 5" : void 0
+		}), import_react.createElement("path", {
+			d: "M16 84h44l12 12h28",
+			strokeDasharray: dashed ? "3 5" : void 0
+		}), import_react.createElement("rect", {
+			x: "60",
+			y: "44",
+			width: "7",
+			height: "7"
+		}), import_react.createElement("rect", {
+			x: "26",
+			y: "80",
+			width: "7",
+			height: "7"
+		}), import_react.createElement("path", { d: "M96 50h7m-3.5-3.5v7" })), import_react.createElement("g", {
+			className: "superworker-oidle-wing",
+			transform: "translate(336 0) scale(-1 1)"
+		}, import_react.createElement("path", {
+			d: "M6 62h58l12-12h34l10-10h22",
+			strokeDasharray: dashed ? "3 5" : void 0
+		}), import_react.createElement("path", {
+			d: "M16 84h44l12 12h28",
+			strokeDasharray: dashed ? "3 5" : void 0
+		}), import_react.createElement("rect", {
+			x: "60",
+			y: "44",
+			width: "7",
+			height: "7"
+		}), import_react.createElement("rect", {
+			x: "26",
+			y: "80",
+			width: "7",
+			height: "7"
+		}), props.kind === "ready" ? import_react.createElement("g", { className: "superworker-oidle-gate" }, import_react.createElement("path", { d: "M122 38l8 8-8 8-8-8Z" }), import_react.createElement("circle", {
+			cx: "122",
+			cy: "46",
+			r: "1.8"
+		})) : import_react.createElement("g", null, import_react.createElement("rect", {
+			x: "118",
+			y: "42",
+			width: "8",
+			height: "8",
+			rx: "2"
+		}), import_react.createElement("path", { d: "M120 46h4" }))), import_react.createElement("g", { transform: "translate(168 46)" }, import_react.createElement("path", {
+			className: "superworker-oidle-tile is-under",
+			transform: "translate(0 26)",
+			d: "M-40 -3 -6 -20Q0 -23 6 -20L40 -3Q46 0 40 3L6 20Q0 23 -6 20L-40 3Q-46 0 -40 -3Z"
+		}), import_react.createElement("path", {
+			className: "superworker-oidle-tile is-mid",
+			transform: "translate(0 17)",
+			d: "M-40 -3 -6 -20Q0 -23 6 -20L40 -3Q46 0 40 3L6 20Q0 23 -6 20L-40 3Q-46 0 -40 -3Z"
+		}), import_react.createElement("path", {
+			className: "superworker-oidle-tile is-top",
+			transform: "translate(0 8)",
+			d: "M-40 -3 -6 -20Q0 -23 6 -20L40 -3Q46 0 40 3L6 20Q0 23 -6 20L-40 3Q-46 0 -40 -3Z"
+		}), import_react.createElement("g", { transform: "translate(0 8) scale(1.15 0.9)" }, import_react.createElement(IdleStamp, { kind: props.kind }))));
+	}
+	function IdleMark(props) {
+		return import_react.createElement("svg", {
+			className: "superworker-oidle-mark",
+			viewBox: "0 0 24 24",
+			width: "34",
+			height: "34",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.6",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, props.kind === "ready" ? import_react.createElement(import_react.Fragment, null, import_react.createElement("rect", {
+			x: "3",
+			y: "3",
+			width: "18",
+			height: "18",
+			rx: "5"
+		}), import_react.createElement("path", { d: "m10 8 6 4-6 4Z" })) : props.kind === "done" ? import_react.createElement(import_react.Fragment, null, import_react.createElement("circle", {
+			cx: "12",
+			cy: "12",
+			r: "9"
+		}), import_react.createElement("path", { d: "m8 12 2.8 2.8 5.4-5.6" })) : import_react.createElement(import_react.Fragment, null, import_react.createElement("path", { d: "M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" }), import_react.createElement("path", { d: "M12 11v6M9 14h6" })));
+	}
+	function OverviewIdleStage(props) {
+		const plain = props.skin === "plain";
+		const primary = props.primary;
+		return import_react.createElement("div", { className: `superworker-oidle is-${props.kind}${plain ? " is-plain" : " is-glow"}` }, plain ? import_react.createElement(IdleMark, { kind: props.kind }) : import_react.createElement(IdleArt, { kind: props.kind }), import_react.createElement("h2", { className: "superworker-oidle-title" }, props.title), props.detail === void 0 ? null : import_react.createElement("p", { className: "superworker-oidle-desc" }, import_react.createElement(Said, { said: props.detail })), primary === void 0 ? null : import_react.createElement("div", { className: "superworker-oidle-actions" }, import_react.createElement("button", {
 			type: "button",
-			className: "superworker-ofab-pin",
-			"aria-label": props.pinLabel,
-			"aria-expanded": open,
-			disabled: props.pinDisabled === true,
-			onClick: () => setOpen((value) => !value)
-		}, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
+			className: "superworker-btn is-primary superworker-oidle-cta",
+			disabled: primary.busy === true,
+			onClick: primary.onPress
+		}, primary.glyph === "start" ? import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
 			width: "14",
 			height: "14",
 			"aria-hidden": "true"
 		}, import_react.createElement("path", {
-			d: "M6 3.1v5.8M3.1 6h5.8",
+			d: "M4.6 2.8 12.6 8 4.6 13.2Z",
+			fill: "currentColor",
+			stroke: "none"
+		})) : primary.glyph === "init" ? import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
+			width: "14",
+			height: "14",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M8 3v10M3 8h10",
 			fill: "none",
 			stroke: "currentColor",
-			strokeWidth: "1.4",
+			strokeWidth: "1.6",
 			strokeLinecap: "round"
-		}))));
-	}
-	//#endregion
-	//#region src/client/views/overview-launch.tsx
-	function OverviewLaunch(props) {
-		const t = useT();
-		return import_react.createElement(LaunchCorner, {
-			pinLabel: t("overview.launch.pin"),
-			pinDisabled: props.busy
-		}, (close) => import_react.createElement(import_react.Fragment, null, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-unfold superworker-ofab-door is-route",
-			"aria-label": t("overview.launch.route"),
-			disabled: props.busy,
-			onClick: () => {
-				close();
-				props.onRoute();
-			}
-		}, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
+		})) : import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
 			width: "14",
 			height: "14",
 			"aria-hidden": "true"
@@ -19365,24 +20492,439 @@ var SuperworkerUI = (function(exports) {
 			cy: "9.2",
 			r: "1.3",
 			fill: "currentColor"
-		})), import_react.createElement("span", { className: "superworker-ofab-word" }, ROUTE_SKILL)), import_react.createElement("button", {
+		})), import_react.createElement("span", null, primary.label)), props.aside), props.foot === void 0 || props.foot === null ? null : import_react.createElement("div", { className: "superworker-oidle-foot" }, props.foot));
+	}
+	function LastDoneLink(props) {
+		return import_react.createElement("button", {
 			type: "button",
-			className: "superworker-unfold superworker-ofab-door is-conduct",
-			"aria-label": t("overview.launch.conduct"),
-			disabled: props.busy || !props.runnable,
-			onClick: () => {
-				close();
-				props.onConduct();
-			}
+			className: "superworker-oidle-back",
+			"aria-label": props.aria,
+			onClick: props.onPress
 		}, import_react.createElement("svg", {
-			viewBox: "0 0 12 12",
+			viewBox: "0 0 16 16",
+			width: "14",
+			height: "14",
+			"aria-hidden": "true"
+		}, import_react.createElement("circle", {
+			cx: "8",
+			cy: "8",
+			r: "6.2",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.2"
+		}), import_react.createElement("path", {
+			d: "m5.2 8.2 2 2 4-4.2",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		})), import_react.createElement("span", { className: "superworker-oidle-back-label" }, props.label), import_react.createElement("strong", null, props.name), import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
 			width: "14",
 			height: "14",
 			"aria-hidden": "true"
 		}, import_react.createElement("path", {
-			d: "M4.2 2.9v6.2l5-3.1z",
+			d: "M2.5 8h11M9.5 3.5 14 8l-4.5 4.5",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		})));
+	}
+	function OverviewEmptyStage(props) {
+		return import_react.createElement("div", { className: "superworker-oempty" }, import_react.createElement("p", null, props.said));
+	}
+	//#endregion
+	//#region src/client/views/overview-launch.tsx
+	function OverviewLaunch(props) {
+		const t = useT();
+		const [open, setOpen] = import_react.useState(false);
+		const handleRef = import_react.useRef(null);
+		const panelRef = import_react.useRef(null);
+		const listRef = import_react.useRef(null);
+		const rows = props.featured === null ? props.ready : props.ready.filter((one) => one.id !== props.featured);
+		const openMirror = import_react.useRef(false);
+		import_react.useEffect(() => {
+			openMirror.current = open;
+		}, [open]);
+		import_react.useEffect(() => {
+			if (props.hidden) setOpen(false);
+		}, [props.hidden]);
+		const lastBeat = import_react.useRef(props.switchBeat ?? 0);
+		const beatOpens = import_react.useRef(false);
+		import_react.useEffect(() => {
+			const beat = props.switchBeat ?? 0;
+			if (beat === 0 || beat === lastBeat.current) return;
+			lastBeat.current = beat;
+			beatOpens.current = !open;
+			setOpen(!open);
+		}, [open, props.switchBeat]);
+		import_react.useEffect(() => {
+			if (!open || !beatOpens.current) return;
+			beatOpens.current = false;
+			listRef.current?.querySelector(".superworker-odrawer-name.is-pick")?.focus({ preventScroll: true });
+		}, [open]);
+		import_react.useEffect(() => {
+			const onClick = (event) => {
+				if (!openMirror.current) return;
+				const target = event.target;
+				if (target === null || typeof target.closest !== "function") return;
+				if (!target.closest(".superworker-page")) return;
+				if (target.closest("[data-odrawer-companion]")) return;
+				if (handleRef.current?.contains(target) === true) return;
+				if (panelRef.current?.contains(target) === true) return;
+				setOpen(false);
+			};
+			const onKey = (event) => {
+				if (event.key !== "Escape" || !openMirror.current) return;
+				setOpen(false);
+				handleRef.current?.focus({ preventScroll: true });
+			};
+			document.addEventListener("click", onClick);
+			document.addEventListener("keydown", onKey);
+			return () => {
+				document.removeEventListener("click", onClick);
+				document.removeEventListener("keydown", onKey);
+			};
+		}, []);
+		if (props.hidden) return null;
+		const feature = (cycle) => {
+			setOpen(false);
+			props.onFeature(cycle);
+		};
+		const launch = (cycle) => {
+			setOpen(false);
+			props.onLaunch(cycle);
+		};
+		return import_react.createElement(import_react.Fragment, null, import_react.createElement("button", {
+			type: "button",
+			ref: handleRef,
+			className: "superworker-odrawer-handle",
+			"aria-expanded": open,
+			"aria-controls": open ? "superworker-odrawer-panel" : void 0,
+			"aria-label": t("overview.launch.handle"),
+			onClick: () => setOpen((held) => !held)
+		}, import_react.createElement("span", {
+			className: "superworker-odrawer-handle-arrow",
+			"aria-hidden": "true"
+		}, open ? "»" : "«"), rows.length > 0 ? import_react.createElement("span", {
+			className: "superworker-odrawer-dot",
+			"aria-hidden": "true"
+		}) : null), open ? import_react.createElement("aside", {
+			ref: panelRef,
+			id: "superworker-odrawer-panel",
+			className: "superworker-odrawer",
+			"aria-label": t("overview.launch.drawer")
+		}, import_react.createElement("div", {
+			className: "superworker-odrawer-list",
+			ref: listRef,
+			"data-empty": rows.length === 0 ? "" : void 0
+		}, rows.map((one) => {
+			const name = one.title ?? one.id;
+			return import_react.createElement("div", {
+				className: "superworker-odrawer-row",
+				key: one.id,
+				"data-id": one.id
+			}, props.featured === null ? import_react.createElement("span", {
+				className: "superworker-odrawer-name",
+				title: name
+			}, name) : import_react.createElement("button", {
+				type: "button",
+				className: "superworker-odrawer-name is-pick",
+				title: t("overview.launch.pick"),
+				onClick: () => feature(one.id)
+			}, name), import_react.createElement("button", {
+				type: "button",
+				className: "superworker-odrawer-go",
+				disabled: props.busy,
+				onClick: () => launch(one.id)
+			}, import_react.createElement("svg", {
+				viewBox: "0 0 12 12",
+				width: "10",
+				height: "10",
+				"aria-hidden": "true"
+			}, import_react.createElement("path", {
+				d: "M3.2 2.4 9.6 6 3.2 9.6Z",
+				fill: "currentColor"
+			})), import_react.createElement("span", null, t("overview.launch.start"))));
+		})), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-odrawer-route",
+			"aria-label": t("overview.launch.route"),
+			disabled: props.busy,
+			onClick: props.onRoute
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: "13",
+			height: "13",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M6 3.6 3.4 8.7M6 3.6l2.6 5.1",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.1"
+		}), import_react.createElement("circle", {
+			cx: "6",
+			cy: "2.7",
+			r: "1.3",
 			fill: "currentColor"
-		})), import_react.createElement("span", { className: "superworker-ofab-word" }, CONDUCT_SKILL))));
+		}), import_react.createElement("circle", {
+			cx: "2.9",
+			cy: "9.2",
+			r: "1.3",
+			fill: "currentColor"
+		}), import_react.createElement("circle", {
+			cx: "9.1",
+			cy: "9.2",
+			r: "1.3",
+			fill: "currentColor"
+		})), import_react.createElement("span", { className: "superworker-odrawer-route-word" }, ROUTE_SKILL))) : null);
+	}
+	const BURST_TOTAL = 2890;
+	function burstPlan(width, height, rand = Math.random) {
+		const count = Math.min(130, Math.max(1, Math.ceil(width / 8)));
+		const out = [];
+		for (let i = 0; i < count; i += 1) out.push({
+			sign: i % 2 === 0 ? 1 : -1,
+			drift: .16 + rand() * .46,
+			y: (rand() - .5) * Math.min(height * .5, 120),
+			vy: (rand() - .57) * Math.min(height * .98, 460),
+			delay: 300 + rand() * 390,
+			life: 850 + rand() * 1350,
+			size: 1.4 + rand() * 3.5,
+			kind: i % 7 < 1 ? 0 : i % 7 < 4 ? 1 : 2
+		});
+		return out;
+	}
+	function burstAt(parts, age, width, height) {
+		const spots = [];
+		const reach = Math.min(width * .24, 108);
+		const fade = Math.min(155, width * .33);
+		for (const part of parts) {
+			const t = (age - part.delay) / part.life;
+			if (t >= 1 || t < 0) continue;
+			const dx = reach + (1 - (1 - t) ** 3) * width * part.drift;
+			spots.push({
+				part,
+				x: width / 2 + part.sign * dx,
+				y: height / 2 + part.y + part.vy * (1 - (1 - t) ** 2) + t * t * 62,
+				alpha: Math.min(1, t * 7) * (1 - t * t) * Math.min(1, Math.max(0, (dx - fade) / 35)),
+				spin: part.y * .1 + t * 4
+			});
+		}
+		return spots;
+	}
+	//#endregion
+	//#region src/client/views/overview-finish.tsx
+	function Circuit(props) {
+		return import_react.createElement("svg", {
+			className: `superworker-ofin-circuit is-${props.side}`,
+			viewBox: "0 0 300 200",
+			preserveAspectRatio: "none",
+			fill: "none",
+			"aria-hidden": "true"
+		}, [
+			"M0 25H90L111 46H188L203 61H229",
+			"M0 56H76L100 80H205L225 100H278",
+			"M0 100H181",
+			"M0 109H89L115 135H204",
+			"M0 172H64L87 149H156L179 172H212",
+			"M0 87H69L93 111H148L171 88H198",
+			"M0 181H79L92 168H124"
+		].map((d) => import_react.createElement(import_react.Fragment, { key: d }, import_react.createElement("path", {
+			className: "superworker-ofin-trace-base",
+			d
+		}), import_react.createElement("path", {
+			className: "superworker-ofin-trace",
+			d,
+			pathLength: 1
+		}))), [
+			[229, 61],
+			[278, 100],
+			[181, 100],
+			[204, 135],
+			[212, 172],
+			[198, 88],
+			[124, 168]
+		].map(([x, y]) => import_react.createElement("rect", {
+			className: "superworker-ofin-spark",
+			key: `${x}:${y}`,
+			width: "5",
+			height: "5",
+			x: x - 2.5,
+			y: y - 2.5
+		})));
+	}
+	function Emblem() {
+		return import_react.createElement("svg", {
+			className: "superworker-ofin-emblem",
+			viewBox: "0 0 108 58",
+			fill: "none",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M54 1 82 29 54 57 26 29Z",
+			className: "superworker-ofin-emblem-edge"
+		}), import_react.createElement("path", {
+			d: "M54 6 77 29 54 52 31 29Z",
+			className: "superworker-ofin-emblem-face"
+		}), import_react.createElement("path", {
+			d: "m44.5 29 6.5 6.5 12.5-13",
+			className: "superworker-ofin-emblem-tick",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			strokeWidth: "3.6",
+			pathLength: 1
+		}), import_react.createElement("path", {
+			d: "M20 7Q20 15 27 15Q20 15 20 23Q20 15 13 15Q20 15 20 7M91 29Q91 39 100 39Q91 39 91 49Q91 39 82 39Q91 39 91 29",
+			className: "superworker-ofin-emblem-spark"
+		}), import_react.createElement("path", {
+			d: "M8 34h3v3H8zm17 11h4v4h-4zM83 9h4v4h-4zm15 13h2v2h-2z",
+			className: "superworker-ofin-emblem-spark"
+		}));
+	}
+	function PlainMark() {
+		return import_react.createElement("svg", {
+			className: "superworker-ofin-mark",
+			viewBox: "0 0 24 24",
+			width: "26",
+			height: "26",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.6",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, import_react.createElement("circle", {
+			cx: "12",
+			cy: "12",
+			r: "9"
+		}), import_react.createElement("path", { d: "m8 12 2.8 2.8 5.4-5.6" }));
+	}
+	function prefersStill$1() {
+		try {
+			return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+		} catch {
+			return false;
+		}
+	}
+	function OverviewFinish(props) {
+		const titleId = import_react.useId();
+		const descId = import_react.useId();
+		const ackRef = import_react.useRef(null);
+		const hostRef = import_react.useRef(null);
+		const plain = props.plain;
+		import_react.useEffect(() => {
+			const onKey = (event) => {
+				if (event.key !== "Escape") return;
+				event.stopPropagation();
+				props.onAcknowledge();
+			};
+			document.addEventListener("keydown", onKey);
+			return () => {
+				document.removeEventListener("keydown", onKey);
+			};
+		}, [props.onAcknowledge]);
+		import_react.useEffect(() => {
+			ackRef.current?.focus({ preventScroll: true });
+		}, []);
+		import_react.useEffect(() => {
+			const host = hostRef.current;
+			if (host === null || plain || prefersStill$1()) return void 0;
+			const canvas = host.querySelector(".superworker-ofin-canvas");
+			if (canvas === null || typeof canvas.getContext !== "function") return void 0;
+			const ctx = canvas.getContext("2d");
+			if (ctx === null) return void 0;
+			const box = host.getBoundingClientRect();
+			const ratio = Math.min(window.devicePixelRatio || 1, 2);
+			const width = Math.max(1, box.width);
+			const height = Math.max(1, box.height);
+			canvas.width = width * ratio;
+			canvas.height = height * ratio;
+			ctx.scale(ratio, ratio);
+			const probe = host.querySelector(".superworker-ofin-tint");
+			const tint = probe !== null ? getComputedStyle(probe).color : "";
+			if (tint.length === 0) return void 0;
+			const parts = burstPlan(width, height);
+			const started = performance.now();
+			let raf = 0;
+			const draw = (now) => {
+				const age = now - started;
+				ctx.clearRect(0, 0, width, height);
+				for (const spot of burstAt(parts, age, width, height)) {
+					const part = spot.part;
+					ctx.save();
+					ctx.translate(spot.x, spot.y);
+					ctx.globalAlpha = Math.min(1, Math.max(0, spot.alpha)) * (part.kind === 1 ? .6 : 1);
+					ctx.fillStyle = tint;
+					const s = part.size;
+					if (part.kind === 0) {
+						ctx.fillRect(-s * 1.5, -.7, s * 3, 1.4);
+						ctx.fillRect(-.7, -s * 1.5, 1.4, s * 3);
+					} else if (part.kind === 1) ctx.fillRect(0, 0, -part.sign * s * (1 + 6 * (1 - Math.min(1, age / BURST_TOTAL)) ** 5), 1.5);
+					else {
+						ctx.rotate(spot.spin);
+						ctx.fillRect(-s / 2, -s / 2, s, s);
+					}
+					ctx.restore();
+				}
+				if (age < 2890) raf = requestAnimationFrame(draw);
+				else ctx.clearRect(0, 0, width, height);
+			};
+			raf = requestAnimationFrame(draw);
+			return () => cancelAnimationFrame(raf);
+		}, [plain]);
+		const band = import_react.createElement("section", {
+			className: `superworker-ofin-band${plain ? " is-plain" : ""}`,
+			role: "dialog",
+			"aria-modal": "true",
+			"aria-labelledby": titleId,
+			"aria-describedby": descId
+		}, import_react.createElement("span", {
+			className: "superworker-ofin-grid",
+			"aria-hidden": "true"
+		}), !plain ? import_react.createElement(Circuit, { side: "left" }) : null, !plain ? import_react.createElement(Circuit, { side: "right" }) : null, !plain ? import_react.createElement("i", {
+			className: "superworker-ofin-tint",
+			"aria-hidden": "true"
+		}) : null, import_react.createElement("div", { className: "superworker-ofin-copy" }, plain ? import_react.createElement(PlainMark, null) : import_react.createElement(Emblem, null), import_react.createElement("h2", {
+			className: "superworker-ofin-title",
+			id: titleId
+		}, props.title), import_react.createElement("p", {
+			className: "superworker-ofin-desc",
+			id: descId
+		}, props.detail), import_react.createElement("div", { className: "superworker-ofin-acts" }, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-btn superworker-ofin-ack",
+			ref: ackRef,
+			onClick: props.onAcknowledge
+		}, props.ackLabel), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-btn is-primary superworker-ofin-view",
+			onClick: props.onView
+		}, import_react.createElement("span", null, props.viewLabel), import_react.createElement("svg", {
+			viewBox: "0 0 16 16",
+			width: "14",
+			height: "14",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M2 8h12m-5-5 5 5-5 5",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.6",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		}))))), !plain ? import_react.createElement("canvas", {
+			className: "superworker-ofin-canvas",
+			"aria-hidden": "true"
+		}) : null);
+		return import_react.createElement("div", {
+			ref: hostRef,
+			className: `superworker-ofinish${plain ? " is-plain" : ""}`,
+			onClick: (event) => {
+				if (event.target === event.currentTarget) props.onAcknowledge();
+			}
+		}, band);
 	}
 	const HOLD_RING = (() => {
 		const r = 17.5;
@@ -19913,6 +21455,31 @@ var SuperworkerUI = (function(exports) {
 			ty: at.y - (at.y - view.ty) * (s / view.s)
 		};
 	}
+	function zoomPercentOf(s) {
+		return Math.round(s * 100);
+	}
+	function zoomStepNext(s, direction) {
+		return (zoomPercentOf(s) + direction * 10) / 100;
+	}
+	function canZoom(s, direction) {
+		const next = Math.max(SCALE_MIN, Math.min(SCALE_MAX, zoomStepNext(s, direction)));
+		return Math.abs(next - s) > 1e-9;
+	}
+	function zoomAnchorOf(view, size, placement, focus) {
+		const at = focus === null ? void 0 : placement.pos[focus];
+		if (at !== void 0) {
+			const x = view.tx + at.x * view.s;
+			const y = view.ty + at.y * view.s;
+			if (x > 0 && x < size.w && y > 0 && y < size.h) return {
+				x,
+				y
+			};
+		}
+		return {
+			x: size.w / 2,
+			y: size.h / 2
+		};
+	}
 	function lodOf(s) {
 		if (s < .32) return "dot";
 		if (s < .69) return "mid";
@@ -19938,6 +21505,593 @@ var SuperworkerUI = (function(exports) {
 		return title ?? id;
 	}
 	//#endregion
+	//#region src/client/shared/model-picker.tsx
+	var import_react_dom = require_react_dom();
+	const menuIdOf = (base) => `${base}-mdl-menu`;
+	const listIdOf = (base) => `${base}-mdl-list`;
+	const optionIdOf = (base, at) => `${base}-mdl-opt-${String(at)}`;
+	const effortOptionIdOf = (base, at) => `${base}-mdl-eopt-${String(at)}`;
+	const MENU_FALLBACK_WIDTH = 264;
+	const PAGE_INSET = 12;
+	const TRIGGER_GAP = 6;
+	const MIN_MENU_ROOM = 38;
+	const MAX_MENU_ROOM = 465;
+	function measureBoxOf(root) {
+		return root.closest(".superworker-inspector-body") ?? root.closest(".superworker-cfgpage") ?? root.closest(".superworker-settings-page") ?? root.closest(".superworker-page");
+	}
+	function portalHostOf(root) {
+		return root?.closest(".superworker-page, .superworker-settings-page") ?? null;
+	}
+	function ModelPicker(props) {
+		const t = useT();
+		const { rowKey, host, localHost, scope, pending, overridden, write, entry, routes } = props;
+		const rootRef = import_react.useRef(null);
+		const triggerRef = import_react.useRef(null);
+		const queryRef = import_react.useRef(null);
+		const effortListRef = import_react.useRef(null);
+		const menuRef = import_react.useRef(null);
+		const composingRef = import_react.useRef(false);
+		const [portalHost, setPortalHost] = import_react.useState(null);
+		const [open, setOpen] = import_react.useState(false);
+		const [view, setView] = import_react.useState("rows");
+		const [term, setTerm] = import_react.useState("");
+		const [hot, setHot] = import_react.useState(-1);
+		const [effortHot, setEffortHot] = import_react.useState(-1);
+		const emptyWord = props.emptyWord ?? emptyWordOf(scope, localHost);
+		const groups = import_react.useMemo(() => pickerGroupsOf(routes), [routes]);
+		const selection = import_react.useMemo(() => selectionOfHost(entry, host, localHost), [
+			entry,
+			host,
+			localHost
+		]);
+		const heldHit = import_react.useMemo(() => selection === null ? null : findPickerModel(groups, selection.model), [groups, selection]);
+		const effort = import_react.useMemo(() => effortReadingOf(selection, heldHit, host), [
+			selection,
+			heldHit,
+			host
+		]);
+		const said = import_react.useMemo(() => {
+			if (selection === null) return t(emptyWord);
+			const base = heldHit !== null ? heldHit.model.name : selection.model;
+			const level = heldHit !== null && heldHit.level !== null ? heldHit.level.effort : heldHit !== null && heldHit.model.levels !== void 0 && heldHit.model.defaultValue === selection.model ? void 0 : selection.effort;
+			return level === void 0 ? base : `${base} · ${localizedEffortWord(t, level)}`;
+		}, [
+			selection,
+			heldHit,
+			t,
+			emptyWord
+		]);
+		const modelStateSaid = selection === null ? t(emptyWord) : heldHit !== null ? heldHit.model.name : selection.model;
+		const effortStateSaid = effort.kind === "open" ? effort.current?.effort !== void 0 ? localizedEffortWord(t, effort.current.effort) : selection?.effort !== void 0 ? localizedEffortWord(t, selection.effort) : effort.defaultSaid !== void 0 ? localizedEffortWord(t, effort.defaultSaid) : t("config.effort.model-default") : effort.kind === "unsupported" ? t("config.effort.unsupported") : t("config.effort.follow-default");
+		const rows = import_react.useMemo(() => {
+			const list = [{
+				value: null,
+				name: t(emptyWord),
+				group: null,
+				folded: null
+			}];
+			if (selection !== null && heldHit === null) list.push({
+				value: selection.model,
+				name: selection.model,
+				group: null,
+				folded: null
+			});
+			for (const group of groups) for (const model of group.models) list.push({
+				value: model.value,
+				name: model.name,
+				group: group.name,
+				folded: model.levels !== void 0 ? model : null
+			});
+			return list;
+		}, [
+			groups,
+			selection,
+			heldHit,
+			t,
+			emptyWord
+		]);
+		const matches = import_react.useMemo(() => routeMatches(rows, term), [rows, term]);
+		import_react.useLayoutEffect(() => {
+			const next = portalHostOf(rootRef.current);
+			setPortalHost((prev) => prev === next ? prev : next);
+		}, [open]);
+		const position = import_react.useCallback(() => {
+			const root = rootRef.current;
+			const menu = menuRef.current;
+			if (root === null || menu === null) return;
+			const page = measureBoxOf(root);
+			if (page === null || typeof page.getBoundingClientRect !== "function") return;
+			const box = page.getBoundingClientRect();
+			const spot = root.getBoundingClientRect();
+			const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 0;
+			const visibleTop = vh > 0 ? Math.max(box.top, 0) : box.top;
+			const visibleBottom = vh > 0 ? Math.min(box.bottom, vh) : box.bottom;
+			const width = menu.offsetWidth > 0 ? menu.offsetWidth : MENU_FALLBACK_WIDTH;
+			const leftInViewport = Math.min(Math.max(spot.left, box.left + PAGE_INSET), Math.max(box.left + PAGE_INSET, box.right - width - PAGE_INSET));
+			const roomBelow = Math.max(0, visibleBottom - spot.bottom - TRIGGER_GAP - PAGE_INSET);
+			const roomAbove = Math.max(0, spot.top - visibleTop - TRIGGER_GAP - PAGE_INSET);
+			menu.style.maxHeight = "";
+			const list = menu.querySelector(".superworker-mdlg-list");
+			const listOverflow = list !== null ? Math.max(0, list.scrollHeight - list.clientHeight) : 0;
+			const naturalHeight = menu.scrollHeight + listOverflow;
+			const desiredHeight = Math.min(MAX_MENU_ROOM, Math.max(naturalHeight, view === "rows" ? 104 : 240));
+			const openUp = roomBelow < desiredHeight && roomAbove > roomBelow;
+			const chosenMaxHeight = Math.min(MAX_MENU_ROOM, Math.max(MIN_MENU_ROOM, openUp ? roomAbove : roomBelow));
+			menu.style.maxHeight = `${String(Math.round(chosenMaxHeight))}px`;
+			const measuredHeight = menu.offsetHeight > 0 ? menu.offsetHeight : naturalHeight > 0 ? naturalHeight : desiredHeight;
+			const renderedHeight = Math.min(measuredHeight, chosenMaxHeight);
+			const topInViewport = openUp ? Math.max(visibleTop, spot.top - TRIGGER_GAP - renderedHeight) : spot.bottom + TRIGGER_GAP;
+			const holder = menu.offsetParent;
+			const origin = holder !== null && typeof holder.getBoundingClientRect === "function" ? holder.getBoundingClientRect() : {
+				left: 0,
+				top: 0
+			};
+			menu.style.left = `${String(Math.round(leftInViewport - origin.left))}px`;
+			menu.style.top = `${String(Math.round(topInViewport - origin.top))}px`;
+			menu.style.maxWidth = `${String(Math.max(96, box.width - 24))}px`;
+		}, [view]);
+		const standOn = import_react.useCallback((nextTerm) => {
+			const first = routeMatches(rows, nextTerm)[0] ?? -1;
+			if (selection === null || nextTerm.trim().length !== 0) return first;
+			const exact = rows.findIndex((row) => row.value !== null && row.value === selection.model);
+			if (exact !== -1) return exact;
+			const folded = heldHit !== null ? rows.findIndex((row) => row.value === heldHit.model.value) : -1;
+			return folded !== -1 ? folded : first;
+		}, [
+			rows,
+			selection,
+			heldHit
+		]);
+		const scrollRowIntoView = import_react.useCallback((id) => {
+			const row = document.getElementById(id);
+			if (row !== null && typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
+		}, []);
+		const openMenu = import_react.useCallback(() => {
+			const nextHost = portalHostOf(rootRef.current);
+			setPortalHost((prev) => prev === nextHost ? prev : nextHost);
+			setView("rows");
+			setTerm("");
+			setHot(-1);
+			setEffortHot(-1);
+			setOpen(true);
+		}, []);
+		const closeMenu = import_react.useCallback((handBack) => {
+			setOpen(false);
+			setView("rows");
+			setHot(-1);
+			setEffortHot(-1);
+			if (handBack) triggerRef.current?.focus({ preventScroll: true });
+		}, []);
+		const goBack = import_react.useCallback(() => {
+			setView("rows");
+		}, []);
+		const pickModelRow = import_react.useCallback((at) => {
+			const row = rows[at];
+			if (row === void 0 || pending) return;
+			closeMenu(true);
+			if (row.value === null) {
+				if (overridden) write(rowKey, null, host);
+				return;
+			}
+			if (row.folded !== null) {
+				if (heldHit !== null && heldHit.model === row.folded) return;
+				write(rowKey, withRouteOfHost(host, defaultRouteOfFolded(row.folded)));
+				return;
+			}
+			if (selection !== null && selection.model === row.value) return;
+			write(rowKey, withRouteOfHost(host, row.value));
+		}, [
+			rows,
+			pending,
+			closeMenu,
+			overridden,
+			write,
+			rowKey,
+			host,
+			heldHit,
+			selection
+		]);
+		const pickEffortOption = import_react.useCallback((option) => {
+			if (pending) return;
+			closeMenu(true);
+			const current = effort.kind === "open" ? effort.current : null;
+			if (current !== null && current.kind === option.kind && current.effort === option.effort) return;
+			write(rowKey, option.write);
+		}, [
+			pending,
+			closeMenu,
+			effort,
+			write,
+			rowKey
+		]);
+		import_react.useLayoutEffect(() => {
+			if (!open || view !== "efforts") return;
+			if (effort.kind !== "open") {
+				setEffortHot(-1);
+				return;
+			}
+			const current = effort.current;
+			setEffortHot((held) => {
+				if (held >= 0 && held < effort.options.length) return held;
+				const at = current === null ? 0 : effort.options.findIndex((option) => option.kind === current.kind && option.effort === current.effort);
+				return at === -1 ? 0 : at;
+			});
+		}, [
+			open,
+			view,
+			effort
+		]);
+		import_react.useEffect(() => {
+			if (!open) return void 0;
+			const inside = (target) => {
+				if (!(target instanceof window.Node)) return false;
+				const root = rootRef.current;
+				const menu = menuRef.current;
+				return root !== null && root.contains(target) || menu !== null && menu.contains(target);
+			};
+			const onAway = (event) => {
+				if (!inside(event.target)) closeMenu(false);
+			};
+			const onScroll = (event) => {
+				if (event.target instanceof window.Node && menuRef.current?.contains(event.target)) return;
+				position();
+			};
+			const onKeyDown = (event) => {
+				if (event.key === "Tab") {
+					const menu = menuRef.current;
+					if (menu === null) return;
+					const focusables = [...menu.querySelectorAll("button:not([disabled]):not([aria-disabled=\"true\"]), input:not([disabled]), [tabindex]:not([tabindex=\"-1\"])")];
+					if (focusables.length === 0) return;
+					event.preventDefault();
+					const active = document.activeElement;
+					const at = active instanceof window.HTMLElement ? focusables.indexOf(active) : -1;
+					focusables[event.shiftKey ? at <= 0 ? focusables.length - 1 : at - 1 : at === -1 || at === focusables.length - 1 ? 0 : at + 1]?.focus({ preventScroll: true });
+					return;
+				}
+				if (event.key !== "Escape" || composingRef.current || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+				event.preventDefault();
+				event.stopPropagation();
+				if (view === "rows") closeMenu(true);
+				else goBack();
+			};
+			document.addEventListener("pointerdown", onAway, true);
+			document.addEventListener("focusin", onAway);
+			document.addEventListener("keydown", onKeyDown, true);
+			document.addEventListener("scroll", onScroll, true);
+			window.addEventListener("resize", position);
+			window.visualViewport?.addEventListener("resize", position);
+			return () => {
+				document.removeEventListener("pointerdown", onAway, true);
+				document.removeEventListener("focusin", onAway);
+				document.removeEventListener("keydown", onKeyDown, true);
+				document.removeEventListener("scroll", onScroll, true);
+				window.removeEventListener("resize", position);
+				window.visualViewport?.removeEventListener("resize", position);
+			};
+		}, [
+			open,
+			closeMenu,
+			goBack,
+			position,
+			view
+		]);
+		import_react.useLayoutEffect(() => {
+			if (!open) return;
+			position();
+		}, [
+			open,
+			portalHost,
+			view,
+			matches.length,
+			position
+		]);
+		import_react.useLayoutEffect(() => {
+			if (!open) return;
+			if (view === "models") queryRef.current?.focus({ preventScroll: true });
+			else if (view === "efforts") effortListRef.current?.focus({ preventScroll: true });
+			else menuRef.current?.querySelector("button")?.focus({ preventScroll: true });
+		}, [open, view]);
+		const onTriggerKeyDown = import_react.useCallback((event) => {
+			if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+				event.preventDefault();
+				openMenu();
+			}
+		}, [openMenu]);
+		const onEntriesKeyDown = import_react.useCallback((event) => {
+			if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+			const buttons = [...event.currentTarget.querySelectorAll("button.superworker-mdlg-entry")].filter((button) => button.getAttribute("aria-disabled") !== "true");
+			if (buttons.length === 0) return;
+			event.preventDefault();
+			const step = event.key === "ArrowDown" ? 1 : -1;
+			const at = buttons.indexOf(document.activeElement);
+			buttons[at === -1 ? step === 1 ? 0 : buttons.length - 1 : (at + step + buttons.length) % buttons.length]?.focus({ preventScroll: true });
+		}, []);
+		const onQueryKeyDown = import_react.useCallback((event) => {
+			if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+			if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+				event.preventDefault();
+				if (matches.length === 0) return;
+				const step = event.key === "ArrowDown" ? 1 : -1;
+				const current = matches.indexOf(hot);
+				const nextIndex = current === -1 ? step === 1 ? 0 : matches.length - 1 : (current + step + matches.length) % matches.length;
+				const at = matches[nextIndex];
+				if (at === void 0) return;
+				setHot(at);
+				scrollRowIntoView(optionIdOf(props.idBase, at));
+			} else if (event.key === "Enter") {
+				event.preventDefault();
+				pickModelRow(hot);
+			}
+		}, [
+			matches,
+			hot,
+			pickModelRow,
+			scrollRowIntoView,
+			props.idBase
+		]);
+		const onQueryChange = import_react.useCallback((event) => {
+			setTerm(event.target.value);
+			setHot(standOn(event.target.value));
+		}, [standOn]);
+		const onEffortListKeyDown = import_react.useCallback((event) => {
+			if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+			if (effort.kind !== "open" || effort.options.length === 0) return;
+			const options = effort.options;
+			if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+				event.preventDefault();
+				const step = event.key === "ArrowDown" ? 1 : -1;
+				const at = effortHot === -1 ? step === 1 ? 0 : options.length - 1 : (effortHot + step + options.length) % options.length;
+				setEffortHot(at);
+				scrollRowIntoView(effortOptionIdOf(props.idBase, at));
+			} else if (event.key === "Enter" || event.key === " ") {
+				event.preventDefault();
+				const option = options[effortHot];
+				if (option !== void 0) pickEffortOption(option);
+			}
+		}, [
+			effort,
+			effortHot,
+			pickEffortOption,
+			scrollRowIntoView,
+			props.idBase
+		]);
+		const where = view === "models" ? t("config.model.menu.model") : t("config.model.menu.effort");
+		const menuNode = import_react.createElement("div", {
+			className: "superworker-mdlg-menu",
+			id: menuIdOf(props.idBase),
+			ref: menuRef,
+			hidden: !open,
+			role: "dialog",
+			"aria-label": t("config.model.menu.aria")
+		}, view === "rows" ? import_react.createElement("div", {
+			className: "superworker-mdlg-entries",
+			onKeyDown: onEntriesKeyDown
+		}, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-mdlg-entry",
+			"data-kind": "model",
+			onClick: () => {
+				setView("models");
+				setTerm("");
+				setHot(standOn(""));
+			}
+		}, import_react.createElement("span", { className: "superworker-mdlg-entryname" }, t("config.model.menu.model")), import_react.createElement("span", {
+			className: "superworker-mdlg-state",
+			title: modelStateSaid
+		}, modelStateSaid), import_react.createElement(ChevronMark, null)), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-mdlg-entry",
+			"data-kind": "effort",
+			"aria-disabled": effort.kind !== "open" ? true : void 0,
+			title: effort.kind !== "open" ? effortStateSaid : void 0,
+			onClick: () => {
+				if (effort.kind !== "open" || pending) return;
+				setView("efforts");
+				setEffortHot(-1);
+			}
+		}, import_react.createElement("span", { className: "superworker-mdlg-entryname" }, t("config.model.menu.effort")), import_react.createElement("span", {
+			className: "superworker-mdlg-state",
+			title: effortStateSaid
+		}, effortStateSaid), effort.kind === "open" ? import_react.createElement(ChevronMark, null) : null)) : import_react.createElement(import_react.Fragment, null, import_react.createElement("div", { className: "superworker-mdlg-backhead" }, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-mdlg-back",
+			"aria-label": t("config.model.menu.back"),
+			title: t("config.model.menu.back"),
+			onClick: goBack
+		}, import_react.createElement(BackMark, null)), import_react.createElement("span", { className: "superworker-mdlg-where" }, where)), view === "models" ? import_react.createElement(import_react.Fragment, null, import_react.createElement("div", { className: "superworker-mdlg-find" }, import_react.createElement(SearchMark, null), import_react.createElement("input", {
+			ref: queryRef,
+			className: "superworker-mdlg-query",
+			role: "combobox",
+			type: "text",
+			autoComplete: "off",
+			autoCapitalize: "none",
+			spellCheck: false,
+			placeholder: t("config.model.menu.search"),
+			"aria-label": t("config.model.menu.search"),
+			"aria-expanded": open,
+			"aria-autocomplete": "list",
+			"aria-controls": listIdOf(props.idBase),
+			"aria-activedescendant": matches.includes(hot) ? optionIdOf(props.idBase, hot) : void 0,
+			value: term,
+			onChange: onQueryChange,
+			onKeyDown: onQueryKeyDown,
+			onCompositionStart: () => {
+				composingRef.current = true;
+			},
+			onCompositionEnd: () => {
+				composingRef.current = false;
+			}
+		}), term.length === 0 ? null : import_react.createElement("button", {
+			type: "button",
+			className: "superworker-mdlg-clear",
+			"aria-label": t("config.model.menu.search.clear"),
+			onClick: () => {
+				setTerm("");
+				setHot(standOn(""));
+				queryRef.current?.focus();
+			}
+		}, import_react.createElement(CrossMark, null))), import_react.createElement("div", {
+			className: "superworker-mdlg-list",
+			id: listIdOf(props.idBase),
+			role: "listbox",
+			"aria-label": t("config.model.menu.aria")
+		}, matches.map((at, positionAt) => {
+			const row = rows[at];
+			if (row === void 0) return null;
+			const picked = row.value !== null && selection !== null && (row.folded !== null ? heldHit !== null && heldHit.model === row.folded : row.value === selection.model);
+			let lead = null;
+			const before = positionAt > 0 ? rows[matches[positionAt - 1] ?? -1] : void 0;
+			if (row.group !== null && before?.group !== row.group) lead = row.group;
+			return import_react.createElement(import_react.Fragment, { key: `${row.value ?? "follow"}` }, lead === null ? null : import_react.createElement("div", { className: "superworker-mdlg-group" }, lead), import_react.createElement("div", {
+				role: "option",
+				id: optionIdOf(props.idBase, at),
+				"aria-selected": picked,
+				className: `superworker-mdlg-row${at === hot ? " is-hot" : ""}`,
+				title: row.folded !== null ? row.folded.name : row.value === null ? row.name : row.value,
+				onClick: () => pickModelRow(at),
+				onMouseMove: () => {
+					if (at !== hot) setHot(at);
+				}
+			}, import_react.createElement("span", { className: "superworker-mdlg-name" }, row.name), picked ? import_react.createElement(TickMark, null) : null));
+		})), matches.length === 0 ? import_react.createElement("p", {
+			className: "superworker-mdlg-empty",
+			role: "status"
+		}, t("config.model.menu.empty")) : null) : import_react.createElement("div", {
+			className: "superworker-mdlg-list",
+			ref: effortListRef,
+			role: "listbox",
+			tabIndex: 0,
+			"aria-label": t("config.model.menu.effort"),
+			"aria-activedescendant": effortHot >= 0 ? effortOptionIdOf(props.idBase, effortHot) : void 0,
+			onKeyDown: onEffortListKeyDown
+		}, effort.kind === "open" ? effort.options.map((option, at) => {
+			const checked = effort.current !== null && effort.current.kind === option.kind && effort.current.effort === option.effort;
+			const optionWord = option.kind === "level" && option.effort !== void 0 ? localizedEffortWord(t, option.effort) : t("config.effort.model-default");
+			return import_react.createElement("div", {
+				key: `${option.kind}:${option.effort ?? "default"}`,
+				role: "option",
+				id: effortOptionIdOf(props.idBase, at),
+				"aria-selected": checked,
+				className: `superworker-mdlg-row${option.kind === "default" ? " is-quiet" : ""}${at === effortHot ? " is-hot" : ""}`,
+				"data-effort": option.effort ?? "",
+				title: optionWord,
+				onClick: () => pickEffortOption(option),
+				onMouseMove: () => {
+					if (at !== effortHot) setEffortHot(at);
+				}
+			}, import_react.createElement("span", { className: "superworker-mdlg-name" }, optionWord), checked ? import_react.createElement(TickMark, null) : null);
+		}) : null)));
+		return import_react.createElement("div", {
+			className: "superworker-mdlg",
+			ref: rootRef
+		}, import_react.createElement("button", {
+			type: "button",
+			ref: triggerRef,
+			className: "superworker-mdlg-trigger",
+			"aria-haspopup": "dialog",
+			"aria-expanded": open,
+			"aria-controls": menuIdOf(props.idBase),
+			"aria-label": props.label,
+			"aria-describedby": props.describedBy,
+			"aria-disabled": pending ? true : void 0,
+			"aria-busy": pending ? true : void 0,
+			title: said,
+			onClick: () => {
+				if (pending) return;
+				if (open) closeMenu(true);
+				else openMenu();
+			},
+			onKeyDown: onTriggerKeyDown
+		}, import_react.createElement("span", { className: "superworker-mdlg-said" }, said), import_react.createElement(CaretMark, { open })), portalHost !== null ? (0, import_react_dom.createPortal)(menuNode, portalHost) : menuNode);
+	}
+	function CaretMark(props) {
+		return import_react.createElement("svg", {
+			className: "superworker-mdlg-caret",
+			viewBox: "0 0 14 14",
+			width: "14",
+			height: "14",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true",
+			"data-open": props.open || void 0
+		}, import_react.createElement("path", { d: "M3.5 5.5 7 9l3.5-3.5" }));
+	}
+	function ChevronMark() {
+		return import_react.createElement("svg", {
+			className: "superworker-mdlg-chev",
+			viewBox: "0 0 14 14",
+			width: "14",
+			height: "14",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "m5.5 3.5 3.5 3.5-3.5 3.5" }));
+	}
+	function BackMark() {
+		return import_react.createElement("svg", {
+			viewBox: "0 0 14 14",
+			width: "14",
+			height: "14",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "M8.5 3.5 5 7l3.5 3.5" }));
+	}
+	function SearchMark() {
+		return import_react.createElement("svg", {
+			className: "superworker-mdlg-mark",
+			viewBox: "0 0 18 18",
+			width: "17",
+			height: "17",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, import_react.createElement("circle", {
+			cx: "7.8",
+			cy: "7.8",
+			r: "4.6"
+		}), import_react.createElement("path", { d: "m11.2 11.2 4 4" }));
+	}
+	function CrossMark() {
+		return import_react.createElement("svg", {
+			viewBox: "0 0 15 15",
+			width: "15",
+			height: "15",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "M4 4l7 7M11 4l-7 7" }));
+	}
+	function TickMark() {
+		return import_react.createElement("svg", {
+			className: "superworker-mdlg-tick",
+			viewBox: "0 0 18 18",
+			width: "17",
+			height: "17",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.5",
+			strokeLinecap: "round",
+			strokeLinejoin: "round",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "m3.5 9.5 3.8 3.8 7.2-7.6" }));
+	}
+	//#endregion
 	//#region src/client/shared/config-form.tsx
 	function configLockPrefix(scope, target) {
 		if (scope === "line") return `line:${target ?? ""}:`;
@@ -19947,9 +22101,10 @@ var SuperworkerUI = (function(exports) {
 	function configLockKey(scope, target, key) {
 		return `${configLockPrefix(scope, target)}${key}`;
 	}
+	const FieldHelpContext = import_react.createContext(null);
 	function Rows(props) {
 		const idPrefix = props.wiring.idPrefix ?? "cfg-note";
-		return import_react.createElement(import_react.Fragment, null, props.rows.map((row) => import_react.createElement(Row$1, {
+		return import_react.createElement(import_react.Fragment, null, props.rows.map((row) => props.hiddenOf?.(row) === true ? null : import_react.createElement(Row$1, {
 			key: row.key,
 			row,
 			entry: props.wiring.entries[row.key],
@@ -19990,7 +22145,7 @@ var SuperworkerUI = (function(exports) {
 			headClass: "superworker-cfgmod-head",
 			chevronClass: "superworker-cfgmod-chevbtn",
 			bodyClass: "superworker-cfgmod-body",
-			chevronFace: () => import_react.createElement(ChevronMark, { className: "superworker-cfgmod-chevron" }),
+			chevronFace: () => import_react.createElement(ChevronMark$1, { className: "superworker-cfgmod-chevron" }),
 			chevronLabel: props.title,
 			canExpand: props.canExpand,
 			hasBody: props.children !== void 0,
@@ -20027,25 +22182,130 @@ var SuperworkerUI = (function(exports) {
 		const { pluginId, switchRow, limitRow, extraRows } = props.pair;
 		const subRows = props.wiring.entries[switchRow.key]?.value === "on" ? [...limitRow === null ? [] : [limitRow], ...extraRows ?? []] : [];
 		const events = pluginId === void 0 || props.wiring.scope === "node" ? [] : pluginEventsFor(props.wiring.pluginEvents, pluginId, props.wiring.scope, props.wiring.line);
-		return import_react.createElement("div", { className: "superworker-cfgmod-pair" }, import_react.createElement(Rows, {
+		const focusPair = props.focusPair;
+		const filtering = focusPair !== void 0 && !focusPair.peeked;
+		const visibleSub = filtering ? subRows.filter((row) => focusPair.isCustom(row)) : subRows;
+		const switchVisible = !filtering || focusPair.isCustom(switchRow) || visibleSub.length > 0;
+		if (!switchVisible && visibleSub.length === 0) return null;
+		return import_react.createElement("div", { className: "superworker-cfgmod-pair" }, switchVisible ? import_react.createElement(Rows, {
 			rows: [switchRow],
 			wiring: props.wiring
-		}), events.length > 0 ? import_react.createElement("div", { className: "superworker-cfgmod-events" }, events.map((event) => import_react.createElement(PluginEventChip, {
+		}) : null, events.length > 0 ? import_react.createElement("div", { className: "superworker-cfgmod-events" }, events.map((event) => import_react.createElement(PluginEventChip, {
 			key: `${event.cycle}:${event.plugin}`,
 			event,
 			showCycle: props.wiring.scope === "project",
 			dismissing: props.wiring.dismissingEvents.has(`${event.cycle}\0${event.plugin}`),
 			onDismiss: props.wiring.onDismissPluginEvent
-		}))) : null, subRows.length > 0 ? import_react.createElement("div", { className: "superworker-cfgmod-inline-sub" }, import_react.createElement(Rows, {
-			rows: subRows,
+		}))) : null, visibleSub.length > 0 ? import_react.createElement("div", { className: "superworker-cfgmod-inline-sub" }, import_react.createElement(Rows, {
+			rows: visibleSub,
 			wiring: props.wiring
 		})) : null);
 	}
-	function ModulesSection(props) {
-		const t = useT();
-		const { modules } = props.page;
+	function KitHeadControl(props) {
 		const { entries, scope, globalEntries, pendingKeys, write } = props.wiring;
 		const readOnly = props.wiring.readOnly === true;
+		const kitSwitch = props.kitSwitch;
+		if (kitSwitch === null) return null;
+		const kitEntry = entries[kitSwitch.key];
+		const kitOverridden = overriddenOn(kitEntry, scope, globalEntries?.[kitSwitch.key]);
+		const noteId = `${props.wiring.idPrefix ?? "cfg-note"}-${kitSwitch.key}`;
+		return import_react.createElement("div", { className: "superworker-cfgmod-kitctrl" }, kitOverridden && !readOnly ? import_react.createElement(OverrideReset, {
+			rowKey: kitSwitch.key,
+			pending: pendingKeys.has(kitSwitch.key),
+			write,
+			scope
+		}) : null, readOnly ? import_react.createElement("fieldset", {
+			className: "superworker-cfggate",
+			disabled: true
+		}, import_react.createElement(Toggle, {
+			row: kitSwitch,
+			entry: kitEntry,
+			noteId,
+			pending: false,
+			write
+		})) : import_react.createElement(Toggle, {
+			row: kitSwitch,
+			entry: kitEntry,
+			noteId,
+			pending: pendingKeys.has(kitSwitch.key),
+			write
+		}));
+	}
+	function FoldSection(props) {
+		const t = useT();
+		const foldable = props.foldable !== false;
+		const customWord = t("config.node.custom.mark");
+		return import_react.createElement("section", {
+			className: "superworker-cfgsec",
+			"data-block": props.block
+		}, import_react.createElement("div", { className: "superworker-inspector-fold" }, import_react.createElement("button", {
+			type: "button",
+			className: "superworker-inspector-foldhead",
+			"aria-expanded": foldable ? props.open : void 0,
+			"aria-controls": foldable ? props.bodyId : void 0,
+			"aria-description": props.description,
+			disabled: !foldable,
+			onClick: props.onToggle
+		}, import_react.createElement(ChevronMark$1, { className: "superworker-inspector-foldchev" }), import_react.createElement("span", { className: "superworker-cfgsecname" }, props.name), props.pip ? import_react.createElement("span", {
+			className: "superworker-cfgpip",
+			role: "img",
+			"aria-label": customWord,
+			title: customWord
+		}) : null), import_react.createElement("span", {
+			className: "superworker-cfgserule",
+			"aria-hidden": "true"
+		}), props.headEnd === void 0 ? null : props.headEnd), foldable && props.open ? import_react.createElement("div", {
+			className: "superworker-cfgrows",
+			id: props.bodyId
+		}, props.children) : null);
+	}
+	function moduleBodyRowsOf(page) {
+		const { modules } = page;
+		return {
+			kit: [...modules.kitKnobs, ...modules.kitPlugins.flatMap((pair) => [
+				pair.switchRow,
+				...pair.limitRow ? [pair.limitRow] : [],
+				...pair.extraRows ?? []
+			])],
+			review: [...modules.reviewRows, ...modules.acceptance ? [
+				modules.acceptance.switchRow,
+				...modules.acceptance.limitRow ? [modules.acceptance.limitRow] : [],
+				...modules.acceptance.extraRows ?? []
+			] : []],
+			general: modules.generalRows
+		};
+	}
+	function rowIsCustomOf(wiring) {
+		return (row) => row.gate === void 0 && rowStatedOn(row, wiring.entries, wiring.scope, wiring.host);
+	}
+	function ModuleSections(props) {
+		const t = useT();
+		const { modules } = props.page;
+		const { entries } = props.wiring;
+		const focus = props.focus;
+		const filtering = focus !== void 0;
+		const isCustom = rowIsCustomOf(props.wiring);
+		const [folds, setFolds] = import_react.useState(() => new Set());
+		const flipFold = (block) => {
+			setFolds((held) => {
+				const next = new Set(held);
+				if (next.has(block)) next.delete(block);
+				else next.add(block);
+				return next;
+			});
+		};
+		const bodies = moduleBodyRowsOf(props.page);
+		const groupOpen = (block, bodyRows, enabled) => {
+			if (!enabled) return false;
+			if (filtering && focus !== void 0) return focus.peeks.has(block) || bodyRows.some(isCustom);
+			return !folds.has(block);
+		};
+		const groupDescription = (block, bodyRows) => filtering && focus !== void 0 && bodyRows.some(isCustom) ? t(focus.peeks.has(block) ? "config.node.focus.group.close" : "config.node.focus.group.open") : void 0;
+		const hiddenInGroup = (block) => filtering && focus !== void 0 && !focus.peeks.has(block) ? (row) => !isCustom(row) : void 0;
+		const pairFocus = (block) => filtering && focus !== void 0 ? {
+			peeked: focus.peeks.has(block),
+			isCustom
+		} : void 0;
 		const hasKit = modules.kitSwitch !== null || modules.kitKnobs.length > 0 || modules.kitPlugins.length > 0;
 		const hasReview = modules.reviewRows.length > 0 || modules.acceptance !== null;
 		const hasGeneral = modules.generalRows.length > 0;
@@ -20053,7 +22313,78 @@ var SuperworkerUI = (function(exports) {
 		const kitSwitch = modules.kitSwitch;
 		const kitEntry = kitSwitch === null ? void 0 : entries[kitSwitch.key];
 		const kitOn = kitEntry === void 0 || kitEntry.value === "on";
-		const kitOverridden = kitSwitch !== null && overriddenOn(kitEntry, scope, globalEntries?.[kitSwitch.key]);
+		const kitFoldable = kitOn && bodies.kit.length > 0;
+		const kitOpen = groupOpen("kit", bodies.kit, kitOn);
+		const kitCustom = kitOn && bodies.kit.some(isCustom);
+		const reviewOpen = groupOpen("review", bodies.review, true);
+		const reviewCustom = bodies.review.some(isCustom);
+		const generalOpen = groupOpen("general", bodies.general, true);
+		const generalCustom = bodies.general.some(isCustom);
+		const roundsZero = entries["node_review_rounds"]?.value === "0";
+		return import_react.createElement(import_react.Fragment, null, hasKit ? import_react.createElement(FoldSection, {
+			block: "kit",
+			name: t("config.section.kit"),
+			bodyId: `${props.idPrefix}-kit`,
+			foldable: kitFoldable,
+			open: kitOpen,
+			onToggle: () => filtering && focus !== void 0 ? focus.onPeek("kit") : flipFold("kit"),
+			description: groupDescription("kit", bodies.kit),
+			pip: !kitOpen && kitCustom,
+			headEnd: import_react.createElement(KitHeadControl, {
+				kitSwitch,
+				wiring: props.wiring
+			})
+		}, modules.kitKnobs.length > 0 ? import_react.createElement(Rows, {
+			rows: modules.kitKnobs,
+			wiring: props.wiring,
+			hiddenOf: hiddenInGroup("kit")
+		}) : null, modules.kitPlugins.map((pair) => import_react.createElement(PluginPairRows, {
+			key: pair.switchRow.key,
+			pair,
+			wiring: props.wiring,
+			focusPair: pairFocus("kit")
+		}))) : null, hasReview ? import_react.createElement(FoldSection, {
+			block: "review",
+			name: t("config.section.node-review"),
+			bodyId: `${props.idPrefix}-review`,
+			open: reviewOpen,
+			onToggle: () => filtering && focus !== void 0 ? focus.onPeek("review") : flipFold("review"),
+			description: groupDescription("review", bodies.review),
+			pip: !reviewOpen && reviewCustom
+		}, modules.reviewRows.length > 0 ? import_react.createElement(Rows, {
+			rows: modules.reviewRows,
+			wiring: props.wiring,
+			hiddenOf: hiddenInGroup("review"),
+			dimmedOf: (row) => row.key === "on_review_limit" && roundsZero
+		}) : null, modules.acceptance === null ? null : import_react.createElement(PluginPairRows, {
+			pair: modules.acceptance,
+			wiring: props.wiring,
+			focusPair: pairFocus("review")
+		})) : null, hasGeneral ? import_react.createElement(FoldSection, {
+			block: "general",
+			name: t("config.section.general"),
+			bodyId: `${props.idPrefix}-general`,
+			open: generalOpen,
+			onToggle: () => filtering && focus !== void 0 ? focus.onPeek("general") : flipFold("general"),
+			description: groupDescription("general", bodies.general),
+			pip: !generalOpen && generalCustom
+		}, import_react.createElement(Rows, {
+			rows: modules.generalRows,
+			wiring: props.wiring,
+			hiddenOf: hiddenInGroup("general")
+		})) : null);
+	}
+	function ModulesSection(props) {
+		const t = useT();
+		const { modules } = props.page;
+		const { entries, scope, globalEntries } = props.wiring;
+		const hasKit = modules.kitSwitch !== null || modules.kitKnobs.length > 0 || modules.kitPlugins.length > 0;
+		const hasReview = modules.reviewRows.length > 0 || modules.acceptance !== null;
+		const hasGeneral = modules.generalRows.length > 0;
+		if (!hasKit && !hasReview && !hasGeneral) return null;
+		const kitSwitch = modules.kitSwitch;
+		const kitEntry = kitSwitch === null ? void 0 : entries[kitSwitch.key];
+		const kitOn = kitEntry === void 0 || kitEntry.value === "on";
 		const kitBodyCount = modules.kitKnobs.length + modules.kitPlugins.length;
 		const kitKeys = [
 			...kitSwitch ? [kitSwitch.key] : [],
@@ -20068,7 +22399,6 @@ var SuperworkerUI = (function(exports) {
 		const reviewKeys = [...modules.reviewRows.map((row) => row.key), ...modules.acceptance ? modules.acceptance.limitRow ? [modules.acceptance.switchRow.key, modules.acceptance.limitRow.key] : [modules.acceptance.switchRow.key] : []];
 		const reviewOverrideCount = scope !== "project" ? countOverriddenKeys(reviewKeys, entries, scope, globalEntries) : 0;
 		const roundsZero = entries["node_review_rounds"]?.value === "0";
-		const noteIdPrefix = props.wiring.idPrefix ?? "cfg-note";
 		return import_react.createElement("section", {
 			className: "superworker-cfgsec",
 			"data-block": "modules"
@@ -20081,27 +22411,10 @@ var SuperworkerUI = (function(exports) {
 			desc: t("config.section.kit.desc"),
 			canExpand: kitOn && kitBodyCount > 0,
 			overrideCount: kitOverrideCount,
-			rightControl: kitSwitch === null ? void 0 : import_react.createElement("div", { className: "superworker-cfgmod-kitctrl" }, kitOverridden && !readOnly ? import_react.createElement(OverrideReset, {
-				rowKey: kitSwitch.key,
-				pending: pendingKeys.has(kitSwitch.key),
-				write,
-				scope
-			}) : null, readOnly ? import_react.createElement("fieldset", {
-				className: "superworker-cfggate",
-				disabled: true
-			}, import_react.createElement(Toggle, {
-				row: kitSwitch,
-				entry: kitEntry,
-				noteId: `${noteIdPrefix}-${kitSwitch.key}`,
-				pending: false,
-				write
-			})) : import_react.createElement(Toggle, {
-				row: kitSwitch,
-				entry: kitEntry,
-				noteId: `${noteIdPrefix}-${kitSwitch.key}`,
-				pending: pendingKeys.has(kitSwitch.key),
-				write
-			}))
+			rightControl: import_react.createElement(KitHeadControl, {
+				kitSwitch,
+				wiring: props.wiring
+			})
 		}, modules.kitKnobs.length > 0 ? import_react.createElement("div", { className: "superworker-cfgrows" }, import_react.createElement(Rows, {
 			rows: modules.kitKnobs,
 			wiring: props.wiring
@@ -20147,13 +22460,20 @@ var SuperworkerUI = (function(exports) {
 		const { row, entry, scope, readOnly } = props;
 		const localHost = props.host;
 		const noteId = `${props.idPrefix}-${row.key}`;
+		const help = import_react.useContext(FieldHelpContext);
+		const helpOpen = help !== null && help.openKey === row.key;
+		import_react.useEffect(() => {
+			if (help === null) return void 0;
+			return () => help.closeIf(row.key);
+		}, [help, row.key]);
 		const words = rowWords(t, row, localHost);
 		const capabilityNote = rowCapabilityNote(row.key, localHost);
 		const modelHost = row.kind === "model" ? modelHostOf(props.entries, scope, localHost, row.key) : localHost;
-		const overridden = row.kind === "model" ? routeStatedOn(entry, scope, modelHost, props.globalEntry, localHost) : overriddenOn(entry, scope, props.globalEntry);
+		const overridden = rowStatedOn(row, props.entries, scope, localHost, props.globalEntry);
 		const gate = row.gate;
 		const disabled = readOnly || gate !== void 0 || props.dimmed === true;
-		const nameClass = overridden ? " is-override" : "";
+		const nodeScope = scope === "node";
+		const nameClass = overridden && !nodeScope ? " is-override" : "";
 		const pending = readOnly ? false : props.pending;
 		const offerRoutes = row.kind === "model" && routesOfferableFor(modelHost, localHost) && props.routes.length > 0;
 		const write = readOnly ? () => void 0 : props.write;
@@ -20178,16 +22498,18 @@ var SuperworkerUI = (function(exports) {
 			noteId,
 			pending,
 			write
-		}) : offerRoutes ? import_react.createElement(ModelPick, {
-			row,
+		}) : offerRoutes ? import_react.createElement(ModelPicker, {
+			label: words.name,
+			describedBy: noteId,
+			rowKey: row.key,
+			idBase: noteId,
 			entry,
+			routes: props.routes,
 			host: modelHost,
 			localHost,
-			routes: props.routes,
-			noteId,
 			scope,
-			overridden,
 			pending,
+			overridden,
 			write
 		}) : row.kind === "model" ? import_react.createElement(ModelText, {
 			row,
@@ -20211,12 +22533,25 @@ var SuperworkerUI = (function(exports) {
 			className: `superworker-cfgrow${disabled ? " is-gated" : ""}${pending ? " is-pending" : ""}`,
 			"data-key": row.key,
 			"data-override": overridden ? "" : void 0,
+			"data-help-open": helpOpen ? "" : void 0,
+			"data-wide": row.kind === "model" || row.kind === "text" || row.modeCount === true ? "" : void 0,
 			"aria-busy": pending ? true : void 0
-		}, import_react.createElement("div", { className: "superworker-cfgrowname" }, import_react.createElement("span", { className: "superworker-cfgrowlabel" }, import_react.createElement("span", {
+		}, import_react.createElement("div", { className: "superworker-cfgrowname" }, import_react.createElement("span", { className: "superworker-cfgrowlabel" }, help === null ? import_react.createElement("span", {
 			className: `superworker-setlabel${nameClass}`,
-			title: row.name === null ? void 0 : row.key
-		}, words.name), gate === void 0 ? null : import_react.createElement("span", { className: "superworker-cfgrownote" }, t("config.dep.hint", { knob: gate.knob }))), import_react.createElement("span", {
-			className: "superworker-setcaption",
+			title: nodeScope ? words.caption : row.name === null ? void 0 : row.key
+		}, words.name) : import_react.createElement("button", {
+			type: "button",
+			className: `superworker-setlabel superworker-cfghelp${nameClass}`,
+			"aria-expanded": helpOpen,
+			"aria-describedby": noteId,
+			onClick: () => help.toggle(row.key)
+		}, words.name), nodeScope && overridden ? import_react.createElement("span", {
+			className: "superworker-cfgpip",
+			role: "img",
+			"aria-label": t("config.node.custom.mark"),
+			title: t("config.node.custom.mark")
+		}) : null, gate === void 0 ? null : import_react.createElement("span", { className: "superworker-cfgrownote" }, t("config.dep.hint", { knob: gate.knob }))), import_react.createElement("span", {
+			className: `superworker-setcaption${helpOpen ? " is-open" : ""}`,
 			id: noteId
 		}, words.caption), capabilityNote === void 0 ? null : import_react.createElement("span", {
 			className: "superworker-cfgrowhint",
@@ -20256,35 +22591,6 @@ var SuperworkerUI = (function(exports) {
 			key: option,
 			value: option
 		}, localizedConfigOption(t, props.row.key, option))), pick.extra === null ? null : import_react.createElement("option", { value: pick.extra }, pick.extra)));
-	}
-	function ModelPick(props) {
-		const t = useT();
-		const held = routeState(props.entry, props.routes, props.host, props.localHost);
-		const groups = routeGroupsOf(props.routes);
-		const emptyWord = props.scope === "node" ? "config.node.model.inherit" : props.scope === "line" ? "config.model.inherit" : "config.model.host-default";
-		return import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("select", {
-			"aria-label": rowWords(t, props.row).name,
-			"aria-describedby": props.noteId,
-			"aria-disabled": props.pending ? true : void 0,
-			"aria-busy": props.pending ? true : void 0,
-			value: held.value,
-			onChange: (event) => {
-				if (props.pending) return;
-				const next = event.target.value;
-				if (next === "") {
-					if (props.overridden) props.write(props.row.key, null, props.host);
-					return;
-				}
-				if (next === held.value) return;
-				props.write(props.row.key, withRouteOfHost(props.host, next));
-			}
-		}, import_react.createElement("option", { value: "" }, t(emptyWord)), held.extra === null ? null : import_react.createElement("option", { value: held.extra }, held.extra), groups.map((group) => import_react.createElement("optgroup", {
-			key: group.provider,
-			label: group.name
-		}, group.models.map((model) => import_react.createElement("option", {
-			key: model.value,
-			value: model.value
-		}, model.name))))));
 	}
 	function ModelText(props) {
 		const t = useT();
@@ -20600,11 +22906,13 @@ var SuperworkerUI = (function(exports) {
 	const EMPTY_DISMISS = () => void 0;
 	const EMPTY_EVENTS$1 = [];
 	const EMPTY_DISMISSING = new Set();
+	let lastFocusKeeps = null;
 	function NodeInspector(props) {
-		const { port, sessionId, workspaceRoot, node, open, onToggle, onRefresh, onNote } = props;
+		const { port, sessionId, workspaceRoot, node, onToggle, onRefresh, onNote } = props;
 		const panelHost = props.host ?? "dsh";
 		const t = useT();
 		const readOnly = node.state === "completed";
+		const bucket = bucketOf(node);
 		const loop = useConfigWriteLoop(useNoteLineNotes(onNote));
 		const [nodeLoad, setNodeLoad] = import_react.useState(null);
 		const [revision, setRevision] = import_react.useState(0);
@@ -20614,14 +22922,60 @@ var SuperworkerUI = (function(exports) {
 			for (const key of loop.pending) if (key.startsWith(prefix)) out.add(key.slice(prefix.length));
 			return out;
 		}, [loop.pending, prefix]);
+		const closeRef = import_react.useRef(null);
 		import_react.useEffect(() => {
-			if (!open || sessionId.length === 0) return void 0;
+			closeRef.current?.focus({ preventScroll: true });
+		}, []);
+		const [commonOpen, setCommonOpen] = import_react.useState(true);
+		const [helpKey, setHelpKey] = import_react.useState(null);
+		const helpKeyRef = import_react.useRef(helpKey);
+		helpKeyRef.current = helpKey;
+		const help = import_react.useMemo(() => ({
+			get openKey() {
+				return helpKeyRef.current;
+			},
+			toggle: (key) => setHelpKey((held) => held === key ? null : key),
+			closeIf: (key) => setHelpKey((held) => held === key ? null : held)
+		}), []);
+		const focusKey = `${workspaceRoot}\0${node.id}`;
+		const [focusHold, setFocusHold] = import_react.useState(() => {
+			if (lastFocusKeeps !== null && lastFocusKeeps.key === focusKey) return {
+				key: lastFocusKeeps.key,
+				focus: lastFocusKeeps.focus,
+				peeks: new Set(lastFocusKeeps.peeks)
+			};
+			return {
+				key: focusKey,
+				focus: false,
+				peeks: new Set()
+			};
+		});
+		if (focusHold.key !== focusKey) {
+			setFocusHold({
+				key: focusKey,
+				focus: false,
+				peeks: new Set()
+			});
+			setHelpKey(null);
+		}
+		const holdsRef = import_react.useRef(focusHold);
+		import_react.useEffect(() => {
+			holdsRef.current = focusHold;
+		}, [focusHold]);
+		import_react.useEffect(() => () => {
+			lastFocusKeeps = {
+				key: holdsRef.current.key,
+				focus: holdsRef.current.focus,
+				peeks: [...holdsRef.current.peeks]
+			};
+		}, []);
+		import_react.useEffect(() => {
+			if (sessionId.length === 0) return void 0;
 			return loop.read(() => port.readNodeConfig(sessionId, workspaceRoot, node.id), (next) => setNodeLoad({
 				nodeId: node.id,
 				load: next
 			}), prefix);
 		}, [
-			open,
 			sessionId,
 			workspaceRoot,
 			node.id,
@@ -20654,6 +23008,82 @@ var SuperworkerUI = (function(exports) {
 		]);
 		const reading = nodeLoad !== null && nodeLoad.nodeId === node.id && nodeLoad.load.phase === "ok" && nodeLoad.load.reading.ok ? nodeLoad.load.reading : null;
 		const page = reading === null ? null : configPageOf("node", reading.entries);
+		const customKeys = import_react.useMemo(() => {
+			const out = new Set();
+			if (page === null || reading === null) return out;
+			const bodies = moduleBodyRowsOf(page);
+			const drawn = [
+				...page.common,
+				...page.modules.kitSwitch !== null ? [page.modules.kitSwitch] : [],
+				...bodies.kit,
+				...bodies.review,
+				...bodies.general
+			];
+			for (const row of drawn) {
+				if (row.gate !== void 0) continue;
+				if (rowStatedOn(row, reading.entries, "node", panelHost)) out.add(row.key);
+			}
+			return out;
+		}, [
+			page,
+			reading,
+			panelHost
+		]);
+		const canFilter = customKeys.size > 0;
+		const focusActive = focusHold.focus && canFilter;
+		const bodyRef = import_react.useRef(null);
+		const focusReturn = import_react.useRef(null);
+		const exitFocus = import_react.useCallback(() => {
+			setFocusHold((held) => held.focus ? {
+				...held,
+				focus: false,
+				peeks: new Set()
+			} : held);
+		}, []);
+		import_react.useEffect(() => {
+			if (!focusHold.focus || page === null || canFilter) return;
+			exitFocus();
+		}, [
+			focusHold.focus,
+			page,
+			canFilter,
+			exitFocus
+		]);
+		import_react.useLayoutEffect(() => {
+			if (focusHold.focus) return;
+			const saved = focusReturn.current;
+			if (saved === null) return;
+			focusReturn.current = null;
+			if (saved.key !== focusKey) return;
+			const body = bodyRef.current;
+			if (body !== null) body.scrollTop = saved.top;
+		}, [focusHold, focusKey]);
+		const enterFocus = import_react.useCallback(() => {
+			const body = bodyRef.current;
+			focusReturn.current = body !== null ? {
+				key: focusKey,
+				top: body.scrollTop
+			} : null;
+			setFocusHold((held) => ({
+				...held,
+				focus: true,
+				peeks: new Set()
+			}));
+			if (body !== null) body.scrollTop = 0;
+		}, [focusKey]);
+		const flipPeek = import_react.useCallback((block) => {
+			setFocusHold((held) => {
+				const peeks = new Set(held.peeks);
+				if (peeks.has(block)) peeks.delete(block);
+				else peeks.add(block);
+				return {
+					...held,
+					peeks
+				};
+			});
+		}, []);
+		const commonCustom = page !== null && page.common.some((row) => customKeys.has(row.key));
+		const commonOpenNow = focusActive ? focusHold.peeks.has("common") || commonCustom : commonOpen;
 		const wiring = reading === null ? null : {
 			entries: reading.entries,
 			routes: reading.routes ?? [],
@@ -20669,34 +23099,80 @@ var SuperworkerUI = (function(exports) {
 			idPrefix: `node-cfg-${node.id}`,
 			readOnly
 		};
+		const focus = focusActive ? {
+			peeks: focusHold.peeks,
+			onPeek: flipPeek
+		} : void 0;
 		return import_react.createElement("aside", {
-			className: `superworker-inspector${open ? " is-open" : ""}${readOnly ? " is-readonly" : ""}`,
+			id: props.panelId,
+			className: `superworker-inspector${readOnly ? " is-readonly" : ""}`,
 			"data-node-id": node.id,
-			"aria-label": t("config.node.inspector.title")
-		}, import_react.createElement("div", { className: "superworker-inspector-head" }, import_react.createElement("button", {
+			"data-state": bucket,
+			"aria-label": t("config.node.inspector.title"),
+			onKeyDown: (event) => {
+				if (event.key !== "Escape") return;
+				if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+				event.stopPropagation();
+				if (helpKey !== null) {
+					setHelpKey(null);
+					return;
+				}
+				onToggle();
+			},
+			onPointerDownCapture: (event) => {
+				if (helpKey === null) return;
+				const target = event.target;
+				if (target !== null && target.closest("[data-help-open]") !== null) return;
+				setHelpKey(null);
+			}
+		}, import_react.createElement("div", { className: "superworker-inspector-head" }, import_react.createElement("div", { className: "superworker-inspector-top" }, import_react.createElement("span", { className: "superworker-inspector-caption" }, t("config.node.inspector.title")), import_react.createElement("span", { className: "superworker-inspector-status" }, import_react.createElement(BucketMark, { bucket }), import_react.createElement("span", { className: "superworker-inspector-stateword" }, inspectorStatusWord(t, node, bucket))), readOnly ? import_react.createElement("span", { className: "superworker-inspector-ro" }, t("config.node.inspector.readonly")) : null, canFilter ? import_react.createElement("button", {
 			type: "button",
-			className: "superworker-inspector-toggle",
-			"aria-expanded": open,
-			"aria-label": t(open ? "config.node.inspector.collapse" : "config.node.inspector.open"),
-			title: nodeHover(node),
+			className: "superworker-inspector-focus",
+			"aria-pressed": focusActive,
+			"aria-controls": `${props.panelId}-body`,
+			title: t(focusActive ? "config.node.focus.off" : "config.node.focus.hint"),
+			onClick: () => focusActive ? exitFocus() : enterFocus()
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 15 15",
+			"aria-hidden": "true"
+		}, focusActive ? import_react.createElement("path", { d: "M2.5 3.5h10M2.5 7.5h6.5M2.5 11.5h4M10.1 9.1l3.4 3.4M13.5 9.1l-3.4 3.4" }) : import_react.createElement("path", { d: "M2 3.5h11L9.2 8.2v3.8L7 10.7V8.2Z" })), t(focusActive ? "config.node.focus.off" : "config.node.focus.on")) : null, import_react.createElement("button", {
+			type: "button",
+			ref: closeRef,
+			className: "superworker-inspector-close",
+			"aria-label": t("config.node.inspector.collapse"),
+			title: t("config.node.inspector.collapse"),
+			"aria-keyshortcuts": "Escape",
 			onClick: onToggle
-		}, import_react.createElement(ChevronMark, { className: "superworker-inspector-chevron" }), import_react.createElement("span", { className: "superworker-inspector-name" }, nodeName(node)), props.hasOverride ? import_react.createElement("span", {
-			className: "superworker-mnode-override",
-			title: t("config.node.override.badge"),
-			"aria-label": t("config.node.override.badge")
-		}) : null, readOnly ? import_react.createElement("span", { className: "superworker-inspector-ro" }, t("config.node.inspector.readonly")) : null)), open ? import_react.createElement("div", {
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 15 15",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "M4 4l7 7M11 4l-7 7" })))), import_react.createElement("h1", {
+			className: "superworker-inspector-title",
+			title: nodeHover(node)
+		}, nodeName(node))), import_react.createElement("div", {
+			ref: bodyRef,
+			id: `${props.panelId}-body`,
 			className: "superworker-inspector-body",
 			role: "region",
 			"aria-label": t("config.node.inspector.title")
-		}, page === null || wiring === null ? null : import_react.createElement(import_react.Fragment, null, page.common.length > 0 ? import_react.createElement(Section, {
+		}, page === null || wiring === null ? null : import_react.createElement(FieldHelpContext.Provider, { value: help }, import_react.createElement(import_react.Fragment, { key: focusKey }, page.common.length > 0 ? import_react.createElement(FoldSection, {
 			block: "common",
-			title: t("config.section.common"),
+			name: t("config.section.common"),
+			bodyId: `${props.panelId}-common`,
+			open: commonOpenNow,
+			description: focusActive && commonCustom ? t(focusHold.peeks.has("common") ? "config.node.focus.group.close" : "config.node.focus.group.open") : void 0,
+			onToggle: () => focusActive ? flipPeek("common") : setCommonOpen((open) => !open),
+			pip: !commonOpenNow && commonCustom
+		}, import_react.createElement(Rows, {
 			rows: page.common,
-			wiring
-		}) : null, import_react.createElement(ModulesSection, {
+			wiring,
+			hiddenOf: focusActive && !focusHold.peeks.has("common") ? (row) => !customKeys.has(row.key) : void 0
+		})) : null, import_react.createElement(ModuleSections, {
 			page,
-			wiring
-		}))) : null);
+			wiring,
+			focus,
+			idPrefix: props.panelId
+		})))));
 	}
 	//#endregion
 	//#region src/client/views/map.tsx
@@ -20707,9 +23183,8 @@ var SuperworkerUI = (function(exports) {
 	const PAN_SLOP = 4;
 	const HOLD_MS = 780;
 	const HOLD_SLOP = 8;
-	const PRESS_MS = 400;
-	const PAIR_SLOP = 8;
-	const OWN_LAYER = ".superworker-tools, .superworker-lens, .superworker-readout, .superworker-inspector";
+	const OWN_LAYER = ".superworker-tools, .superworker-mapzoom, .superworker-lens, .superworker-readout, .superworker-inspector";
+	const INSPECTOR_PANEL_ID = "superworker-node-inspector";
 	function onOwnLayer(target) {
 		const element = target;
 		return element !== null && typeof element.closest === "function" && element.closest(OWN_LAYER) !== null;
@@ -20741,8 +23216,6 @@ var SuperworkerUI = (function(exports) {
 		const [launchId, setLaunchId] = import_react.useState(null);
 		const launchTimer = import_react.useRef(null);
 		const answered = import_react.useRef(false);
-		const lastPress = import_react.useRef(null);
-		const pairing = import_react.useRef(null);
 		const scope = props.scope;
 		const drawn = import_react.useMemo(() => props.project === null ? [] : lensNodesOf(props.project, props.lens, scope), [
 			props.project,
@@ -20777,6 +23250,13 @@ var SuperworkerUI = (function(exports) {
 			head,
 			setDown
 		]);
+		const inspectorOpener = import_react.useRef(null);
+		const inspectorWasOpen = import_react.useRef(false);
+		import_react.useEffect(() => {
+			const was = inspectorWasOpen.current;
+			inspectorWasOpen.current = inspectorOpen;
+			if (was && !inspectorOpen) inspectorOpener.current?.focus({ preventScroll: true });
+		}, [inspectorOpen]);
 		import_react.useLayoutEffect(() => {
 			const asked = props.focusJump;
 			if (asked === null || asked.kind !== "node") return;
@@ -20845,6 +23325,28 @@ var SuperworkerUI = (function(exports) {
 			settling.current = requestAnimationFrame(step);
 		}, [commit, stopSettle]);
 		import_react.useEffect(() => stopSettle, [stopSettle]);
+		const zoomBy = import_react.useCallback((direction) => {
+			stopSettle();
+			commit(panView(zoomAt(view.current, zoomAnchorOf(view.current, size, placement, focusId), zoomStepNext(view.current.s, direction)), size, placement));
+			setMode("free");
+		}, [
+			commit,
+			size,
+			placement,
+			focusId,
+			stopSettle
+		]);
+		const zoomTo = import_react.useCallback((s) => {
+			stopSettle();
+			commit(panView(zoomAt(view.current, zoomAnchorOf(view.current, size, placement, focusId), s), size, placement));
+			setMode("free");
+		}, [
+			commit,
+			size,
+			placement,
+			focusId,
+			stopSettle
+		]);
 		const measure = import_react.useCallback(() => {
 			const held = field.current;
 			if (held === null) return;
@@ -20926,7 +23428,6 @@ var SuperworkerUI = (function(exports) {
 			const dx = x - held.x;
 			const dy = y - held.y;
 			if (!held.moved && Math.abs(dx) + Math.abs(dy) < (holding.current === null ? PAN_SLOP : HOLD_SLOP)) return;
-			if (!held.moved) pairing.current = null;
 			held.moved = true;
 			dragged.current = true;
 			setGrabbing(true);
@@ -20976,16 +23477,6 @@ var SuperworkerUI = (function(exports) {
 			const id = card.getAttribute("data-id");
 			return id === null ? null : props.project?.nodeById[id] ?? null;
 		}, [props.project]);
-		const armPair = import_react.useCallback((target, x, y) => {
-			pairing.current = null;
-			const before = lastPress.current;
-			if (before === null) return;
-			if (performance.now() - before.at > PRESS_MS) return;
-			const onCard = cardUnder(target);
-			const samePoint = Math.abs(x - before.x) + Math.abs(y - before.y) <= PAIR_SLOP;
-			if (onCard?.id !== before.id && !samePoint) return;
-			pairing.current = before.id;
-		}, [cardUnder]);
 		const beginHold = import_react.useCallback((node, x, y) => {
 			endHold();
 			if (props.go?.targetOf(node) == null) return;
@@ -21042,6 +23533,7 @@ var SuperworkerUI = (function(exports) {
 				return null;
 			};
 			const pinchFrom = (a, b) => {
+				endHold();
 				stopSettle();
 				pinch.current = {
 					a: a.identifier,
@@ -21054,7 +23546,6 @@ var SuperworkerUI = (function(exports) {
 					moved: false
 				};
 				panning.current = null;
-				pairing.current = null;
 			};
 			const pinchEnd = () => {
 				pinch.current = null;
@@ -21076,7 +23567,6 @@ var SuperworkerUI = (function(exports) {
 					return;
 				}
 				answered.current = false;
-				armPair(event.target, first.clientX, first.clientY);
 				if (onOwnLayer(event.target)) return;
 				touchId.current = first.identifier;
 				const card = cardUnder(event.target);
@@ -21087,10 +23577,7 @@ var SuperworkerUI = (function(exports) {
 					second = touch;
 					break;
 				}
-				if (second !== null) {
-					endHold();
-					pinchFrom(first, second);
-				}
+				if (second !== null) pinchFrom(first, second);
 			};
 			const onTouchMove = (event) => {
 				const origin = pinch.current;
@@ -21112,7 +23599,6 @@ var SuperworkerUI = (function(exports) {
 					if (!origin.moved) {
 						origin.moved = true;
 						dragged.current = true;
-						pairing.current = null;
 						setMode("free");
 					}
 					return;
@@ -21161,7 +23647,6 @@ var SuperworkerUI = (function(exports) {
 			placement,
 			stopSettle,
 			cardUnder,
-			armPair,
 			beginHold,
 			moveHold,
 			endHold
@@ -21169,7 +23654,6 @@ var SuperworkerUI = (function(exports) {
 		const onPointerDown = (event) => {
 			if (event.pointerType === "touch") return;
 			answered.current = false;
-			armPair(event.target, event.clientX, event.clientY);
 			if (onOwnLayer(event.target)) return;
 			const card = cardUnder(event.target);
 			if (card !== null) beginHold(card, event.clientX, event.clientY);
@@ -21207,7 +23691,6 @@ var SuperworkerUI = (function(exports) {
 				return;
 			}
 			if (cardUnder(target) !== null || onOwnLayer(target)) return;
-			lastPress.current = null;
 			setSetDown(true);
 			setFocusId(null);
 		};
@@ -21215,36 +23698,14 @@ var SuperworkerUI = (function(exports) {
 			if (event.detail === 0) return;
 			if (answered.current) {
 				answered.current = false;
-				pairing.current = null;
 				event.stopPropagation();
-				return;
 			}
-			const pair = pairing.current;
-			pairing.current = null;
-			if (pair === null) {
-				if (onOwnLayer(event.target)) lastPress.current = null;
-				return;
-			}
-			const before = lastPress.current;
-			lastPress.current = null;
-			if (before === null || before.id !== pair) return;
-			if (performance.now() - before.at > PRESS_MS) return;
-			const node = props.project?.nodeById[pair];
-			if (node === void 0) return;
-			event.stopPropagation();
-			enter(node);
 		};
-		const press = (node, x, y) => {
+		const press = (node) => {
 			if (dragged.current) {
 				dragged.current = false;
 				return;
 			}
-			lastPress.current = {
-				id: node.id,
-				at: performance.now(),
-				x,
-				y
-			};
 			if (focusId === node.id) return;
 			setSetDown(false);
 			setFocusId(node.id);
@@ -21262,8 +23723,10 @@ var SuperworkerUI = (function(exports) {
 		const lod = lodOf(camera.s);
 		const focusNode = focusId === null || props.project === null ? null : props.project.nodeById[focusId] ?? null;
 		const inspector = props.inspector;
-		const canInspect = focusNode !== null && inspector !== void 0 && inspector.sessionId.length > 0;
-		const readoutShown = focusNode !== null && lod !== "dot" && !(canInspect && inspectorOpen);
+		const inspectable = inspector !== void 0 && inspector.sessionId.length > 0;
+		const canInspect = focusNode !== null && inspectable;
+		const inspectorShown = canInspect && inspectorOpen;
+		const readoutShown = focusNode !== null && lod !== "dot" && !inspectorShown;
 		const wires = edges.filter((edge) => placement.pos[edge.from] !== void 0 && placement.pos[edge.to] !== void 0).map((edge) => {
 			const target = readingById.get(edge.to);
 			const state = target === void 0 ? null : wireStateOf(target, props.relayFaults?.[edge.to] !== void 0);
@@ -21314,6 +23777,11 @@ var SuperworkerUI = (function(exports) {
 			},
 			onKeyDown: (event) => {
 				if (event.key === "Tab") pointerDown.current = false;
+				else if (event.key === "Escape" && inspectorShown && !lensOpen) {
+					if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+					event.stopPropagation();
+					setInspectorOpen(false);
+				}
 			},
 			onClickCapture: captureClick,
 			onClick: (event) => {
@@ -21391,8 +23859,15 @@ var SuperworkerUI = (function(exports) {
 				pointerDown,
 				dead: props.stranded[node.id] ?? null,
 				fault: props.relayFaults?.[node.id],
-				onPress: (x, y) => press(node, x, y),
-				onPressByKey: () => pressByKey(node)
+				onPress: () => press(node),
+				onPressByKey: () => pressByKey(node),
+				canInspect: inspectable,
+				onInspect: () => {
+					setSetDown(false);
+					setFocusId(node.id);
+					setMode("focus");
+					setInspectorOpen(true);
+				}
 			});
 		})))), import_react.createElement(LensControl, {
 			id: "map-lens",
@@ -21429,22 +23904,26 @@ var SuperworkerUI = (function(exports) {
 					setLensOpen(false);
 				}
 			})
-		}), import_react.createElement("div", { className: "superworker-tools" }, import_react.createElement("button", {
+		}), import_react.createElement("div", { className: "superworker-tools" }, canInspect && !inspectorShown ? import_react.createElement("button", {
 			type: "button",
-			className: "superworker-tool",
-			id: "map-fit",
-			"aria-pressed": mode === "fit",
-			"aria-label": t("map.overview.aria"),
-			title: t("map.overview.aria"),
-			onClick: () => setMode(mode === "fit" ? "focus" : "fit")
+			ref: inspectorOpener,
+			className: "superworker-lens-pill superworker-inspector-open",
+			"aria-controls": INSPECTOR_PANEL_ID,
+			"aria-label": t("config.node.inspector.open"),
+			title: t("config.node.inspector.open"),
+			onClick: () => setInspectorOpen(true)
 		}, import_react.createElement("svg", {
 			viewBox: "0 0 15 15",
 			"aria-hidden": "true"
-		}, import_react.createElement("circle", {
-			cx: "6.6",
-			cy: "6.6",
-			r: "4.1"
-		}), import_react.createElement("path", { d: "M9.7 9.7 L13.2 13.2" }))), import_react.createElement("button", {
+		}, import_react.createElement("path", { d: "M2 4.7h11M2 10.3h11" }), import_react.createElement("circle", {
+			cx: "5.9",
+			cy: "4.7",
+			r: "1.9"
+		}), import_react.createElement("circle", {
+			cx: "9.6",
+			cy: "10.3",
+			r: "1.9"
+		})), t("config.node.inspector.title")) : null, import_react.createElement("button", {
 			type: "button",
 			className: "superworker-tool",
 			id: "map-refresh",
@@ -21454,13 +23933,66 @@ var SuperworkerUI = (function(exports) {
 		}, import_react.createElement("svg", {
 			viewBox: "0 0 15 15",
 			"aria-hidden": "true"
-		}, import_react.createElement("path", { d: "M2.8 7.6a4.8 4.8 0 1 1 1.5 3.4" }), import_react.createElement("path", { d: "M2.8 3.6v4h4" })))), canInspect && focusNode !== null && inspector !== void 0 ? import_react.createElement(NodeInspector, {
+		}, import_react.createElement("path", { d: "M2.8 7.6a4.8 4.8 0 1 1 1.5 3.4" }), import_react.createElement("path", { d: "M2.8 3.6v4h4" })))), import_react.createElement("div", {
+			className: "superworker-mapzoom",
+			role: "group",
+			"aria-label": t("map.zoom.group.aria")
+		}, import_react.createElement("button", {
+			type: "button",
+			id: "map-zoom-out",
+			"aria-label": t("map.zoom.out.aria"),
+			title: t("map.zoom.out.aria"),
+			disabled: !canZoom(camera.s, -1),
+			onClick: () => zoomBy(-1)
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 15 15",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "M3.1 7.5h8.8" }))), import_react.createElement("button", {
+			type: "button",
+			id: "map-zoom-scale",
+			className: "superworker-mapzoom-scale",
+			"aria-label": t("map.zoom.reset.aria"),
+			title: t("map.zoom.reset.aria"),
+			onClick: () => zoomTo(1)
+		}, `${String(zoomPercentOf(camera.s))}%`), import_react.createElement("button", {
+			type: "button",
+			id: "map-zoom-in",
+			"aria-label": t("map.zoom.in.aria"),
+			title: t("map.zoom.in.aria"),
+			disabled: !canZoom(camera.s, 1),
+			onClick: () => zoomBy(1)
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 15 15",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "M3.1 7.5h8.8M7.5 3.1v8.8" }))), import_react.createElement("span", {
+			className: "superworker-mapzoom-sep",
+			"aria-hidden": "true"
+		}), import_react.createElement("button", {
+			type: "button",
+			id: "map-zoom-fit",
+			className: mode === "fit" ? "is-on" : void 0,
+			"aria-label": mode === "fit" ? t("map.zoom.refocus.aria") : t("map.zoom.fit.aria"),
+			title: mode === "fit" ? t("map.zoom.refocus.aria") : t("map.zoom.fit.aria"),
+			onClick: () => setMode(mode === "fit" ? "focus" : "fit")
+		}, mode === "fit" ? import_react.createElement("svg", {
+			viewBox: "0 0 15 15",
+			"aria-hidden": "true"
+		}, import_react.createElement("circle", {
+			cx: "7.5",
+			cy: "7.5",
+			r: "4.4"
+		}), import_react.createElement("path", { d: "M7.5 1.1v2.2M7.5 11.7v2.2M1.1 7.5h2.2M11.7 7.5h2.2" })) : import_react.createElement("svg", {
+			viewBox: "0 0 15 15",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "M2.5 5.6V2.5h3.1m3.8 0h3.1v3.1m0 3.8v3.1h-3.1m-3.8 0H2.5v-3.1" })))), canInspect && !inspectorShown ? import_react.createElement("aside", {
+			id: INSPECTOR_PANEL_ID,
+			hidden: true
+		}) : null, inspectorShown && focusNode !== null && inspector !== void 0 ? import_react.createElement(NodeInspector, {
 			...inspector,
 			node: focusNode,
-			hasOverride: props.nodeConfigs?.has(focusNode.id) ?? false,
-			open: inspectorOpen,
-			onToggle: () => setInspectorOpen((value) => !value),
-			onRefresh: props.onRefresh
+			onToggle: () => setInspectorOpen(false),
+			onRefresh: props.onRefresh,
+			panelId: INSPECTOR_PANEL_ID
 		}) : null, import_react.createElement("div", {
 			className: "superworker-readout",
 			hidden: !readoutShown,
@@ -21487,7 +24019,9 @@ var SuperworkerUI = (function(exports) {
 		const hand = !props.tag && owners.length > 0;
 		const behind = props.behind && !dead;
 		const status = cardStatusWord(t, node, props.fault, props.dead);
-		return import_react.createElement("button", {
+		const [tuneShown, setTuneShown] = import_react.useState(false);
+		const quickRef = import_react.useRef(null);
+		return import_react.createElement(import_react.Fragment, null, import_react.createElement("button", {
 			type: "button",
 			className: `superworker-mnode ${edgeOf(node)}${dead ? " is-dead" : ""}${props.lit ? " is-lit" : ""}${!props.lit && props.ahead ? " is-ahead" : ""}${behind ? " is-behind" : ""}${unassigned ? " is-unassigned" : ""}${props.latest ? " is-latest" : ""}${props.join ? " is-join" : ""}${props.focused ? " is-focused" : ""}${props.held ? " is-held" : ""}${props.launched ? " is-launched" : ""}`,
 			"data-id": node.id,
@@ -21499,21 +24033,32 @@ var SuperworkerUI = (function(exports) {
 			},
 			title: canGo ? `${hover} · ${t("map.card.go")}` : hover,
 			"aria-label": t("map.card.aria", { node: name }),
+			onPointerEnter: (event) => {
+				if (event.pointerType !== "touch") setTuneShown(true);
+			},
+			onPointerLeave: () => setTuneShown(false),
 			onClick: (event) => {
 				if (!keyboardFocused(event.currentTarget) && props.pointerDown.current) {
 					props.onSpotCycle(null);
 					props.pointerDown.current = false;
 				}
 				if (event.detail === 0) props.onPressByKey();
-				else props.onPress(event.clientX, event.clientY);
+				else props.onPress();
 			},
 			onMouseDown: () => {
 				props.pointerDown.current = true;
 			},
-			onFocus: hand ? (event) => {
-				if (keyboardFocused(event.currentTarget) || !props.pointerDown.current) props.onSpotCycle(owners[0] ?? null);
-			} : void 0,
-			onBlur: hand ? () => props.onSpotCycle(null) : void 0
+			onFocus: (event) => {
+				const byKey = keyboardFocused(event.currentTarget) || !props.pointerDown.current;
+				if (byKey) setTuneShown(true);
+				if (hand && byKey) props.onSpotCycle(owners[0] ?? null);
+			},
+			onBlur: (event) => {
+				if (event.relatedTarget !== quickRef.current) {
+					setTuneShown(false);
+					if (hand) props.onSpotCycle(null);
+				}
+			}
 		}, import_react.createElement("span", { className: "superworker-mmark" }, import_react.createElement(StateMark, {
 			node,
 			at: props.at,
@@ -21595,7 +24140,40 @@ var SuperworkerUI = (function(exports) {
 		})) : null, props.launched ? import_react.createElement("span", {
 			className: "superworker-mlaunch",
 			"aria-hidden": "true"
-		}) : null);
+		}) : null), props.canInspect ? import_react.createElement("button", {
+			type: "button",
+			ref: quickRef,
+			className: `superworker-mquick${tuneShown ? " is-shown" : ""}`,
+			style: {
+				left: `${String(props.point.x)}px`,
+				top: `${String(props.point.y)}px`
+			},
+			"aria-label": `${t("config.node.inspector.open")} · ${name}`,
+			title: t("config.node.inspector.open"),
+			"aria-controls": INSPECTOR_PANEL_ID,
+			onPointerDown: (event) => event.stopPropagation(),
+			onPointerEnter: (event) => {
+				if (event.pointerType !== "touch") setTuneShown(true);
+			},
+			onPointerLeave: () => setTuneShown(false),
+			onFocus: () => setTuneShown(true),
+			onBlur: () => setTuneShown(false),
+			onClick: (event) => {
+				event.stopPropagation();
+				props.onInspect();
+			}
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 15 15",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", { d: "M2 4.7h11M2 10.3h11" }), import_react.createElement("circle", {
+			cx: "5.9",
+			cy: "4.7",
+			r: "1.9"
+		}), import_react.createElement("circle", {
+			cx: "9.6",
+			cy: "10.3",
+			r: "1.9"
+		}))) : null);
 	}
 	function edgeOf(node) {
 		const bucket = bucketOf(node);
@@ -21652,7 +24230,7 @@ var SuperworkerUI = (function(exports) {
 		const name = cycle === null ? t("board.unassigned.aria") : lineName(cycle.title, cycle.id);
 		const count = folded ? import_react.createElement("span", { className: "superworker-rowcount" }, import_react.createElement("b", { className: "superworker-num" }, group.nodes.length), unit(t, "detail.folded.cells.one", "detail.folded.cells.other", group.nodes.length)) : null;
 		const delivered = group.deliveredAt === null ? null : import_react.createElement("span", { className: "superworker-num" }, timeOf(t, group.deliveredAt, props.at));
-		return import_react.createElement(FoldSection, {
+		return import_react.createElement(FoldSection$1, {
 			folded,
 			onToggle: () => setFolded((value) => !value),
 			title: name,
@@ -21960,7 +24538,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	//#endregion
 	//#region virtual:superworker-settings-section
-	var virtual_superworker_settings_section_default = "/* dsh-superworker · the panel's section inside DSH's own settings — the sheet that serves\n * `settings.tsx` (`SettingsSection`): one row per switch, and the\n * machine-layer row that borrows the current session's workspace. The section is drawn in DSH's\n * settings panel, a tree of its own, so its rules lead with the section's own root\n * (`.superworker-settings-page`) rather than the main page's class; the build hands this sheet out\n * as a module of its own for that slot and does **not** join it into the product's sheet, so this\n * file is the page's one source.\n *\n * The row shape is DSH's own: the name with one description line under it, the control at the right\n * end — 16px 0 padding, 24px gap, a 14/20 name and a 12/18 caption — so the page reads as a\n * continuation of the settings pages around it. Colours are DSH's own aliases only: the section\n * lives inside the settings panel, where those aliases always exist. */\n\n.superworker-settings-page {\n  display: flex;\n  flex-direction: column;\n  padding: 8px 0;\n  max-width: 760px;\n  font-family: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 24px;\n  padding: 16px 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-text {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-settings-title-line {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-tag {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-label {\n  font-size: 14px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-sub-label {\n  font-size: 13px;\n  line-height: 19px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-desc {\n  margin-top: 4px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The on / off control: a switch in DSH's own shape — the same track and thumb the settings\n * section's rows wear. The checked track is the theme's link ink, the one colour this panel uses\n * for \"in play\". */\n.superworker-settings-page .superworker-settings-switch {\n  flex: none;\n  display: inline-flex;\n  width: 36px;\n  height: 20px;\n  padding: 2px;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l3);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] {\n  background: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-swthumb {\n  width: 16px;\n  height: 16px;\n  border-radius: 50%;\n  corner-shape: round;\n  background: var(--dsw-alias-label-primary);\n  transition: transform 120ms ease;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] .superworker-settings-swthumb {\n  transform: translateX(16px);\n}\n\n.superworker-settings-page .superworker-settings-switch:disabled {\n  cursor: not-allowed;\n}\n\n/* A line of the section's own words under the row: the refusal, the unavailable namespace, the\n * sentence standing where no session is bridged. It is a reading, not a control. */\n.superworker-settings-page .superworker-settings-msg {\n  margin: 0;\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* The picker. Every view that offers a choice out of a list says it the same way, so the field is\n * one object: the engine's own arrow is painted over by a caret of ours (the native arrow ignores\n * the theme), and the field keeps its reading ink quiet — it is a control, not a reading. */\n.superworker-settings-page .superworker-settings-pick {\n  position: relative;\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n}\n\n.superworker-settings-page .superworker-settings-pick::after {\n  content: '\\25BE';\n  position: absolute;\n  right: 9px;\n  top: 50%;\n  transform: translateY(-50%);\n  font-size: 9px;\n  line-height: 1;\n  color: var(--dsw-alias-label-caption);\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-pick select {\n  appearance: none;\n  -webkit-appearance: none;\n  margin: 0;\n  padding: 5px 26px 5px 10px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-secondary);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  font: var(--dsw-font-xxs-12);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-pick select:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-pick select option {\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* A number box, at the standard control's height and radius. Digits go through the code face with\n * tabular figures, and the view that draws it sets its own width. */\n.superworker-settings-page .superworker-settings-numin {\n  flex: none;\n  width: 96px;\n  height: 34px;\n  padding: 0 12px;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-bg-layer-3);\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-md);\n}\n\n/* The line has never written this number: the box says so. It carries no digits, so it does not\n * wear the code face. */\n.superworker-settings-page .superworker-settings-numin.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* A whole-number box worn as a minus and a plus flanking it: the group is the box, so the face\n * (fill, hairline, corner) sits on the group and the word inside stands naked. 28px is the pick's\n * height and radius-xs its corner, so the stepped box and the picker beside it are one size. The\n * hands take no tab stop — the keyboard's road stays the box's own ↑/↓. */\n.superworker-settings-page .superworker-numstep {\n  flex: none;\n  display: inline-flex;\n  align-items: stretch;\n  height: 28px;\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  overflow: hidden;\n}\n\n.superworker-settings-page .superworker-numstep:hover {\n  background: var(--dsw-alias-bg-layer-3);\n}\n\n/* A hand: quiet ink at rest, the reading ink under the pointer, and the hairline between hand and\n * word so the three segments read as one object with joints. */\n.superworker-settings-page .superworker-numstep > button {\n  flex: none;\n  width: 26px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n  border: 0;\n  background: none;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-numstep > button:first-child {\n  border-right: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:last-child {\n  border-left: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-numstep > button:active {\n  background: var(--dsw-alias-interactive-bg-active);\n}\n\n.superworker-settings-page .superworker-numstep > button:disabled {\n  cursor: not-allowed;\n}\n\n/* The word takes its lane and nothing else: the group owns every pixel of the box's face, so the\n * word states the count's own type itself. The native spinner stays hidden under it — the hands\n * are this group's, and a second pair growing at the word's edge on hover would be two answers to\n * one press. */\n.superworker-settings-page .superworker-numword {\n  width: 52px;\n  height: auto;\n  padding: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: none;\n  border: 0;\n  border-radius: 0;\n  appearance: none;\n  -webkit-appearance: none;\n}\n\n.superworker-settings-page .superworker-numword::-webkit-inner-spin-button,\n.superworker-settings-page .superworker-numword::-webkit-outer-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.superworker-settings-page .superworker-numword.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-group {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open + .superworker-settings-group {\n  margin-top: 6px;\n}\n\n.superworker-settings-page .superworker-settings-adv-group {\n  appearance: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  width: calc(100% + 12px);\n  margin: 0 -6px;\n  padding: 8px 6px;\n  border: 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs) var(--dsw-radius-xs) 0 0;\n  background: transparent;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 16px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n  text-align: left;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-adv-group:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-adv-group {\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group-chevron {\n  flex: none;\n  color: var(--dsw-alias-label-tertiary);\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-group-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-group-body {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-plugin-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n/* The mark on an inspection whose shape is still moving: the section's one \"in play\" blue, framed\n * so it is met before the name it qualifies. The word is that blue read toward the reading ink —\n * the theme's link step alone is a 4.2:1 word on the light palette, and this one is 11px — and the\n * frame is the same ink as the word, so the box and its word are one colour rather than two. The\n * frame is 1px because a hue-carrying edge is never a hairline, and the ground is that blue at a\n * twelfth, enough to fill the frame and not enough to shout. */\n.superworker-settings-page .superworker-settings-plugin-tag {\n  font-size: 11px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  padding: 0 6px;\n  border-radius: var(--dsw-radius-xs);\n  white-space: nowrap;\n}\n\n.superworker-settings-page .superworker-settings-plugin-tag.is-updated {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);\n  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 68%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-sticky {\n  position: sticky;\n  top: 0;\n  z-index: 10;\n  padding: 8px 0;\n}\n\n.superworker-settings-page .superworker-settings-token-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 10px 14px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-token-label {\n  flex: none;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The token-footprint bar's rail: one track, one success→warn→error fill clipped to the reading,\n * and the level ticks — the same reading drawn on the config band and in the settings section, so\n * the two page roots take one declaration and cannot drift. The tick positions state the weight\n * table's level cutoffs (`shared/token-weights.ts`); the unit suite ties the sheet literals to\n * that table, so a moved cut turns red in both places at once. */\n.superworker-settings-page .superworker-settings-token-track {\n  position: relative;\n  flex: 1 1 auto;\n  height: 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l2);\n  overflow: hidden;\n  pointer-events: none;\n  user-select: none;\n}\n\n.superworker-settings-page .superworker-settings-token-fill {\n  position: absolute;\n  inset: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: linear-gradient(\n    90deg,\n    var(--dsw-alias-state-success-primary) 0%,\n    var(--dsw-alias-state-warn-primary) 55%,\n    var(--dsw-alias-state-error-primary) 100%\n  );\n  clip-path: inset(0 calc(100% - var(--superworker-token-pct, 45%)) 0 0 round 999px);\n  transition: clip-path 380ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n\n.superworker-settings-page .superworker-settings-token-ticks {\n  position: absolute;\n  inset: 0;\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-token-tick {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  width: 1px;\n  background: var(--dsw-alias-bg-layer-1);\n  opacity: 0.45;\n}\n\n.superworker-settings-page .superworker-settings-token-tick.is-t1 { left: 22%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t2 { left: 38%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t3 { left: 58%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t4 { left: 78%; }\n\n.superworker-settings-page .superworker-settings-token-level {\n  flex: none;\n  min-width: 34px;\n  text-align: right;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='1'] .superworker-settings-token-level,\n.superworker-settings-page .superworker-settings-token-bar[data-level='2'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 80%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='3'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 52%, var(--dsw-alias-state-success-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='4'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='5'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-adv-footer {\n  margin-top: 6px;\n  padding-top: 10px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n}\n\n.superworker-settings-page .superworker-settings-adv-note {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-reset {\n  appearance: none;\n  background: transparent;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  color: var(--dsw-alias-label-secondary);\n  padding: 4px 10px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-reset:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-reset:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mode-block {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mode-block .superworker-settings-row {\n  border-bottom: 0;\n}\n\n.superworker-settings-page .superworker-settings-mode-head {\n  padding-bottom: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-wrap {\n  padding-bottom: 16px;\n}\n\n.superworker-settings-page .superworker-settings-preset-cards {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-card {\n  appearance: none;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 12px 14px;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  transition: border-color 140ms ease, background 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-general {\n  --sp-c: var(--dsw-alias-state-success-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-code,\n.superworker-settings-page .superworker-settings-preset-card.is-custom {\n  --sp-c: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-preset-card:hover:not(:disabled),\n.superworker-settings-page .superworker-settings-preset-card:focus-visible:not(:disabled) {\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 8%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-picked {\n  border-width: 1px;\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 10%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-preset-badge {\n  flex: none;\n  display: grid;\n  place-items: center;\n  width: 24px;\n  height: 24px;\n  color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 12%, transparent);\n  border: 0.5px solid color-mix(in srgb, var(--sp-c) 30%, transparent);\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-preset-name {\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-desc {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-confirm-bar {\n  margin: 10px 0 0 0;\n  padding: 10px 12px;\n  border-radius: var(--dsw-radius-md);\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 35%, transparent);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-confirm-text {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n  flex: 1 1 240px;\n}\n\n.superworker-settings-page .superworker-settings-confirm-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-btn-primary {\n  appearance: none;\n  background: var(--dsw-alias-link);\n  color: var(--dsw-alias-label-primary);\n  border: 0;\n  border-radius: var(--dsw-radius-xs);\n  padding: 4px 12px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-modules {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-mod {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mod.is-gated .superworker-settings-mod-head {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-pending .superworker-settings-mod-head {\n  opacity: 0.62;\n}\n\n.superworker-settings-page .superworker-settings-mod-head {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 14px 6px;\n  margin: 0 -6px;\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable {\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn {\n  appearance: none;\n  flex: none;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn:disabled {\n  opacity: 0.3;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevron {\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-open .superworker-settings-mod-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-mod-chev-spacer {\n  width: 12px;\n  height: 12px;\n}\n\n.superworker-settings-page .superworker-settings-mod-right {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-mod-body {\n  margin: 0 0 14px 28px;\n  padding: 0;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  overflow: hidden;\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-cap {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 14px;\n  padding: 10px 12px;\n  background: var(--dsw-alias-bg-layer-2);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.superworker-settings-page .superworker-settings-cap-title {\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-cap-item {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-key {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-cap-tab {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 8px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 500;\n}\n\n.superworker-settings-page .superworker-settings-cap-skill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  font-family: var(--ds-font-family-code);\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-note {\n  padding: 8px 12px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-cap-note:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 10px 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-sub-row:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row.is-disabled {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-row-hint {\n  display: inline-flex;\n  align-items: flex-start;\n  gap: 5px;\n  margin-top: 2px;\n  font-size: 11.5px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-row-hint svg {\n  flex: none;\n  margin-top: 2px;\n}\n\n/* Pending is not gated: the control keeps focus and its last confirmed reading, but goes quieter\n * and shows the browser's progress cursor while its write settles. */\n.superworker-settings-page .superworker-settings-sub-row.is-pending {\n  opacity: 0.62;\n}\n\n.superworker-settings-page [aria-disabled='true'] {\n  cursor: progress;\n}\n\n.superworker-settings-page .superworker-settings-switch.is-pending,\n.superworker-settings-page .superworker-settings-reset.is-pending,\n.superworker-settings-page .superworker-settings-btn-primary.is-pending,\n.superworker-settings-page .superworker-settings-preset-card.is-pending {\n  opacity: 0.62;\n}\n\n/* 数字框的壳：fieldset 自带的框线和内边距摘掉，宽度只由里面那只定宽的计数框决定。`flex: none` 是这条\n * 规则的要点——壳里子项的宽度是写死的，壳一旦被当成可压缩的弹性项分走收缩量，收缩只落在壳的边框盒\n * 上，计数框就顶出壳外、越过整行的右缘（说明文字长的那行最先露出来）。让壳不参与收缩，收缩量全部归\n * 说明文字那一列，与右侧是下拉框的那些行右缘对齐。 */\n.superworker-settings-page .superworker-settings-gate {\n  flex: none;\n  border: 0;\n  padding: 0;\n  margin: 0;\n}\n\n/* A count row whose states are choices draws the pick and the stepped box as one control: the pick\n * names the states, the box states the count and stands dead under every other state — the\n * browser's own disabled semantics carry it, so the wrapper is a fieldset with its chrome reset,\n * dimmed like a gated row. */\n.superworker-settings-page .superworker-countmode {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-countmode-num {\n  display: inline-flex;\n  align-items: center;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-countmode-num[disabled] {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-roster-body {\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  padding: 12px;\n}\n\n.superworker-settings-page .superworker-roster-block {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-roster-item {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 8px 10px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  background: var(--dsw-alias-bg-layer-2);\n}\n\n.superworker-settings-page .superworker-roster-item-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-roster-id {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n  font-family: var(--ds-font-family-code);\n  overflow-wrap: anywhere;\n}\n\n.superworker-settings-page .superworker-roster-counter {\n  margin-left: auto;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-roster-counter.is-over,\n.superworker-settings-page .superworker-roster-error {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 88%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-roster-item-controls {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-roster-add-grid {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-roster-input {\n  flex: 1 1 auto;\n  min-width: 140px;\n  padding: 5px 8px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-family: inherit;\n  font-size: 12.5px;\n  line-height: 18px;\n}\n";
+	var virtual_superworker_settings_section_default = "/* dsh-superworker · the panel's section inside DSH's own settings — the sheet that serves\n * `settings.tsx` (`SettingsSection`): one row per switch, and the\n * machine-layer row that borrows the current session's workspace. The section is drawn in DSH's\n * settings panel, a tree of its own, so its rules lead with the section's own root\n * (`.superworker-settings-page`) rather than the main page's class; the build hands this sheet out\n * as a module of its own for that slot and does **not** join it into the product's sheet, so this\n * file is the page's one source.\n *\n * The row shape is DSH's own: the name with one description line under it, the control at the right\n * end — 16px 0 padding, 24px gap, a 14/20 name and a 12/18 caption — so the page reads as a\n * continuation of the settings pages around it. Colours are DSH's own aliases only: the section\n * lives inside the settings panel, where those aliases always exist. */\n\n.superworker-settings-page {\n  display: flex;\n  flex-direction: column;\n  padding: 8px 0;\n  max-width: 760px;\n  font-family: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 24px;\n  padding: 16px 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-text {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-settings-title-line {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-tag {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-label {\n  font-size: 14px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-sub-label {\n  font-size: 13px;\n  line-height: 19px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-desc {\n  margin-top: 4px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The on / off control: a switch in DSH's own shape — the same track and thumb the settings\n * section's rows wear. The checked track is the theme's link ink, the one colour this panel uses\n * for \"in play\". */\n.superworker-settings-page .superworker-settings-switch {\n  flex: none;\n  display: inline-flex;\n  width: 36px;\n  height: 20px;\n  padding: 2px;\n  border: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l3);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] {\n  background: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-swthumb {\n  width: 16px;\n  height: 16px;\n  border-radius: 50%;\n  corner-shape: round;\n  background: var(--dsw-alias-label-primary);\n  transition: transform 120ms ease;\n}\n\n.superworker-settings-page .superworker-settings-switch[aria-checked='true'] .superworker-settings-swthumb {\n  transform: translateX(16px);\n}\n\n.superworker-settings-page .superworker-settings-switch:disabled {\n  cursor: not-allowed;\n}\n\n/* A line of the section's own words under the row: the refusal, the unavailable namespace, the\n * sentence standing where no session is bridged. It is a reading, not a control. */\n.superworker-settings-page .superworker-settings-msg {\n  margin: 0;\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* The picker. Every view that offers a choice out of a list says it the same way, so the field is\n * one object: the engine's own arrow is painted over by a caret of ours (the native arrow ignores\n * the theme), and the field keeps its reading ink quiet — it is a control, not a reading. */\n.superworker-settings-page .superworker-settings-pick {\n  position: relative;\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n}\n\n.superworker-settings-page .superworker-settings-pick::after {\n  content: '\\25BE';\n  position: absolute;\n  right: 9px;\n  top: 50%;\n  transform: translateY(-50%);\n  font-size: 9px;\n  line-height: 1;\n  color: var(--dsw-alias-label-caption);\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-pick select {\n  appearance: none;\n  -webkit-appearance: none;\n  margin: 0;\n  padding: 5px 26px 5px 10px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-secondary);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  font: var(--dsw-font-xxs-12);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-pick select:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-pick select option {\n  background: var(--dsw-alias-bg-layer-2);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* The machine model row's picker: the same face the config page's model rows wear, claimed under\n   this tree's own root so the two surfaces cannot grow apart. */\n/* The model + thinking-effort picker: the trigger at the standard control's size — the pick's own\n * face, with the caret on a reserved lane so a long model name cuts inside the field instead of\n * pushing it — and the layer it opens, a menu on the shared material placed by the component's\n * own measure. The two standing rows, the back header over a drill, the search field and the rows\n * share this one shape across every surface that claims it. */\n.superworker-settings-page .superworker-mdlg {\n  position: relative;\n  flex: 0 1 auto;\n  display: inline-flex;\n  min-width: 0;\n  max-width: 100%;\n}\n\n.superworker-settings-page .superworker-mdlg-trigger {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  min-width: 0;\n  max-width: 100%;\n  height: 28px;\n  padding: 0 24px 0 10px;\n  font: var(--dsw-font-xxs-12);\n  color: var(--dsw-alias-label-secondary);\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  cursor: pointer;\n  text-align: left;\n}\n\n.superworker-settings-page .superworker-mdlg-trigger:hover,\n.superworker-settings-page .superworker-mdlg-trigger[aria-expanded='true'] {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-mdlg-trigger[aria-expanded='true'] {\n  box-shadow: 0 0 0 1px var(--dsw-alias-border-l3);\n}\n\n.superworker-settings-page .superworker-mdlg-trigger[aria-disabled='true'] {\n  cursor: progress;\n}\n\n.superworker-settings-page .superworker-mdlg-said {\n  min-width: 0;\n  overflow: hidden;\n  white-space: nowrap;\n  text-overflow: ellipsis;\n}\n\n.superworker-settings-page .superworker-mdlg-caret {\n  position: absolute;\n  right: 8px;\n  color: var(--dsw-alias-label-caption);\n  transition: transform 160ms ease;\n}\n\n.superworker-settings-page .superworker-mdlg-trigger[aria-expanded='true'] .superworker-mdlg-caret {\n  transform: rotate(-180deg);\n}\n\n/* The open layer: fixed to the viewport and portaled under the page root so card/inspector overflow\n * never clips it, stacked above sticky settings bars while inheriting scoped tokens. */\n.superworker-settings-page .superworker-mdlg-menu {\n  position: fixed;\n  z-index: 20;\n  display: flex;\n  flex-direction: column;\n  width: 264px;\n  overflow: hidden;\n  border-radius: var(--dsw-radius-sm);\n  background: var(--dsw-specific-menu);\n  backdrop-filter: var(--dsw-menu-backdrop-filter);\n  box-shadow: var(--dsw-elevation-prominent);\n}\n\n/* The page's own `[hidden]` rule lives under the panel's page class; a picker standing in another\n * tree (the settings section) states the fold itself, so the closed layer draws nothing there too. */\n.superworker-settings-page .superworker-mdlg-menu[hidden] {\n  display: none;\n}\n\n.superworker-settings-page .superworker-mdlg-backhead {\n  flex: none;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 42px;\n  padding: 0 10px;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-mdlg-back {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 26px;\n  height: 26px;\n  padding: 0;\n  color: var(--dsw-alias-label-tertiary);\n  background: transparent;\n  border: 0;\n  border-radius: var(--dsw-radius-xs);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-mdlg-back:hover {\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-mdlg-where {\n  min-width: 0;\n  overflow: hidden;\n  white-space: nowrap;\n  text-overflow: ellipsis;\n  font: var(--dsw-font-xxs-strong-12);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* The two standing rows: the row's word on the left, its state word on the right, and the\n   chevron that says the row opens a drill. */\n.superworker-settings-page .superworker-mdlg-entries {\n  flex: none;\n  display: flex;\n  flex-direction: column;\n  padding: 6px;\n}\n\n.superworker-settings-page .superworker-mdlg-entry {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  min-width: 0;\n  padding: 10px;\n  border: 0;\n  background: none;\n  border-radius: var(--dsw-radius-xs);\n  cursor: pointer;\n  text-align: left;\n}\n\n.superworker-settings-page .superworker-mdlg-entry:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-mdlg-entryname {\n  flex: none;\n  font: var(--dsw-font-xs-13);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-mdlg-state {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  white-space: nowrap;\n  text-overflow: ellipsis;\n  font: var(--dsw-font-xxs-12);\n  color: var(--dsw-alias-label-tertiary);\n  text-align: right;\n}\n\n.superworker-settings-page .superworker-mdlg-chev {\n  flex: none;\n  color: var(--dsw-alias-label-caption);\n}\n\n.superworker-settings-page .superworker-mdlg-entry[aria-disabled='true'] {\n  cursor: not-allowed;\n}\n\n.superworker-settings-page .superworker-mdlg-entry[aria-disabled='true'] .superworker-mdlg-state {\n  color: var(--dsw-alias-label-dimmed);\n}\n\n.superworker-settings-page .superworker-mdlg-find {\n  flex: none;\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  min-height: 42px;\n  margin: 0 10px;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n  color: var(--dsw-alias-label-caption);\n}\n\n.superworker-settings-page .superworker-mdlg-query {\n  flex: 1 1 auto;\n  min-width: 0;\n  padding: 0;\n  font: var(--dsw-font-xs-13);\n  color: var(--dsw-alias-label-primary);\n  background: transparent;\n  border: 0;\n  border-radius: 0;\n  outline: none;\n}\n\n.superworker-settings-page .superworker-mdlg-query:focus-visible {\n  outline: var(--dsw-focus-ring-width) solid var(--dsw-alias-state-business-primary);\n  outline-offset: -2px;\n}\n\n/* The level list is the walk's own focus stop (the model list's keys live in its search field),\n * so the ring follows the same shape the field wears. */\n.superworker-settings-page .superworker-mdlg-list:focus-visible {\n  outline: var(--dsw-focus-ring-width) solid var(--dsw-alias-state-business-primary);\n  outline-offset: -2px;\n}\n\n.superworker-settings-page .superworker-mdlg-query::placeholder {\n  color: var(--dsw-alias-label-caption);\n}\n\n.superworker-settings-page .superworker-mdlg-clear {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 26px;\n  height: 26px;\n  padding: 0;\n  color: var(--dsw-alias-label-tertiary);\n  background: transparent;\n  border: 0;\n  border-radius: var(--dsw-radius-xs);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-mdlg-clear:hover {\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-mdlg-list {\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 6px;\n  overflow-y: auto;\n  overscroll-behavior: contain;\n}\n\n.superworker-settings-page .superworker-mdlg-list:empty {\n  display: none;\n}\n\n.superworker-settings-page .superworker-mdlg-group {\n  padding: 8px 10px 4px;\n  font: var(--dsw-font-xxxs-11);\n  color: var(--dsw-alias-label-caption);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n/* One row: the name with the level beside it where there is one, the check on the row in force,\n   and the drill's chevron on a folded model. The walk's highlight and the pointer's hover share\n   the quiet fill; the picked row keeps its own tint under both. */\n.superworker-settings-page .superworker-mdlg-row {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 9px 10px;\n  border-radius: var(--dsw-radius-xs);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-mdlg-row.is-quiet .superworker-mdlg-name {\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-mdlg-row:hover,\n.superworker-settings-page .superworker-mdlg-row.is-hot {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-mdlg-row[aria-selected='true'] {\n  background: color-mix(in srgb, var(--superworker-state-business) 12%, transparent);\n}\n\n.superworker-settings-page .superworker-mdlg-row[aria-selected='true'] .superworker-mdlg-name {\n  color: var(--superworker-state-business);\n}\n\n.superworker-settings-page .superworker-mdlg-name {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  white-space: nowrap;\n  text-overflow: ellipsis;\n  font: var(--dsw-font-xxs-12);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-mdlg-tick {\n  flex: none;\n  color: var(--superworker-state-business);\n}\n\n.superworker-settings-page .superworker-mdlg-empty {\n  flex: none;\n  margin: 0;\n  padding: 12px 10px 14px;\n  font: var(--dsw-font-xxs-12);\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* A number box, at the standard control's height and radius. Digits go through the code face with\n * tabular figures, and the view that draws it sets its own width. */\n.superworker-settings-page .superworker-settings-numin {\n  flex: none;\n  width: 96px;\n  height: 34px;\n  padding: 0 12px;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-bg-layer-3);\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-md);\n}\n\n/* The line has never written this number: the box says so. It carries no digits, so it does not\n * wear the code face. */\n.superworker-settings-page .superworker-settings-numin.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n/* A whole-number box worn as a minus and a plus flanking it: the group is the box, so the face\n * (fill, hairline, corner) sits on the group and the word inside stands naked. 28px is the pick's\n * height and radius-xs its corner, so the stepped box and the picker beside it are one size. The\n * hands take no tab stop — the keyboard's road stays the box's own ↑/↓. */\n.superworker-settings-page .superworker-numstep {\n  flex: none;\n  display: inline-flex;\n  align-items: stretch;\n  height: 28px;\n  background: var(--dsw-alias-bg-layer-2);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  overflow: hidden;\n}\n\n.superworker-settings-page .superworker-numstep:hover {\n  background: var(--dsw-alias-bg-layer-3);\n}\n\n/* A hand: quiet ink at rest, the reading ink under the pointer, and the hairline between hand and\n * word so the three segments read as one object with joints. */\n.superworker-settings-page .superworker-numstep > button {\n  flex: none;\n  width: 26px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n  border: 0;\n  background: none;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-numstep > button:first-child {\n  border-right: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:last-child {\n  border-left: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-numstep > button:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-numstep > button:active {\n  background: var(--dsw-alias-interactive-bg-active);\n}\n\n.superworker-settings-page .superworker-numstep > button:disabled {\n  cursor: not-allowed;\n}\n\n/* The word takes its lane and nothing else: the group owns every pixel of the box's face, so the\n * word states the count's own type itself. The native spinner stays hidden under it — the hands\n * are this group's, and a second pair growing at the word's edge on hover would be two answers to\n * one press. */\n.superworker-settings-page .superworker-numword {\n  width: 52px;\n  height: auto;\n  padding: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 14px;\n  line-height: 1.5;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n  color: var(--dsw-alias-label-primary);\n  background: none;\n  border: 0;\n  border-radius: 0;\n  appearance: none;\n  -webkit-appearance: none;\n}\n\n.superworker-settings-page .superworker-numword::-webkit-inner-spin-button,\n.superworker-settings-page .superworker-numword::-webkit-outer-spin-button {\n  -webkit-appearance: none;\n  margin: 0;\n}\n\n.superworker-settings-page .superworker-numword.is-unset {\n  font-family: var(--dsw-font-family);\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-group {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open + .superworker-settings-group {\n  margin-top: 6px;\n}\n\n.superworker-settings-page .superworker-settings-adv-group {\n  appearance: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  width: calc(100% + 12px);\n  margin: 0 -6px;\n  padding: 8px 6px;\n  border: 0;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs) var(--dsw-radius-xs) 0 0;\n  background: transparent;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 16px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n  text-align: left;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-adv-group:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-adv-group {\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-group-chevron {\n  flex: none;\n  color: var(--dsw-alias-label-tertiary);\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-group.is-open .superworker-settings-group-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-group-body {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-plugin-meta {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n/* The mark on an inspection whose shape is still moving: the section's one \"in play\" blue, framed\n * so it is met before the name it qualifies. The word is that blue read toward the reading ink —\n * the theme's link step alone is a 4.2:1 word on the light palette, and this one is 11px — and the\n * frame is the same ink as the word, so the box and its word are one colour rather than two. The\n * frame is 1px because a hue-carrying edge is never a hairline, and the ground is that blue at a\n * twelfth, enough to fill the frame and not enough to shout. */\n.superworker-settings-page .superworker-settings-plugin-tag {\n  font-size: 11px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 78%, var(--dsw-alias-label-primary));\n  padding: 0 6px;\n  border-radius: var(--dsw-radius-xs);\n  white-space: nowrap;\n}\n\n.superworker-settings-page .superworker-settings-plugin-tag.is-updated {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 78%, var(--dsw-alias-label-primary));\n  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);\n  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 68%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-sticky {\n  position: sticky;\n  top: 0;\n  z-index: 10;\n  padding: 8px 0;\n}\n\n.superworker-settings-page .superworker-settings-token-bar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 10px 14px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-token-label {\n  flex: none;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n/* The token-footprint bar's rail: one track, one success→warn→error fill clipped to the reading,\n * and the level ticks — the same reading drawn on the config band and in the settings section, so\n * the two page roots take one declaration and cannot drift. The tick positions state the weight\n * table's level cutoffs (`shared/token-weights.ts`); the unit suite ties the sheet literals to\n * that table, so a moved cut turns red in both places at once. */\n.superworker-settings-page .superworker-settings-token-track {\n  position: relative;\n  flex: 1 1 auto;\n  height: 7px;\n  border-radius: 999px;\n  corner-shape: round;\n  background: var(--dsw-alias-border-l2);\n  overflow: hidden;\n  pointer-events: none;\n  user-select: none;\n}\n\n.superworker-settings-page .superworker-settings-token-fill {\n  position: absolute;\n  inset: 0;\n  border-radius: 999px;\n  corner-shape: round;\n  background: linear-gradient(\n    90deg,\n    var(--dsw-alias-state-success-primary) 0%,\n    var(--dsw-alias-state-warn-primary) 55%,\n    var(--dsw-alias-state-error-primary) 100%\n  );\n  clip-path: inset(0 calc(100% - var(--superworker-token-pct, 45%)) 0 0 round 999px);\n  transition: clip-path 380ms cubic-bezier(0.16, 1, 0.3, 1);\n}\n\n.superworker-settings-page .superworker-settings-token-ticks {\n  position: absolute;\n  inset: 0;\n  pointer-events: none;\n}\n\n.superworker-settings-page .superworker-settings-token-tick {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  width: 1px;\n  background: var(--dsw-alias-bg-layer-1);\n  opacity: 0.45;\n}\n\n.superworker-settings-page .superworker-settings-token-tick.is-t1 { left: 22%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t2 { left: 38%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t3 { left: 58%; }\n.superworker-settings-page .superworker-settings-token-tick.is-t4 { left: 78%; }\n\n.superworker-settings-page .superworker-settings-token-level {\n  flex: none;\n  min-width: 34px;\n  text-align: right;\n  font-size: 12.5px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='1'] .superworker-settings-token-level,\n.superworker-settings-page .superworker-settings-token-bar[data-level='2'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 80%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='3'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 52%, var(--dsw-alias-state-success-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='4'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-token-bar[data-level='5'] .superworker-settings-token-level {\n  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-adv-footer {\n  margin-top: 6px;\n  padding-top: 10px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n}\n\n.superworker-settings-page .superworker-settings-adv-note {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-reset {\n  appearance: none;\n  background: transparent;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  color: var(--dsw-alias-label-secondary);\n  padding: 4px 10px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-reset:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-reset:disabled {\n  opacity: 0.35;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mode-block {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mode-block .superworker-settings-row {\n  border-bottom: 0;\n}\n\n.superworker-settings-page .superworker-settings-mode-head {\n  padding-bottom: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-wrap {\n  padding-bottom: 16px;\n}\n\n.superworker-settings-page .superworker-settings-preset-cards {\n  display: grid;\n  grid-auto-flow: column;\n  grid-auto-columns: minmax(0, 1fr);\n  gap: 10px;\n}\n\n.superworker-settings-page .superworker-settings-preset-card {\n  appearance: none;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 12px 14px;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  transition: border-color 140ms ease, background 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-general {\n  --sp-c: var(--dsw-alias-state-success-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-code,\n.superworker-settings-page .superworker-settings-preset-card.is-custom {\n  --sp-c: var(--dsw-alias-link);\n}\n\n.superworker-settings-page .superworker-settings-preset-card:hover:not(:disabled),\n.superworker-settings-page .superworker-settings-preset-card:focus-visible:not(:disabled) {\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 8%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-card.is-picked {\n  border-width: 1px;\n  border-color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 10%, var(--dsw-alias-bg-layer-1));\n}\n\n.superworker-settings-page .superworker-settings-preset-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-preset-badge {\n  flex: none;\n  display: grid;\n  place-items: center;\n  width: 24px;\n  height: 24px;\n  color: var(--sp-c);\n  background: color-mix(in srgb, var(--sp-c) 12%, transparent);\n  border: 0.5px solid color-mix(in srgb, var(--sp-c) 30%, transparent);\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-preset-name {\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-preset-desc {\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-confirm-bar {\n  margin: 10px 0 0 0;\n  padding: 10px 12px;\n  border-radius: var(--dsw-radius-md);\n  background: color-mix(in srgb, var(--dsw-alias-link) 8%, transparent);\n  border: 1px solid color-mix(in srgb, var(--dsw-alias-link) 35%, transparent);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-settings-confirm-text {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n  flex: 1 1 240px;\n}\n\n.superworker-settings-page .superworker-settings-confirm-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  flex: none;\n}\n\n.superworker-settings-page .superworker-settings-btn-primary {\n  appearance: none;\n  background: var(--dsw-alias-link);\n  color: var(--dsw-alias-label-primary);\n  border: 0;\n  border-radius: var(--dsw-radius-xs);\n  padding: 4px 12px;\n  font-family: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-modules {\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-mod {\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-mod.is-gated .superworker-settings-mod-head {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-pending .superworker-settings-mod-head {\n  opacity: 0.62;\n}\n\n.superworker-settings-page .superworker-settings-mod-head {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 14px 6px;\n  margin: 0 -6px;\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable {\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-head.is-clickable:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn {\n  appearance: none;\n  flex: none;\n  width: 20px;\n  height: 20px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevbtn:disabled {\n  opacity: 0.3;\n  cursor: default;\n}\n\n.superworker-settings-page .superworker-settings-mod-chevron {\n  transition: transform 140ms ease;\n}\n\n.superworker-settings-page .superworker-settings-mod.is-open .superworker-settings-mod-chevron {\n  transform: rotate(90deg);\n}\n\n.superworker-settings-page .superworker-settings-mod-chev-spacer {\n  width: 12px;\n  height: 12px;\n}\n\n.superworker-settings-page .superworker-settings-mod-right {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-settings-mod-body {\n  margin: 0 0 14px 28px;\n  padding: 0;\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-md);\n  overflow: hidden;\n  display: flex;\n  flex-direction: column;\n}\n\n.superworker-settings-page .superworker-settings-cap {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px 14px;\n  padding: 10px 12px;\n  background: var(--dsw-alias-bg-layer-2);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.superworker-settings-page .superworker-settings-cap-title {\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.superworker-settings-page .superworker-settings-cap-item {\n  display: inline-flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-key {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-settings-cap-tab {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 8px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-weight: 500;\n}\n\n.superworker-settings-page .superworker-settings-cap-skill {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: var(--dsw-radius-xs);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-layer-1);\n  font-family: var(--ds-font-family-code);\n  font-size: 11.5px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.superworker-settings-page .superworker-settings-cap-note {\n  padding: 8px 12px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.superworker-settings-page .superworker-settings-cap-note:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 20px;\n  padding: 10px 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n/* Keep the label column readable on both wide and narrow settings rows when model names are long. */\n.superworker-settings-page .superworker-settings-sub-row .superworker-mdlg {\n  flex: 0 1 auto;\n  max-width: min(240px, 55%);\n}\n\n.superworker-settings-page .superworker-settings-model-input {\n  box-sizing: border-box;\n  flex: 0 1 220px;\n  min-width: 0;\n  max-width: min(240px, 55%);\n  height: 28px;\n  padding: 0 10px;\n  font: var(--dsw-font-xxs-12);\n  color: var(--dsw-alias-label-primary);\n  background: var(--dsw-alias-bg-layer-1);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n}\n\n.superworker-settings-page .superworker-settings-model-input::placeholder {\n  color: var(--dsw-alias-label-dimmed);\n}\n\n.superworker-settings-page .superworker-settings-sub-row:first-child {\n  border-top: 0;\n}\n\n.superworker-settings-page .superworker-settings-sub-row.is-disabled {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-settings-row-hint {\n  display: inline-flex;\n  align-items: flex-start;\n  gap: 5px;\n  margin-top: 2px;\n  font-size: 11.5px;\n  line-height: 16px;\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 84%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-settings-row-hint svg {\n  flex: none;\n  margin-top: 2px;\n}\n\n/* Pending is not gated: the control keeps focus and its last confirmed reading, but goes quieter\n * and shows the browser's progress cursor while its write settles. */\n.superworker-settings-page .superworker-settings-sub-row.is-pending {\n  opacity: 0.62;\n}\n\n.superworker-settings-page [aria-disabled='true'] {\n  cursor: progress;\n}\n\n.superworker-settings-page .superworker-settings-switch.is-pending,\n.superworker-settings-page .superworker-settings-reset.is-pending,\n.superworker-settings-page .superworker-settings-btn-primary.is-pending,\n.superworker-settings-page .superworker-settings-preset-card.is-pending {\n  opacity: 0.62;\n}\n\n/* 数字框的壳：fieldset 自带的框线和内边距摘掉，宽度只由里面那只定宽的计数框决定。`flex: none` 是这条\n * 规则的要点——壳里子项的宽度是写死的，壳一旦被当成可压缩的弹性项分走收缩量，收缩只落在壳的边框盒\n * 上，计数框就顶出壳外、越过整行的右缘（说明文字长的那行最先露出来）。让壳不参与收缩，收缩量全部归\n * 说明文字那一列，与右侧是下拉框的那些行右缘对齐。 */\n.superworker-settings-page .superworker-settings-gate {\n  flex: none;\n  border: 0;\n  padding: 0;\n  margin: 0;\n}\n\n/* A count row whose states are choices draws the pick and the stepped box as one control: the pick\n * names the states, the box states the count and stands dead under every other state — the\n * browser's own disabled semantics carry it, so the wrapper is a fieldset with its chrome reset,\n * dimmed like a gated row. */\n.superworker-settings-page .superworker-countmode {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-countmode-num {\n  display: inline-flex;\n  align-items: center;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  min-width: 0;\n}\n\n.superworker-settings-page .superworker-countmode-num[disabled] {\n  opacity: 0.48;\n}\n\n.superworker-settings-page .superworker-roster-body {\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  padding: 12px;\n}\n\n.superworker-settings-page .superworker-roster-block {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-roster-item {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 8px 10px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  background: var(--dsw-alias-bg-layer-2);\n}\n\n.superworker-settings-page .superworker-roster-item-head {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-roster-id {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n  font-family: var(--ds-font-family-code);\n  overflow-wrap: anywhere;\n}\n\n.superworker-settings-page .superworker-roster-counter {\n  margin-left: auto;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.superworker-settings-page .superworker-roster-counter.is-over,\n.superworker-settings-page .superworker-roster-error {\n  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 88%, var(--dsw-alias-label-primary));\n}\n\n.superworker-settings-page .superworker-roster-item-controls {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.superworker-settings-page .superworker-roster-add-grid {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-wrap: wrap;\n}\n\n.superworker-settings-page .superworker-roster-input {\n  flex: 1 1 auto;\n  min-width: 140px;\n  padding: 5px 8px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  border-radius: var(--dsw-radius-xs);\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n  font-family: inherit;\n  font-size: 12.5px;\n  line-height: 18px;\n}\n";
 	//#endregion
 	//#region src/client/shared/style-tags.ts
 	const SETTINGS_STYLE_ID = "dsh-superworker-settings-style";
@@ -22629,9 +25207,9 @@ var SuperworkerUI = (function(exports) {
 				if (port === void 0 || !connected) return;
 				run([`g:${key}`], () => port.setGlobalConfig(sessionId, "", key, value));
 			},
-			unset: (key) => {
+			unset: (key, host) => {
 				if (port === void 0 || !connected) return;
-				run([`g:${key}`], () => port.unsetGlobalConfig(sessionId, "", key));
+				run([`g:${key}`], () => port.unsetGlobalConfig(sessionId, "", key, host));
 			},
 			applyPreset: (preset) => {
 				if (port === void 0 || !connected) return;
@@ -22806,7 +25384,7 @@ var SuperworkerUI = (function(exports) {
 			headClass: "superworker-settings-mod-head",
 			chevronClass: "superworker-settings-mod-chevbtn",
 			bodyClass: "superworker-settings-mod-body",
-			chevronFace: (canExpand) => canExpand ? import_react.createElement(ChevronMark, { className: "superworker-settings-mod-chevron" }) : import_react.createElement("span", { className: "superworker-settings-mod-chev-spacer" }),
+			chevronFace: (canExpand) => canExpand ? import_react.createElement(ChevronMark$1, { className: "superworker-settings-mod-chevron" }) : import_react.createElement("span", { className: "superworker-settings-mod-chev-spacer" }),
 			canExpand: props.canExpand,
 			hasBody,
 			cardState,
@@ -22832,7 +25410,7 @@ var SuperworkerUI = (function(exports) {
 			"aria-expanded": open,
 			"aria-controls": bodyId,
 			onClick: () => setOpen((was) => !was)
-		}, import_react.createElement("span", { className: "superworker-settings-group-title" }, props.title), import_react.createElement(ChevronMark, { className: "superworker-settings-group-chevron" })), open ? import_react.createElement("div", {
+		}, import_react.createElement("span", { className: "superworker-settings-group-title" }, props.title), import_react.createElement(ChevronMark$1, { className: "superworker-settings-group-chevron" })), open ? import_react.createElement("div", {
 			className: "superworker-settings-group-body",
 			id: bodyId
 		}, props.children) : null);
@@ -23004,7 +25582,13 @@ var SuperworkerUI = (function(exports) {
 			capability: { skills: [ROUTE_SKILL, CONDUCT_SKILL] },
 			canExpand: true,
 			rightControl: import_react.createElement("span", { className: "superworker-settings-tag" }, t("settings.core.badge"))
-		}, CORE_KNOB_ROWS.map((spec) => import_react.createElement(import_react.Fragment, { key: spec.key }, knobRowOf(spec, spec.waitsForNonZero !== void 0 && configText(entries[spec.waitsForNonZero]) === "0")))), import_react.createElement(CollapsibleModule, {
+		}, import_react.createElement(MachineModelRow, {
+			entry: entries["model"],
+			routes: props.routes,
+			host: props.host ?? "dsh",
+			pending: props.machine.pending.has("g:model"),
+			write: (value) => value === null ? props.machine.unset("model", props.host ?? "dsh") : props.machine.write("model", value)
+		}), CORE_KNOB_ROWS.map((spec) => import_react.createElement(import_react.Fragment, { key: spec.key }, knobRowOf(spec, spec.waitsForNonZero !== void 0 && configText(entries[spec.waitsForNonZero]) === "0")))), import_react.createElement(CollapsibleModule, {
 			id: "instruction",
 			title: t("settings.plugin.instruction.name"),
 			desc: t("settings.plugin.instruction.desc"),
@@ -23088,6 +25672,91 @@ var SuperworkerUI = (function(exports) {
 				props.machine.resetAll();
 			}
 		}, t("settings.reset.confirm.apply")))) : null);
+	}
+	function MachineModelRow(props) {
+		const t = useT();
+		const entry = props.entry;
+		if (entry === void 0) return null;
+		const overridden = sourceOfHost(entry, props.host, props.host) === "global";
+		const descId = "superworker-settings-model-desc";
+		return import_react.createElement(SubRow, {
+			label: t("settings.model.name"),
+			desc: t("settings.model.desc"),
+			descId,
+			pending: props.pending,
+			control: props.routes.length > 0 ? import_react.createElement(ModelPicker, {
+				label: t("settings.model.name"),
+				describedBy: descId,
+				rowKey: "model",
+				idBase: "superworker-settings-model",
+				entry,
+				routes: props.routes,
+				host: props.host,
+				localHost: props.host,
+				scope: "project",
+				pending: props.pending,
+				overridden,
+				write: (_key, value) => props.write(value),
+				emptyWord: "config.model.follow-host"
+			}) : import_react.createElement(MachineModelText, {
+				label: t("settings.model.name"),
+				describedBy: descId,
+				entry,
+				host: props.host,
+				pending: props.pending,
+				overridden,
+				write: props.write
+			})
+		});
+	}
+	function MachineModelText(props) {
+		const held = routeOfHost(props.entry, props.host, props.host);
+		const [draft, setDraft] = import_react.useState(null);
+		const draftRef = import_react.useRef(null);
+		const composingRef = import_react.useRef(false);
+		import_react.useEffect(() => {
+			draftRef.current = null;
+			setDraft(null);
+		}, [held]);
+		const commit = () => {
+			const current = draftRef.current;
+			draftRef.current = null;
+			setDraft(null);
+			if (props.pending || current === null) return;
+			const next = current.trim();
+			if (next === held) return;
+			if (next.length === 0) {
+				if (props.overridden) props.write(null);
+				return;
+			}
+			props.write(withRouteOfHost(props.host, next));
+		};
+		return import_react.createElement("input", {
+			type: "text",
+			className: "superworker-settings-model-input",
+			"aria-label": props.label,
+			"aria-describedby": props.describedBy,
+			"aria-disabled": props.pending ? true : void 0,
+			"aria-busy": props.pending ? true : void 0,
+			value: draft ?? held,
+			placeholder: props.host,
+			onCompositionStart: () => {
+				composingRef.current = true;
+			},
+			onCompositionEnd: () => {
+				composingRef.current = false;
+			},
+			onChange: (event) => {
+				draftRef.current = event.target.value;
+				setDraft(event.target.value);
+			},
+			onBlur: commit,
+			onKeyDown: (event) => {
+				if (event.key !== "Enter") return;
+				if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+				commit();
+			}
+		});
 	}
 	//#endregion
 	//#region src/client/views/settings-prefs.tsx
@@ -23184,6 +25853,7 @@ var SuperworkerUI = (function(exports) {
 		const machine = useMachineLayer(props.port);
 		const machineReady = machine.connected && machine.load?.phase === "ok" && machine.load.reading.ok;
 		const machineEntries = machine.load?.phase === "ok" && machine.load.reading.ok ? machine.load.reading.entries : {};
+		const machineRoutes = machine.load?.phase === "ok" && machine.load.reading.ok ? machine.load.reading.routes ?? [] : [];
 		const mapStylePending = pref.pending(PANEL_PREF_FIELDS.mapStyle);
 		const disabledPluginsPending = pref.pending(PANEL_PREF_FIELDS.disabledPlugins);
 		const inboundDoorPending = pref.pending(PANEL_PREF_FIELDS.inboundDoor);
@@ -23199,6 +25869,7 @@ var SuperworkerUI = (function(exports) {
 		})) : null, import_react.createElement(ModulesTree, {
 			port: props.port,
 			host: props.host,
+			routes: machineRoutes,
 			mapStyle: prefs.mapStyle,
 			mapStylePending,
 			disabledPlugins: prefs.disabledPlugins,
@@ -23573,7 +26244,7 @@ var SuperworkerUI = (function(exports) {
 			headClass: "superworker-cfgmod-head",
 			chevronClass: "superworker-cfgmod-chevbtn",
 			bodyClass: "superworker-cfgmod-body",
-			chevronFace: () => import_react.createElement(ChevronMark, { className: "superworker-cfgmod-chevron" }),
+			chevronFace: () => import_react.createElement(ChevronMark$1, { className: "superworker-cfgmod-chevron" }),
 			chevronLabel: t("config.line.overridden-nodes"),
 			canExpand: true,
 			hasBody: true,
@@ -23838,6 +26509,36 @@ var SuperworkerUI = (function(exports) {
 			disabled: props.busy,
 			onClick: props.onConsult
 		}, props.notice.link)));
+	}
+	//#endregion
+	//#region src/client/views/launch-corner.tsx
+	function LaunchCorner(props) {
+		const [open, setOpen] = import_react.useState(false);
+		const root = import_react.useRef(null);
+		const close = import_react.useCallback(() => setOpen(false), []);
+		useDismiss(open, import_react.useCallback((target) => target instanceof Node && root.current?.contains(target) === true, []), close, { escape: false });
+		return import_react.createElement("div", {
+			ref: root,
+			className: `superworker-ofab${open ? " is-open" : ""}`
+		}, props.children(close, open), import_react.createElement("button", {
+			type: "button",
+			className: "superworker-ofab-pin",
+			"aria-label": props.pinLabel,
+			"aria-expanded": open,
+			disabled: props.pinDisabled === true,
+			onClick: () => setOpen((value) => !value)
+		}, import_react.createElement("svg", {
+			viewBox: "0 0 12 12",
+			width: "14",
+			height: "14",
+			"aria-hidden": "true"
+		}, import_react.createElement("path", {
+			d: "M6 3.1v5.8M3.1 6h5.8",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.4",
+			strokeLinecap: "round"
+		}))));
 	}
 	//#endregion
 	//#region src/client/views/notes.tsx
@@ -24503,6 +27204,13 @@ var SuperworkerUI = (function(exports) {
 	const NO_CLAIMS = Object.freeze({});
 	const NO_TICKETS = Object.freeze({});
 	const NO_NODE_CONFIGS = new Set();
+	function cockpitKindOf(input) {
+		if (input.noRecord) return "uninit";
+		if (input.inFlight) return null;
+		if (input.readyCount > 0) return "ready";
+		if (!input.runnable && input.finished) return "done";
+		return null;
+	}
 	function useFrameChannel(options) {
 		const { port, sessionId, workspaceRoot, pickedNone, tab } = options;
 		const [load, setLoad] = import_react.useState({ phase: "loading" });
@@ -24668,6 +27376,33 @@ var SuperworkerUI = (function(exports) {
 			project,
 			notes
 		]);
+		const ready = import_react.useMemo(() => project === null ? [] : readReadyCycles(project), [project]);
+		const lastDone = import_react.useMemo(() => project === null ? null : readLastDone(project), [project]);
+		const finishedNodes = import_react.useMemo(() => {
+			if (lastDone === null || project === null) return null;
+			const cycle = project.cycles.find((one) => one.id === lastDone.cycleId);
+			if (cycle === void 0) return null;
+			const ids = new Set(cycle.path.filter((step) => step.result === "completed" && step.node !== void 0).map((step) => step.node));
+			return ids.size > 0 ? ids.size : null;
+		}, [project, lastDone]);
+		const inFlight = import_react.useMemo(() => project !== null && project.cycles.some((one) => one.state === "running" || one.state === "waiting"), [project]);
+		const retry = import_react.useMemo(() => {
+			const main = overview === null ? null : overview.main;
+			if (main === null || main.alert !== true) return null;
+			const node = judgement === void 0 ? void 0 : judgement.nodeOf[main.id];
+			if (node === void 0 || project === null) return null;
+			const reading = project.nodeById[node];
+			if (reading === void 0) return null;
+			const cycle = dispatchCycleOf(reading);
+			return cycle === null ? null : {
+				cycle,
+				node
+			};
+		}, [
+			overview,
+			judgement,
+			project
+		]);
 		const watchIds = import_react.useMemo(() => {
 			const out = new Set();
 			const main = overview?.main?.id;
@@ -24707,6 +27442,11 @@ var SuperworkerUI = (function(exports) {
 			stranded,
 			relayFaults,
 			nodeConfigs,
+			ready,
+			lastDone,
+			finishedNodes,
+			inFlight,
+			retry,
 			notes,
 			birthplaces,
 			setPickedLeg,
@@ -25527,11 +28267,16 @@ var SuperworkerUI = (function(exports) {
 		openPlugins: () => void 0
 	};
 	const NO_SESSIONS = new Set();
+	const NO_STATUS = {
+		readingReady: false,
+		rows: new Map()
+	};
+	const subscribeNone = () => () => void 0;
 	const CONSULT_HANDS = [
 		"consultMigration",
 		"consultRoute",
-		"consultConduct",
-		"consultUnassigned"
+		"consultUnassigned",
+		"consultInit"
 	];
 	function SuperworkerPanel(props) {
 		const { port, sessionId, openSession, knownSessions } = props;
@@ -25572,7 +28317,7 @@ var SuperworkerUI = (function(exports) {
 		const [closedSparks, pickClosedSparks] = useRememberedView("closedSparks", viewMemory.closedSparks);
 		const [archived, pickArchived] = useRememberedView("archived", viewMemory.archived);
 		const [cfgWidth, setCfgWidth] = import_react.useState(viewMemory.configWidth);
-		const { load, reading, pageSpace, project, overview, stage, stranded, relayFaults, nodeConfigs, notes, birthplaces, setPickedLeg, now, refresh } = useFrameChannel({
+		const { load, reading, pageSpace, project, overview, stage, stranded, relayFaults, nodeConfigs, ready, lastDone, finishedNodes, inFlight, retry, notes, birthplaces, setPickedLeg, now, refresh } = useFrameChannel({
 			port,
 			sessionId,
 			workspaceRoot,
@@ -25646,6 +28391,37 @@ var SuperworkerUI = (function(exports) {
 			}, () => void 0);
 			writeToNote(() => opened, { note: (next) => setNote(next) }).finally(() => setConsulting(false));
 		}, [consulting, openSession]);
+		const [launching, setLaunching] = import_react.useState(null);
+		const launchCycle = import_react.useCallback((cycle) => {
+			if (launching !== null) return;
+			setLaunching(cycle);
+			onWrite(() => port.advanceCycle(sessionId ?? "", workspaceRoot, cycle)).finally(() => {
+				setLaunching((held) => held === cycle ? null : held);
+			});
+		}, [
+			launching,
+			onWrite,
+			port,
+			sessionId,
+			workspaceRoot
+		]);
+		const [retrying, setRetrying] = import_react.useState(null);
+		const pressRetry = import_react.useCallback(() => {
+			const target = retry;
+			if (target === null || retrying !== null) return;
+			setRetrying(target.node);
+			onWrite(() => port.retryNode(sessionId ?? "", workspaceRoot, target.cycle, target.node)).finally(() => {
+				setRetrying((held) => held === target.node ? null : held);
+			});
+		}, [
+			retry,
+			retrying,
+			onWrite,
+			port,
+			sessionId,
+			workspaceRoot
+		]);
+		const [switchBeat, setSwitchBeat] = import_react.useState(0);
 		const consulters = import_react.useMemo(() => {
 			const hands = {};
 			for (const hand of CONSULT_HANDS) hands[hand] = () => consult(() => port[hand](sessionId ?? "", workspaceRoot));
@@ -25658,8 +28434,8 @@ var SuperworkerUI = (function(exports) {
 		]);
 		const consultMigration = consulters.consultMigration;
 		const consultRoute = consulters.consultRoute;
-		const consultConduct = consulters.consultConduct;
 		const consultUnassigned = consulters.consultUnassigned;
+		const consultInit = consulters.consultInit;
 		const runnable = stage.runnable;
 		const prefNote = import_react.useRef(null);
 		const keep = import_react.useCallback((field, value) => {
@@ -25751,6 +28527,58 @@ var SuperworkerUI = (function(exports) {
 				inspect: true
 			});
 		}, [openOnMap]);
+		const lastDoneFoot = lastDone === null ? void 0 : import_react.createElement(LastDoneLink, {
+			label: t("overview.lastdone.label"),
+			name: lastDoneName(lastDone),
+			aria: t("overview.lastdone.aria"),
+			onPress: () => {
+				const session = lastDone.lastNodeSessionId;
+				if (session !== void 0 && openSession !== void 0 && (knownSessions ?? NO_SESSIONS).has(session)) openSession(session);
+				else openTopology(lastDone.cycleId);
+			}
+		});
+		const statusSource = props.sessionStatus;
+		const statusSnapshot = import_react.useSyncExternalStore(statusSource?.subscribe ?? subscribeNone, statusSource?.getSnapshot ?? (() => NO_STATUS), statusSource?.getSnapshot ?? (() => NO_STATUS));
+		const celebrationGate = import_react.useMemo(() => createCelebrationGate(pageSpace), [pageSpace]);
+		const [celebrationRead, setCelebrationRead] = import_react.useState(0);
+		const celebration = import_react.useMemo(() => {
+			if (lastDone === null) return null;
+			const facts = factsOfLastDone(lastDone);
+			const verdict = celebrationGate.judge({
+				facts,
+				...statusSource !== void 0 ? { status: statusSnapshot } : {},
+				knownSessions: knownSessions ?? NO_SESSIONS,
+				baselineAt: celebrationGate.baselineAt
+			});
+			return verdict.celebrate ? {
+				...verdict,
+				cycleId: lastDone.cycleId
+			} : null;
+		}, [
+			celebrationGate,
+			lastDone,
+			statusSource,
+			statusSnapshot,
+			knownSessions,
+			celebrationRead
+		]);
+		const acknowledgeFinish = import_react.useCallback((open) => {
+			if (celebration === null) return;
+			celebrationGate.mark(celebration.key);
+			setCelebrationRead((beat) => beat + 1);
+			if (statusSource?.mark !== void 0 && statusSnapshot.readingReady) statusSource.mark(celebration.sessionId, false);
+			if (!open) return;
+			if (openSession !== void 0 && (knownSessions ?? NO_SESSIONS).has(celebration.sessionId)) openSession(celebration.sessionId);
+			else openTopology(celebration.cycleId);
+		}, [
+			celebration,
+			celebrationGate,
+			statusSource,
+			statusSnapshot,
+			knownSessions,
+			openSession,
+			openTopology
+		]);
 		const configNodes = import_react.useMemo(() => project === null ? [] : project.nodes.map((node) => ({
 			id: node.id,
 			...node.title !== void 0 ? { title: node.title } : {},
@@ -25770,6 +28598,34 @@ var SuperworkerUI = (function(exports) {
 		]);
 		const noRecord = reading !== null && reading.state === "uninitialized";
 		const nothing = pickedNone ? t("panel.ungrouped-empty") : load.phase === "no-session" ? t("panel.no-session") : load.phase === "failed" ? failureWord(t, load.failure) : noRecord ? t("panel.no-record") : reading !== null && everySourceIs(reading, "unusable") ? t("panel.unreadable") : null;
+		const cockpitKind = import_react.useMemo(() => cockpitKindOf({
+			noRecord,
+			inFlight,
+			readyCount: ready.length,
+			runnable,
+			finished: lastDone !== null
+		}), [
+			noRecord,
+			inFlight,
+			ready.length,
+			runnable,
+			lastDone
+		]);
+		const [featured, setFeatured] = import_react.useState(null);
+		import_react.useEffect(() => {
+			setFeatured(null);
+		}, [pageSpace]);
+		const featuredId = import_react.useMemo(() => {
+			if (cockpitKind !== "ready") return null;
+			const first = ready[0];
+			if (first === void 0) return null;
+			return featured !== null && ready.some((one) => one.id === featured) ? featured : first.id;
+		}, [
+			cockpitKind,
+			ready,
+			featured
+		]);
+		const featuredPlan = import_react.useMemo(() => featuredId === null ? void 0 : ready.find((one) => one.id === featuredId), [ready, featuredId]);
 		const legacy = reading !== null ? legacyNoticeWords(t, reading) : null;
 		const configAlone = props.includeGlobalSettings === true && effectiveTab === "config" && nothing !== null;
 		const configPane = import_react.createElement(ConfigPane, {
@@ -25810,17 +28666,15 @@ var SuperworkerUI = (function(exports) {
 			return () => watcher.disconnect();
 		}, []);
 		const mapPage = nothing === null && legacy === null && effectiveTab === "nodes" && nodeMode === "map" && !noNodes;
+		const cockpitSurface = noRecord && !configAlone || effectiveTab === "overview" && (cockpitKind !== null || celebration !== null);
 		return import_react.createElement("div", {
-			className: `superworker-page${mapPage ? " is-map" : ""}`,
+			className: `superworker-page${mapPage ? " is-map" : ""}${cockpitSurface ? " is-cockpit" : ""}`,
 			ref: pageBox
-		}, import_react.createElement("header", { className: "superworker-head" }, import_react.createElement("div", { className: "superworker-head-left" }, import_react.createElement("div", { className: "superworker-head-top" }, import_react.createElement("span", { className: "superworker-brand" }, t("brand.mark")), items.length === 0 ? null : import_react.createElement("span", { className: "superworker-pick" }, import_react.createElement("select", {
-			"aria-label": t("workspace.aria"),
-			value: chosen?.workspaceId ?? "",
-			onChange: (event) => setPickedSpace(event.target.value.length === 0 ? null : event.target.value)
-		}, items.map((item) => import_react.createElement("option", {
-			key: item.workspaceId,
-			value: item.workspaceId
-		}, item.title)), import_react.createElement("option", { value: "" }, t("workspace.ungrouped")))))), import_react.createElement("div", { className: "superworker-head-right" }, import_react.createElement(PanelDoors, {
+		}, import_react.createElement("header", { className: "superworker-head" }, import_react.createElement("div", { className: "superworker-head-left" }, import_react.createElement("div", { className: "superworker-head-top" }, import_react.createElement("span", { className: "superworker-brand" }, t("brand.mark")), items.length === 0 ? null : import_react.createElement(WorkspacePicker, {
+			items,
+			chosenId: chosen?.workspaceId ?? "",
+			onPick: (workspaceId) => setPickedSpace(workspaceId.length === 0 ? null : workspaceId)
+		}))), import_react.createElement("div", { className: "superworker-head-right" }, import_react.createElement(PanelDoors, {
 			updateNotice,
 			updateOpen,
 			onToggleUpdate: () => pressDoor("update"),
@@ -25858,20 +28712,51 @@ var SuperworkerUI = (function(exports) {
 			noNodes: false,
 			fill: true,
 			className: "superworker-ohost superworker-corner-host"
-		}, overview === null ? null : emptySaid === null ? import_react.createElement(OverviewPane, {
+		}, cockpitKind !== null ? cockpitKind === "ready" ? import_react.createElement(OverviewIdleStage, {
+			kind: "ready",
+			skin: stored.mapStyle,
+			title: t("overview.idle.ready.title", { title: featuredPlan === void 0 ? "" : featuredPlan.title ?? featuredPlan.id }),
+			detail: featuredPlan === void 0 ? void 0 : readyPlanSaid(t, featuredPlan),
+			primary: {
+				label: t("overview.idle.ready.cta"),
+				glyph: "start",
+				busy: launching !== null || consulting,
+				onPress: () => {
+					if (featuredId !== null) launchCycle(featuredId);
+				}
+			},
+			aside: ready.length > 1 ? import_react.createElement("button", {
+				type: "button",
+				className: "superworker-btn superworker-oidle-switch",
+				"data-odrawer-companion": "",
+				onClick: () => setSwitchBeat((beat) => beat + 1)
+			}, t("overview.idle.switch")) : void 0,
+			foot: lastDoneFoot
+		}) : import_react.createElement(OverviewIdleStage, {
+			kind: "done",
+			skin: stored.mapStyle,
+			title: t("overview.idle.done.title"),
+			detail: t("overview.idle.done.body"),
+			primary: {
+				label: t("overview.idle.done.cta"),
+				glyph: "init",
+				busy: consulting,
+				onPress: consultRoute
+			},
+			foot: lastDoneFoot
+		}) : overview === null ? null : emptySaid === null ? import_react.createElement(OverviewPane, {
 			key: pageSpace,
 			reading: overview,
 			now,
 			go: windowGo,
 			pick: setPickedLeg,
 			mode: overviewMode,
-			onMode: pickOverviewMode
-		}) : import_react.createElement(OverviewEmptyStage, { said: emptySaid }), import_react.createElement(OverviewLaunch, {
-			runnable,
-			busy: consulting,
-			onRoute: consultRoute,
-			onConduct: consultConduct
-		})), import_react.createElement(BoardPane, {
+			onMode: pickOverviewMode,
+			mapStyle: stored.mapStyle,
+			onRetry: retry === null ? void 0 : pressRetry,
+			retryLabel: t("overview.retry"),
+			retryBusy: retrying !== null
+		}) : import_react.createElement(OverviewEmptyStage, { said: emptySaid })), import_react.createElement(BoardPane, {
 			active: effectiveTab === "nodes",
 			noNodes,
 			project,
@@ -25942,17 +28827,36 @@ var SuperworkerUI = (function(exports) {
 		})), configPane)) : props.includeGlobalSettings === true && effectiveTab === "config" ? import_react.createElement("div", { className: "superworker-stage" }, import_react.createElement("div", {
 			className: "superworker-frame is-fill",
 			id: "frame"
-		}, configPane)) : import_react.createElement("div", { className: "superworker-none" }, import_react.createElement("p", null, nothing), noRecord ? import_react.createElement(import_react.Fragment, null, import_react.createElement("button", {
-			type: "button",
-			className: "superworker-btn",
-			disabled: consulting,
-			onClick: consultRoute
-		}, t("panel.no-record.start")), import_react.createElement(OverviewLaunch, {
-			runnable: false,
-			busy: consulting,
+		}, configPane)) : noRecord ? import_react.createElement("div", { className: "superworker-none" }, import_react.createElement(OverviewIdleStage, {
+			kind: "uninit",
+			skin: stored.mapStyle,
+			title: t("overview.idle.welcome.title"),
+			detail: t("overview.idle.welcome.body"),
+			primary: {
+				label: t("overview.idle.welcome.cta"),
+				glyph: "init",
+				busy: consulting,
+				onPress: consultInit
+			},
+			foot: import_react.createElement("p", { className: "superworker-oidle-hint" }, t("overview.idle.welcome.hint"))
+		})) : import_react.createElement("div", { className: "superworker-none" }, import_react.createElement("p", null, nothing)), legacy === null && nothing === null && effectiveTab === "overview" ? import_react.createElement(OverviewLaunch, {
+			ready,
+			featured: featuredId,
+			hidden: celebration !== null,
+			busy: consulting || launching !== null,
+			onFeature: setFeatured,
+			onLaunch: launchCycle,
 			onRoute: consultRoute,
-			onConduct: consultConduct
-		})) : null), note === null ? null : import_react.createElement("p", { className: "superworker-innone" }, note.kind === "said" ? note.text : failureWord(t, note.failure)), import_react.createElement(QuickStartDialog, {
+			switchBeat
+		}) : null, celebration === null || lastDone === null || effectiveTab !== "overview" ? null : import_react.createElement(OverviewFinish, {
+			plain: stored.mapStyle === "plain",
+			title: finishWords(t, lastDone, finishedNodes).title,
+			detail: finishWords(t, lastDone, finishedNodes).detail,
+			ackLabel: t("overview.finish.ack"),
+			viewLabel: t("overview.finish.view"),
+			onAcknowledge: () => acknowledgeFinish(false),
+			onView: () => acknowledgeFinish(true)
+		}), note === null ? null : import_react.createElement("p", { className: "superworker-innone" }, note.kind === "said" ? note.text : failureWord(t, note.failure)), import_react.createElement(QuickStartDialog, {
 			open: guideOpen,
 			host,
 			canStart: workspaceRoot !== "" && !pickedNone,
