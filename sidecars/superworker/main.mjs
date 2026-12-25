@@ -13,8 +13,9 @@ import { aliveIdsOfLsConversations, createUiGateway, readRequireExplicitModelPre
 import { booleanField, createUiPrefsStore, disabledPluginsFromPrefs } from './ui-prefs-store.mjs'
 import { listLsConversations, listLsConversationsStrict } from './ls-conversations.mjs'
 import { createDoorPublisher } from './door-publisher.mjs'
-import { LEGACY_DISCOVERY_KIND, UNIFIED_DOOR_KIND, SIDECAR_DOOR_HOST_WORD, resolveUnifiedDoorFile } from './door-convention.mjs'
-import { pidIsAlive } from './sidecar-util.mjs'
+import { DOOR_TOKEN_MIN_LENGTH, LEGACY_DISCOVERY_KIND, UNIFIED_DOOR_KIND, SIDECAR_DOOR_HOST_WORD, resolveUnifiedDoorFile } from './door-convention.mjs'
+import { DEFAULT_LOOPBACK_TIMEOUT_MS, loopbackRequest } from './loopback-request.mjs'
+import { nonEmptyString, pidIsAlive } from './sidecar-util.mjs'
 
 export { resolveUnifiedDoorsDir, resolveUnifiedDoorFile } from './door-convention.mjs'
 
@@ -238,19 +239,56 @@ async function startSdkUi(gateway) {
   return async () => {}
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
+
+/**
+ * Confirm an existing discovery file names a live Antigravity Superworker sidecar — not just a
+ * reused PID. Requires a matching record shape, a live PID, and a loopback `/health` answer with
+ * `ok: true`, `host: 'antigravity'`, and the recorded `pid` under the recorded bearer token.
+ */
+export async function existingSidecarIsLive(existing, currentPid = process.pid) {
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return false
+  if (existing.kind !== LEGACY_DISCOVERY_KIND) return false
+  const { pid, port, token } = existing
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid < 1 || pid === currentPid) return false
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65_535) return false
+  if (typeof token !== 'string' || token.length < DOOR_TOKEN_MIN_LENGTH) return false
+  const host = existing.host === undefined ? '127.0.0.1' : nonEmptyString(existing.host)
+  if (host === null || !LOOPBACK_HOSTS.has(host)) return false
+  if (!pidIsAlive(pid)) return false
+  try {
+    const answer = await loopbackRequest(
+      { hostname: host, port, path: '/health' },
+      { headers: { authorization: `Bearer ${token}` }, timeoutMs: DEFAULT_LOOPBACK_TIMEOUT_MS },
+    )
+    if (answer.status !== 200) return false
+    const body = JSON.parse(answer.text)
+    return (
+      body !== null &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      body.ok === true &&
+      body.pid === pid &&
+      body.host === SIDECAR_DOOR_HOST_WORD
+    )
+  } catch {
+    return false
+  }
+}
+
 async function main() {
   const config = resolveConfig(process.env)
   await mkdir(config.dataDir, { recursive: true })
 
-  // One discovery file per machine: refuse to race a discovery file whose process is still alive.
+  // One discovery file per machine: refuse to race a live sidecar verified via loopback /health.
   let existing = null
   try {
     existing = JSON.parse(await readFile(config.discoveryFile, 'utf8'))
   } catch {
     existing = null
   }
-  if (existing && typeof existing.pid === 'number' && existing.pid !== process.pid && pidIsAlive(existing.pid)) {
-    process.stderr.write(`superworker sidecar: discovery file records a live process (pid ${existing.pid}); refusing to start\n`)
+  if (await existingSidecarIsLive(existing)) {
+    process.stderr.write(`superworker sidecar: discovery file records a live sidecar (pid ${existing.pid}, port ${existing.port}); refusing to start\n`)
     process.exit(3)
   }
 

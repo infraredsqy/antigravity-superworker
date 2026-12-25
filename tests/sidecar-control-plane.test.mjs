@@ -267,41 +267,105 @@ test('sidecar control plane: discovery file, token gate, endpoint contracts, exi
   }
 })
 
-test('sidecar refuses to start while the discovery file records a live process', async () => {
+test('sidecar refuses to start when the discovery file names a live sidecar answering /health', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-refuse-'))
+  const discoveryFile = join(root, 'sidecar-discovery.json')
+  const dataDir = join(root, 'data')
+  const doorsDir = join(root, 'doors')
+  const first = startSidecar({
+    SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
+    SW_SIDECAR_DATA_DIR: dataDir,
+    SW_DOORS_DIR: doorsDir,
+  })
   try {
-    const discoveryFile = join(root, 'sidecar-discovery.json')
-    const live = {
-      kind: 'superworker-sidecar',
-      plugin: 'antigravity-superworker',
-      protocolVersion: '1',
-      pid: process.pid,
-      port: 1,
-      host: '127.0.0.1',
-      token: 'x'.repeat(32),
-      startedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    }
-    await writeFile(discoveryFile, JSON.stringify(live, null, 2), 'utf8')
-    const child = spawn(process.execPath, [MAIN_SCRIPT], {
+    const ready = await first.waitFor('ready', 5000)
+    const before = await readFile(discoveryFile, 'utf8')
+    const second = spawn(process.execPath, [MAIN_SCRIPT], {
       env: {
         ...process.env,
         SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
-        SW_SIDECAR_DATA_DIR: join(root, 'data'),
-        SW_DOORS_DIR: join(root, 'doors'),
+        SW_SIDECAR_DATA_DIR: dataDir,
+        SW_DOORS_DIR: doorsDir,
       },
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     })
     let stderr = ''
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', (chunk) => {
+    second.stderr.setEncoding('utf8')
+    second.stderr.on('data', (chunk) => {
       stderr += chunk
     })
-    const code = await waitForExit(child)
+    const code = await waitForExit(second)
     assert.equal(code, 3)
     assert.match(stderr, /refusing to start/)
-    assert.equal(existsSync(discoveryFile), true, 'the live file is left untouched')
+    assert.equal(await readFile(discoveryFile, 'utf8'), before, 'the live discovery file is left untouched')
+    const record = JSON.parse(before)
+    await request(ready.port, record.token, 'POST', '/shutdown', {})
+    await within(first.exitedPromise, 5000, 'first sidecar never exited')
   } finally {
+    if (!first.exited()) first.child.kill()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('sidecar recovers from a stale discovery file whose alive PID is not a matching sidecar', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-stale-pid-'))
+  const discoveryFile = join(root, 'sidecar-discovery.json')
+  const dataDir = join(root, 'data')
+  const doorsDir = join(root, 'doors')
+  let responder = (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, pid: process.pid + 1, host: 'antigravity' }))
+  }
+  const fake = http.createServer((req, res) => responder(req, res))
+  const staleRecord = (port) => ({
+    kind: 'superworker-sidecar',
+    plugin: 'antigravity-superworker',
+    protocolVersion: '1',
+    pid: process.pid,
+    port,
+    host: '127.0.0.1',
+    token: 'x'.repeat(32),
+    startedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+  })
+  const cases = []
+  let active = null
+  try {
+    await new Promise((resolve) => fake.listen(0, '127.0.0.1', resolve))
+    const fakePort = fake.address().port
+    cases.push(
+      ['unreachable port', staleRecord(1), null],
+      ['mismatched /health pid', staleRecord(fakePort), (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, pid: process.pid + 1, host: 'antigravity' }))
+      }],
+      ['mismatched /health host', staleRecord(fakePort), (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, pid: process.pid, host: 'other' }))
+      }],
+      ['unauthorized /health', staleRecord(fakePort), (_req, res) => {
+        res.writeHead(401, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: 'unauthorized' }))
+      }],
+    )
+    for (const [label, record, handler] of cases) {
+      if (handler !== null) responder = handler
+      await writeFile(discoveryFile, JSON.stringify(record, null, 2), 'utf8')
+      active = startSidecar({
+        SW_SIDECAR_DISCOVERY_FILE: discoveryFile,
+        SW_SIDECAR_DATA_DIR: dataDir,
+        SW_DOORS_DIR: doorsDir,
+      })
+      const ready = await active.waitFor('ready', 5000)
+      const current = JSON.parse(await readFile(discoveryFile, 'utf8'))
+      assert.equal(current.pid, ready.pid, `replaces stale discovery record (${label})`)
+      await request(ready.port, current.token, 'POST', '/shutdown', {})
+      await within(active.exitedPromise, 5000, `recovered sidecar never exited (${label})`)
+      active = null
+    }
+  } finally {
+    if (active && !active.exited()) active.child.kill()
+    await new Promise((resolve) => fake.close(resolve))
     await rm(root, { recursive: true, force: true })
   }
 })

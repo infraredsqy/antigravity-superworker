@@ -27,8 +27,8 @@ tests) with a pluggable session executor (`agentapi` by default, or a test fake)
 
 - **Inbound door symmetry.** When `inboundDoor` is enabled, startup atomically writes both the
   sidecar discovery file and the unified host door (`antigravity-<pid>.json`), refuses to start if
-  an existing discovery record points to a live process, and cleans both up with ownership checks on
-  toggle or exit. Disabling `inboundDoor` blocks inbound project/session routes.
+  an existing discovery record points to a live sidecar answering `/health` with the matching PID,
+  host, and bearer token, and cleans both up with ownership checks on toggle or exit. Disabling `inboundDoor` blocks inbound project/session routes.
 - **Explicit model gate.** `requireExplicitModel` (default `true`) rejects external session-open
   requests that omit a model, while leaving local self-dispatch (the autonomous conductor and UI
   doors) unblocked. Model discovery queries Antigravity's language server and degrades gracefully to
