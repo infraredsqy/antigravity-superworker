@@ -4,8 +4,8 @@
   "files": [
     {
       "path": "superworker-ui.css",
-      "bytes": 370716,
-      "sha256": "6c7d40e2abe59fead4ef0b83973c83ef190ce7b45d4f60d657a22eaacc0ed1f0"
+      "bytes": 371525,
+      "sha256": "ab179a6b3ec3de929176449318921725640ca546ffd46bb82a63a6a1920e8569"
     },
     {
       "path": "superworker-ui.js",
