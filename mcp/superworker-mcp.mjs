@@ -38,7 +38,7 @@ const SERVER_INFO = { name: 'antigravity-superworker', version: serverVersion }
 
 /** Sidecar-discovery record kind, and the conduct route timeout the MCP surface rides. */
 const SIDECAR_KIND = 'superworker-sidecar'
-// The sidecar may need a live model lookup followed by a 60s Codex chat creation.
+// A Codex handoff can spend time checking the live catalog and waiting for the first-turn receipt.
 const MCP_ROUTE_TIMEOUT_MS = 75_000
 
 /**
@@ -161,9 +161,7 @@ export function toolDescriptionOf(engine) {
   const what = index.shape.split('\n')[0] ?? 'superworker — the pipeline words'
   return (
     `${what}. Use cwd for the workspace. help:true gives the index or help for the supplied word and args. ` +
-    'Omit help to run the word. ' +
-    'Before dispatch or advance to Codex, save host codex, model and effort in the shared configuration. ' +
-    'pendingVisible means the user must see the new chat and authorize --visible in Codex before work starts. Never resend an unknown outcome.'
+    'Omit help to run the word.'
   )
 }
 
@@ -305,17 +303,15 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
                 rejectOnError: true,
               }).catch(() => null)
               if (!res?.ok || res.status !== 200 || res.body === null) {
-                return jsonRpcResult(id, toolError(`${argv[0]} received no valid sidecar receipt. Check the shared node before continuing. Do not resend.`))
+                return jsonRpcResult(id, toolError(`${argv[0]} received no valid sidecar receipt.`))
               }
               if (res.body.ok !== true) {
-                const warning = res.body.error === 'outcome_unknown' ? ' Check the Codex chat before resuming. Do not resend.' : ''
-                return jsonRpcResult(id, toolError(`${argv[0]} refused: ${res.body.error ?? 'conduct_refused'}${warning}`))
+                return jsonRpcResult(id, toolError(`${argv[0]} refused: ${res.body.error ?? 'conduct_refused'}`))
               }
-              const pending = res.body.pendingVisible ? '\nAwaiting user confirmation in Codex. Check the new chat before authorizing --visible there.' : ''
               const failures = res.body.failures?.map((failure) => `\n${failure.node_id}: ${failure.error}`).join('') ?? ''
               const text = parsed.wantsJson
                 ? JSON.stringify(res.body, null, 2)
-                : `${argv[0]}: ${res.body.plan ?? res.body.action ?? 'ok'} (host=${res.body.host ?? 'sidecar'}${res.body.cycle ? `, cycle=${res.body.cycle}` : ''})${pending}${failures}`
+                : `${argv[0]}: ${res.body.plan ?? res.body.action ?? 'ok'} (host=${res.body.host ?? 'sidecar'}${res.body.cycle ? `, cycle=${res.body.cycle}` : ''})${failures}`
               return jsonRpcResult(id, { content: [{ type: 'text', text }] })
             }
           }

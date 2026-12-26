@@ -206,7 +206,7 @@ test('MCP hosts runs without cwd, and advance/dispatch delegate to live local si
       calls.push({ url: req.url, auth: req.headers.authorization, body })
       res.writeHead(200, { 'content-type': 'application/json' })
       if (body?.host === 'codex') {
-        res.end(JSON.stringify({ ok: true, host: 'codex', session: 'test-thread', pendingVisible: true }))
+        res.end(JSON.stringify({ ok: true, host: 'codex', action: 'opened', session: 'test-thread' }))
         return
       }
       res.end(JSON.stringify({ ok: true, protocolVersion: '1', action: 'opened', plan: 'dispatch', host: 'antigravity', cycle: 'c1' }))
@@ -275,7 +275,7 @@ test('MCP hosts runs without cwd, and advance/dispatch delegate to live local si
         word: 'dispatch', args: ['c1', 'n2', '--model', 'test-model', '--host', 'codex', '--effort', 'high'], cwd: project,
       } },
     })
-    assert.match(codex.result.content[0].text, /Awaiting user confirmation in Codex/)
+    assert.equal(codex.result.content[0].text, 'dispatch: opened (host=codex)')
     assert.deepEqual(calls.at(-1).body, {
       root: project, cycle: 'c1', node: 'n2', model: 'test-model', host: 'codex', effort: 'high',
     })

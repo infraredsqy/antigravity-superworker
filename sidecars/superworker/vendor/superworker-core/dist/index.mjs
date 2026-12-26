@@ -1,5 +1,5 @@
 import { basename, dirname, join, resolve } from "node:path";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { mkdir, open as open$1, readFile, readdir, rename, rm, unlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -8905,6 +8905,157 @@ function pluginAssemblyOf(root, pluginsDir, coreWords, disabledPlugins) {
 		available: memo((folders) => folders.filter((folder) => usable(folder)))
 	};
 }
+// src/slot-store.ts
+/**
+* Record one slot: the ledger lock held through the whole read → count+1 → atomic write, the
+* previous slot's own parse judging what it reads (a shape that is not this record's is no
+* previous), the caller's construction building the record that lands and is handed back.
+*/
+async function recordSlot(paths, file, parse, construct) {
+	return withLedgerLock(paths, async () => {
+		let previousCount = 0;
+		try {
+			const read = await readJsonFile(file);
+			const existing = read.kind === "present" ? parse(read.value) : null;
+			if (existing !== null) previousCount = existing.count;
+		} catch {}
+		const next = construct(previousCount);
+		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
+		return next;
+	});
+}
+/**
+* Clear one slot. Fast-paths when no slot exists so a clean round takes no ledger lock, and the
+* removal under the lock is the foundation's own removal protocol (see the module head).
+*/
+async function clearSlot(paths, file) {
+	if (!isFileThere(file)) return;
+	await withLedgerLock(paths, async () => {
+		await unlinkWithRetry(file);
+	});
+}
+/**
+* Read every valid slot under one directory, in name order, keyed by the file name with its
+* suffix cut (the slot's key). Missing directories read as empty; corrupted individual files are
+* skipped silently. The parse takes the key beside the raw value — a store that binds a slot to
+* its own name (the relay faults' per-node binding) checks it there.
+*/
+async function readSlotDir(dir, suffix, parse) {
+	let entries;
+	try {
+		entries = await readdir(dir);
+	} catch {
+		return [];
+	}
+	const out = [];
+	for (const name of entries.sort()) {
+		if (!name.endsWith(suffix)) continue;
+		const key = name.slice(0, -suffix.length);
+		if (key === "") continue;
+		try {
+			const read = await readJsonFile(join(dir, name));
+			const parsed = read.kind === "present" ? parse(read.value, key) : null;
+			if (parsed !== null) out.push(parsed);
+		} catch {}
+	}
+	return out;
+}
+// src/relay-faults.ts
+const FAULT_VERSION = 1;
+const FAULT_SUFFIX = ".json";
+/** The hard ceiling of one relay-fault `detail` line: beyond this the account is cut, not kept. */
+const RELAY_FAULT_DETAIL_LIMIT = 240;
+/**
+* The one shape a `detail` lands in: flattened to a single line — every newline, control
+* character or whitespace run collapsed to one space — then hard-truncated to the limit.
+*/
+function flattenRelayFaultDetail(detail) {
+	const flat = detail.replace(/[\p{C}\s]+/gu, " ").trim();
+	const chars = Array.from(flat);
+	return chars.length > 240 ? chars.slice(0, 240).join("") : flat;
+}
+function parseFault(raw, expectedNode) {
+	if (!isJsonObject(raw)) return null;
+	const record = raw;
+	if (record.v !== FAULT_VERSION) return null;
+	const node = record.node;
+	const cycle = record.cycle;
+	const code = record.code;
+	const source = record.source;
+	const at = record.at;
+	if (typeof node !== "string" || node === "") return null;
+	if (expectedNode !== void 0 && node !== expectedNode) return null;
+	if (typeof cycle !== "string" || cycle === "") return null;
+	if (typeof code !== "string" || code === "") return null;
+	if (typeof source !== "string" || source === "") return null;
+	if (typeof at !== "string" || at === "") return null;
+	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
+	return {
+		v: FAULT_VERSION,
+		node,
+		cycle,
+		code,
+		...typeof record.detail === "string" && record.detail !== "" ? { detail: record.detail } : {},
+		source,
+		...typeof record.host === "string" && record.host !== "" ? { host: record.host } : {},
+		count,
+		at
+	};
+}
+/**
+* Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
+* The ledger lock, the counter read and the atomic landing are the slot store's one protocol.
+*/
+async function recordRelayFault(projectRoot, input) {
+	const paths = recordPaths(projectRoot);
+	const file = relayFaultPath(paths, input.node);
+	const detail = input.detail === void 0 ? void 0 : flattenRelayFaultDetail(input.detail);
+	return recordSlot(paths, file, (raw) => parseFault(raw, input.node), (previousCount) => ({
+		v: FAULT_VERSION,
+		node: input.node,
+		cycle: input.cycle,
+		code: input.code,
+		...detail === void 0 || detail === "" ? {} : { detail },
+		source: input.source,
+		...input.host !== void 0 && input.host !== "" ? { host: input.host } : {},
+		count: previousCount + 1,
+		at: nowSeconds()
+	}));
+}
+/**
+* Wash out the node's relay-fault slot once a dispatch succeeds or the node settles. Fast-paths
+* when no fault file exists so normal dispatches take no ledger lock; the removal is the slot
+* store's clear (the foundation's `unlinkWithRetry` under the ledger lock).
+*/
+async function clearRelayFault(projectRoot, nodeId) {
+	const paths = recordPaths(projectRoot);
+	await clearSlot(paths, relayFaultPath(paths, nodeId));
+}
+/**
+* The wash a success rides, in its never-failing spelling: a clear the disk refuses (a brief
+* Windows standoff past the retry cadence) folds into one WARNING line on the warnings the caller
+* is already carrying — the slot is machine-local observability beside the receipt or the settled
+* record, never a failure of the call that succeeded, and the next clean trigger of the same node
+* washes it. The one construction behind the dispatch's wash and the settle's, so a wording change
+* lands once.
+*/
+async function washRelayFault(root, nodeId, warnings) {
+	try {
+		await clearRelayFault(root, nodeId);
+	} catch (error) {
+		warnings.push(`WARNING: relay fault clear for ${short$1(nodeId)} failed: ${messageOf(error)}`);
+	}
+}
+/**
+* Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
+* Missing directories or corrupted individual files are skipped silently.
+*/
+async function readRelayFaults(projectRoot) {
+	const faults = await readSlotDir(recordPaths(projectRoot).relayFaultsDir, FAULT_SUFFIX, parseFault);
+	const out = {};
+	for (const fault of faults) out[fault.node] = fault;
+	return out;
+}
 // src/words/table.ts
 /**
 * The words table: one row per word, and every cell states that word's shape -- the usage line's
@@ -10464,61 +10615,6 @@ function offlineFallbackLine(plugin, verdict) {
 	const model = route.model === void 0 ? "" : ` with model ${JSON.stringify(route.model)}`;
 	return warnLine(plugin, "fell back to the driving host", `target host ${JSON.stringify(verdict.target)} is offline (${policyCellOf(verdict.key, "fallback")}); the node opens on ${JSON.stringify(route.host ?? "")}${model}`);
 }
-// src/slot-store.ts
-/**
-* Record one slot: the ledger lock held through the whole read → count+1 → atomic write, the
-* previous slot's own parse judging what it reads (a shape that is not this record's is no
-* previous), the caller's construction building the record that lands and is handed back.
-*/
-async function recordSlot(paths, file, parse, construct) {
-	return withLedgerLock(paths, async () => {
-		let previousCount = 0;
-		try {
-			const read = await readJsonFile(file);
-			const existing = read.kind === "present" ? parse(read.value) : null;
-			if (existing !== null) previousCount = existing.count;
-		} catch {}
-		const next = construct(previousCount);
-		await atomicWriteJson(file, next, jsonOptionsForRecord(file));
-		return next;
-	});
-}
-/**
-* Clear one slot. Fast-paths when no slot exists so a clean round takes no ledger lock, and the
-* removal under the lock is the foundation's own removal protocol (see the module head).
-*/
-async function clearSlot(paths, file) {
-	if (!isFileThere(file)) return;
-	await withLedgerLock(paths, async () => {
-		await unlinkWithRetry(file);
-	});
-}
-/**
-* Read every valid slot under one directory, in name order, keyed by the file name with its
-* suffix cut (the slot's key). Missing directories read as empty; corrupted individual files are
-* skipped silently. The parse takes the key beside the raw value — a store that binds a slot to
-* its own name (the relay faults' per-node binding) checks it there.
-*/
-async function readSlotDir(dir, suffix, parse) {
-	let entries;
-	try {
-		entries = await readdir(dir);
-	} catch {
-		return [];
-	}
-	const out = [];
-	for (const name of entries.sort()) {
-		if (!name.endsWith(suffix)) continue;
-		const key = name.slice(0, -suffix.length);
-		if (key === "") continue;
-		try {
-			const read = await readJsonFile(join(dir, name));
-			const parsed = read.kind === "present" ? parse(read.value, key) : null;
-			if (parsed !== null) out.push(parsed);
-		} catch {}
-	}
-	return out;
-}
 // src/plugin-events.ts
 const EVENT_VERSION = 1;
 const EVENT_SUFFIX = ".json";
@@ -10703,102 +10799,6 @@ function createSeamLanding(deps) {
 	}
 	return { landOffers };
 }
-// src/relay-faults.ts
-const FAULT_VERSION = 1;
-const FAULT_SUFFIX = ".json";
-/** The hard ceiling of one relay-fault `detail` line: beyond this the account is cut, not kept. */
-const RELAY_FAULT_DETAIL_LIMIT = 240;
-/**
-* The one shape a `detail` lands in: flattened to a single line — every newline, control
-* character or whitespace run collapsed to one space — then hard-truncated to the limit.
-*/
-function flattenRelayFaultDetail(detail) {
-	const flat = detail.replace(/[\p{C}\s]+/gu, " ").trim();
-	const chars = Array.from(flat);
-	return chars.length > 240 ? chars.slice(0, 240).join("") : flat;
-}
-function parseFault(raw, expectedNode) {
-	if (!isJsonObject(raw)) return null;
-	const record = raw;
-	if (record.v !== FAULT_VERSION) return null;
-	const node = record.node;
-	const cycle = record.cycle;
-	const code = record.code;
-	const source = record.source;
-	const at = record.at;
-	if (typeof node !== "string" || node === "") return null;
-	if (expectedNode !== void 0 && node !== expectedNode) return null;
-	if (typeof cycle !== "string" || cycle === "") return null;
-	if (typeof code !== "string" || code === "") return null;
-	if (typeof source !== "string" || source === "") return null;
-	if (typeof at !== "string" || at === "") return null;
-	const count = typeof record.count === "number" && Number.isInteger(record.count) && record.count > 0 ? record.count : 1;
-	return {
-		v: FAULT_VERSION,
-		node,
-		cycle,
-		code,
-		...typeof record.detail === "string" && record.detail !== "" ? { detail: record.detail } : {},
-		source,
-		...typeof record.host === "string" && record.host !== "" ? { host: record.host } : {},
-		count,
-		at
-	};
-}
-/**
-* Overwrite the node's single relay-fault slot with the latest failure, incrementing `count`.
-* The ledger lock, the counter read and the atomic landing are the slot store's one protocol.
-*/
-async function recordRelayFault(projectRoot, input) {
-	const paths = recordPaths(projectRoot);
-	const file = relayFaultPath(paths, input.node);
-	const detail = input.detail === void 0 ? void 0 : flattenRelayFaultDetail(input.detail);
-	return recordSlot(paths, file, (raw) => parseFault(raw, input.node), (previousCount) => ({
-		v: FAULT_VERSION,
-		node: input.node,
-		cycle: input.cycle,
-		code: input.code,
-		...detail === void 0 || detail === "" ? {} : { detail },
-		source: input.source,
-		...input.host !== void 0 && input.host !== "" ? { host: input.host } : {},
-		count: previousCount + 1,
-		at: nowSeconds()
-	}));
-}
-/**
-* Wash out the node's relay-fault slot once a dispatch succeeds or the node settles. Fast-paths
-* when no fault file exists so normal dispatches take no ledger lock; the removal is the slot
-* store's clear (the foundation's `unlinkWithRetry` under the ledger lock).
-*/
-async function clearRelayFault(projectRoot, nodeId) {
-	const paths = recordPaths(projectRoot);
-	await clearSlot(paths, relayFaultPath(paths, nodeId));
-}
-/**
-* The wash a success rides, in its never-failing spelling: a clear the disk refuses (a brief
-* Windows standoff past the retry cadence) folds into one WARNING line on the warnings the caller
-* is already carrying — the slot is machine-local observability beside the receipt or the settled
-* record, never a failure of the call that succeeded, and the next clean trigger of the same node
-* washes it. The one construction behind the dispatch's wash and the settle's, so a wording change
-* lands once.
-*/
-async function washRelayFault(root, nodeId, warnings) {
-	try {
-		await clearRelayFault(root, nodeId);
-	} catch (error) {
-		warnings.push(`WARNING: relay fault clear for ${short$1(nodeId)} failed: ${messageOf(error)}`);
-	}
-}
-/**
-* Read every valid relay-fault file under `<record>/meta/relay-faults/`, keyed by node id.
-* Missing directories or corrupted individual files are skipped silently.
-*/
-async function readRelayFaults(projectRoot) {
-	const faults = await readSlotDir(recordPaths(projectRoot).relayFaultsDir, FAULT_SUFFIX, parseFault);
-	const out = {};
-	for (const fault of faults) out[fault.node] = fault;
-	return out;
-}
 // src/conductor/observe.ts
 /** Build the observer one conductor context records its advance failures through. */
 function createFaultObserver(root, drivingHost) {
@@ -10849,6 +10849,17 @@ async function placeholderHolderGone(file) {
 	const pid = Number.parseInt(text.trim().split(/\s+/u)[0] ?? "", 10);
 	if (!Number.isInteger(pid) || pid <= 0) return true;
 	return !holderAlive(pid);
+}
+function placeholderOwner(path) {
+	const file = lstatSync(path, {
+		bigint: true,
+		throwIfNoEntry: false
+	});
+	return file?.isFile() ? `${file.dev}:${file.ino}:${file.ctimeNs}:${file.size}` : void 0;
+}
+function holdOrdinal(cycle, nodeId) {
+	if (!cycleHoldingIds(cycle).includes(nodeId)) return void 0;
+	return (cycle.path ?? []).filter((step) => step?.node === nodeId).length;
 }
 /**
 * Validate and trim an explicit call-time `(model, effort)` selection: whitespace-only `effort`
@@ -10904,26 +10915,59 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		const opened = session.sessionId === void 0 ? "the session" : `session ${session.sessionId}`;
 		return new Error(`the \`started\` claim for ${short$1(nodeId)} could not be written (${reason}). ${opened} is out already, but the claim that says so is missing: dispatching this cell again would open a second session. Write the claim before anything else.`, { cause: error });
 	}
-	async function claimDispatch(cycleId, nodeId) {
+	async function claimDispatch(cycle, nodeId) {
+		const cycleId = cycle.id;
+		const settled = holdOrdinal(cycle, nodeId);
+		if (settled === void 0) return;
 		const marker = startedMarkerPath(paths, cycleId, nodeId);
 		const placeholder = dispatchingMarkerPath(paths, cycleId, nodeId);
 		return withLedgerLock(paths, async () => {
-			if (isFileThere(marker)) return false;
+			if (isFileThere(marker)) return;
+			if (holdOrdinal(await resolveCycle(cycleId), nodeId) !== settled) return;
 			if (isFileThere(placeholder)) {
-				if (!await placeholderHolderGone(placeholder)) return false;
+				if (!await placeholderHolderGone(placeholder)) return;
 				await unlinkWithRetry(placeholder);
 			}
 			try {
 				await exclusiveCreateBytes(placeholder, textBytes(`${process.pid} dispatching ${nowSeconds()}\n`));
 			} catch (error) {
-				if (isExistingPath(error)) return false;
+				if (isExistingPath(error)) return;
 				throw error;
 			}
-			return true;
+			try {
+				const owner = placeholderOwner(placeholder);
+				if (owner === void 0) throw new Error(`dispatching placeholder missing for ${nodeId}`);
+				return {
+					cycleId,
+					nodeId,
+					owner,
+					settled
+				};
+			} catch (error) {
+				await tryUnlinkWithRetry(placeholder);
+				throw error;
+			}
 		});
 	}
-	async function withdrawDispatchClaim(cycleId, nodeId) {
-		await tryUnlinkWithRetry(dispatchingMarkerPath(paths, cycleId, nodeId));
+	async function finishDispatch(claim, opened) {
+		const { cycleId, nodeId, owner, settled } = claim;
+		const placeholder = dispatchingMarkerPath(paths, cycleId, nodeId);
+		await withLedgerLock(paths, async () => {
+			const current = placeholderOwner(placeholder);
+			if (current !== void 0 && current !== owner) return;
+			try {
+				if (opened === null) return;
+				if (holdOrdinal(await resolveCycle(cycleId), nodeId) !== settled) return;
+				if (current === void 0) {
+					if (isFileThere(startedMarkerPath(paths, cycleId, nodeId))) return;
+					throw new Error(`dispatching placeholder missing for ${nodeId}`);
+				}
+				await writeStartedMarker(cycleId, nodeId);
+				await washRelayFault(root, nodeId, opened.warnings);
+			} finally {
+				if (current === owner) await tryUnlinkWithRetry(placeholder);
+			}
+		});
 	}
 	async function dispatchScene(input) {
 		const cycle = await resolveCycle(input?.cycle);
@@ -11109,6 +11153,7 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		const dispatches = [];
 		const failures = [];
 		if (plan.action === "dispatch" && steps.openSessions && steps.dispatch !== void 0) for (const cell of plan.nodes) try {
+			if (plan.nodes.length > 1 && !cycleHoldingIds(await resolveCycle(cycleId)).includes(cell.node_id)) continue;
 			dispatches.push({
 				node_id: cell.node_id,
 				receipt: await steps.dispatch(cell.node_id)
@@ -11141,10 +11186,9 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		resolveCycle,
 		heldNodeId,
 		nothingToSettle,
-		writeStartedMarker,
 		claimMissingError,
 		claimDispatch,
-		withdrawDispatchClaim,
+		finishDispatch,
 		dispatchScene,
 		refuseBlockedSchedule,
 		settleScene,
@@ -11492,34 +11536,26 @@ function conductorDispatchVerbs(ctx) {
 				...host === void 0 ? {} : { host },
 				...dryRun ? { dryRun: true } : {}
 			};
-			let claimed = false;
-			if (!dryRun) {
-				claimed = await ctx.claimDispatch(cycleId, nodeId);
-				if (!claimed) return {
-					action: "already_open",
-					cycle: cycleId,
-					node_id: nodeId,
-					node_title: nodeTitle,
-					prompt: launchPromptPath(paths, cycleId, nodeId),
-					prompt_text: promptTextOf(nodeId)
-				};
-			}
+			const claim = dryRun ? void 0 : await ctx.claimDispatch(cycle, nodeId);
+			if (!dryRun && !claim) return {
+				action: "already_open",
+				cycle: cycleId,
+				node_id: nodeId,
+				node_title: nodeTitle,
+				prompt: launchPromptPath(paths, cycleId, nodeId),
+				prompt_text: promptTextOf(nodeId)
+			};
 			let session;
 			try {
 				session = await executor.dispatch(request);
 			} catch (error) {
-				if (claimed) await ctx.withdrawDispatchClaim(cycleId, nodeId);
+				if (claim) await ctx.finishDispatch(claim, null).catch(() => void 0);
 				throw error;
 			}
-			if (!dryRun) {
-				try {
-					await ctx.writeStartedMarker(cycleId, nodeId);
-				} catch (error) {
-					await ctx.withdrawDispatchClaim(cycleId, nodeId);
-					throw ctx.claimMissingError(nodeId, session, error);
-				}
-				await ctx.withdrawDispatchClaim(cycleId, nodeId);
-				await washRelayFault(root, nodeId, warnings);
+			if (claim) try {
+				await ctx.finishDispatch(claim, { warnings });
+			} catch (error) {
+				throw ctx.claimMissingError(nodeId, session, error);
 			}
 			const receipt = {
 				action: "opened",
@@ -11554,6 +11590,7 @@ function conductorDispatchVerbs(ctx) {
 			const host = await ctx.hostOf(cycle, nodeId, input?.host);
 			const selection = await ctx.selectionOf(cycle, nodeId, input?.model, input?.effort, host);
 			if (cell.started) blocked.push(`${short$1(nodeId)} already has its session out (the started claim is on disk): the real dispatch answers already_open and opens nothing`);
+			else if (cell.prompt_on_disk && !cycleHoldingIds(cycle).includes(nodeId)) blocked.push(`cycle "${cycleId}" is no longer holding ${nodeId}; the prompt cannot be dispatched again`);
 			else if (!cell.prompt_on_disk) {
 				const readiness = await dispatchReadinessOf(root, {
 					cycle: cycleId,
@@ -12563,7 +12600,7 @@ async function preflightCycle(root, cycle, options = {}) {
 			} catch {
 				catalog = null;
 			}
-			if (catalog !== null && catalog.requireExplicitModel === true) for (const nodeId of group.unselected) checks.push({
+			if (catalog !== null && catalog.requireExplicitModel === true && host !== options.drivingHost) for (const nodeId of group.unselected) checks.push({
 				check: "model-unselected",
 				severity: "block",
 				summary: `host "${host}" requires an explicit model, and node "${nodeId}" resolves none: no layer of the settings chain states a model for this host`,
@@ -12773,13 +12810,12 @@ function createAdvanceVerb(ctx, base) {
 *   the plugin blocking seam (a blocker lists every reason and throws `dispatch_blocked`) → dispatch
 *   preparation → the `DispatchRequest` (identities carried as they are, `role` carried by the request,
 *   the prompt being the one line preparation handed back) → the injected executor → the `OpenedSession`
-*   as the receipt → the claim (`started`) landed, after which the plan treats the cell as in flight and
-*   never dispatches it a second time. Preparation is skipped for a cell whose prompt is **already on
+*   as the receipt → the claim (`started`) landed if this same hold is still current. A fast worker may
+*   already have settled it before the opener replies. Preparation is skipped for a held cell whose prompt is **already on
 *   disk**: prompt there with no `started` stamp is a dispatch of its own (the dispatch gate), so only
 *   the claim is written. An executor that throws means no session was opened — no marker lands, no
 *   record moves. A claim that cannot be written is **not** a warning: the call throws with the session
-*   id in the message (dispatching again would open a second session) — success is never handed back
-*   without the claim.
+*   id in the message (dispatching again would open a second session).
 * - `close` runs the closing settle and the applier's steps under the record tree's lock: the blockers
 *   refuse first (no ticket, or one still `pending`), the criteria are shared with the plan
 *   (`settleClose`) — the verdict into path, the claim laid down, the node `completed` / `shelved`, the

@@ -48,13 +48,11 @@ node scripts/sync-install.mjs
 2. Run `/sw-route <your goal>` to initialize `.superworker/` and break your goal into planned DAG nodes.
 3. Advance the pipeline from the **Superworker** panel or run `/sw-conduct` to drive ready nodes forward.
 
-For a Codex node, start one shared Codex server and check `hosts --models codex`.
-Save the route with `config set host codex --node <node>` and
-`config set model <id> --host codex --effort <level> --node <node>` before advancing.
-Codex checks the shared record, so any per-call overrides must match it.
-When the receipt says `pendingVisible`, check the new chat in the Codex sidebar and authorize
-`--visible` in Codex to start work. The receiving host handles completion and the next step.
-If the outcome is unknown, inspect the shared node and the Codex chat before resuming the paused cycle.
+For a Codex node, start one shared Codex server with a Superworker plugin that advertises
+automatic turn start and select `codex` on the pipeline or node. Inbound Codex doors default
+`requireExplicitModel` to `true` (configurable), matching DSH and Antigravity. Codex starts each
+assigned step using its existing permissions and records the session note on the shared ledger.
+Each host handles its own completion, settlement, and advance.
 
 ## Development
 

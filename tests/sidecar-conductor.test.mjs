@@ -802,7 +802,7 @@ test('per-node and per-cycle host routing: node > cycle > project > driving host
 
 const codexSelection = { model: 'test-model', effort: 'high' }
 
-test('a settled AG leg passes the next node to Codex with its own route and leaves confirmation and settlement there', async (t) => {
+test('a settled AG leg passes the next node to Codex and records its started session', async (t) => {
   const s = await sandbox(t)
   const door = await startFakeCodexDoor(t, s.home)
   const { id, first, second } = await twoLegLine(s.engine)
@@ -811,9 +811,9 @@ test('a settled AG leg passes the next node to Codex with its own route and leav
   await s.conduct.advance({ root: s.project, cycle: id, model: 'local-ag', effort: 'low' })
   await s.engine.conductor.handoff({ cycle: id, node: first.id, status: 'completed', summary: 'first leg done' })
   const result = await s.conduct.stopNotice({ sessionId: 'ag-1', fullyIdle: true })
-  assert.deepEqual(result.pendingVisible, [{ node: second.id, sessionId: 'codex-thread-1' }], JSON.stringify(result))
+  assert.deepEqual(result.sessions, ['codex-thread-1'], JSON.stringify(result))
   assert.deepEqual(door.opens, [{
-    cwd: s.project, cycle: id, node: second.id, prompt: `/sw-conduct ${second.id} [pipeline]\n`, ...codexSelection,
+    cwd: s.project, cycle: id, node: second.id, prompt: `/sw-conduct ${second.id} [pipeline]\n`, ...codexSelection, startTurn: true,
   }])
   assert.deepEqual(door.calls, ['/health', '/models', '/open'])
   assert.equal((await s.engine.ledger.cycles.standing(id, second.id)).standing, 'holding')
@@ -826,7 +826,7 @@ test('a settled AG leg passes the next node to Codex with its own route and leav
   assert.equal(s.executor.created.length, 1)
 })
 
-test('Codex dispatch and preflight require one live, matching door and an explicit exact selection', async (t) => {
+test('Codex dispatch and preflight respect door requireExplicitModel, optional effort, and single live door', async (t) => {
   const s = await sandbox(t)
   const { id, first } = await twoLegLine(s.engine)
   await s.engine.ledger.cycles.hold(id, first.id)
@@ -844,8 +844,6 @@ test('Codex dispatch and preflight require one live, matching door and an explic
     host: 'codex', models: [selection.model], selections: [selection],
   })).some((check) => check.severity === 'block')
   assert.equal((await dispatch({})).error, 'model_required')
-  assert.equal((await dispatch({ model: 'test-model' })).error, 'effort_required')
-  assert.deepEqual(door.calls, [])
   assert.equal(await blocked(codexSelection), false)
   const mixed = await preflight({
     host: 'codex', models: [codexSelection.model], selections: [codexSelection],
@@ -856,53 +854,67 @@ test('Codex dispatch and preflight require one live, matching door and an explic
   assert.match(blockers[0].summary, /unconfigured/)
   const availability = await preflight({ host: 'codex', nodeIds: [], models: [], unselected: [] })
   assert.ok(!availability.some(check => check.severity === 'block' || check.check === 'explicit-model-missing'))
-  for (const selection of [{ model: 'test-model', effort: 'medium' }, { model: 'provider/test-model', effort: 'high' }]) {
-    assert.equal(await blocked(selection), true)
-    assert.equal((await dispatch(selection)).ok, false)
-  }
+  assert.equal((await dispatch({ model: 'test-model', effort: 'medium' })).ok, false)
   door.health.pid++
   assert.equal(await blocked(codexSelection), true)
   assert.equal((await dispatch(codexSelection)).ok, false)
   door.health.pid--
-  door.catalog.complete = false
-  assert.equal(await blocked(codexSelection), true)
-  assert.equal((await dispatch(codexSelection)).ok, false)
-  door.catalog.complete = true
+  door.health.capabilities = ['models']
+  const checks = await preflight({ host: 'codex', models: [codexSelection.model], selections: [codexSelection] })
+  assert.ok(checks.some((check) => check.severity === 'block' && check.check === 'codex-auto-start-required'))
+  assert.equal((await dispatch(codexSelection)).error, 'codex-auto-start-required')
+  door.health.capabilities.push('auto-start')
   const other = await startFakeCodexDoor(t, s.home, process.ppid)
   assert.equal(await blocked(codexSelection), true)
   assert.equal((await dispatch(codexSelection)).ok, false)
+  other.health.capabilities = ['models']
+  assert.equal((await dispatch(codexSelection)).error, 'codex-ambiguous')
   assert.deepEqual(other.opens, [])
   assert.deepEqual(door.opens, [])
   other.health.host = 'antigravity'
-  const result = await dispatch(codexSelection)
-  assert.equal(result.pendingVisible, true, JSON.stringify(result))
-  assert.equal(result.host, 'codex')
-  assert.equal(result.session, 'codex-thread-1')
+  door.health.requireExplicitModel = false
+  const noModel = await dispatch({})
+  assert.equal(noModel.ok, true, JSON.stringify(noModel))
+  assert.equal(noModel.host, 'codex')
+  assert.equal(noModel.session, 'codex-thread-1')
   assert.equal(door.opens.length, 1)
+  assert.equal((await sessionNoteOf(s.project, first.id)).run.some((entry) => entry.session === 'codex-thread-1' && entry.host === 'codex'), true)
   assert.deepEqual(s.executor.created, [])
 })
 
-for (const mode of ['refused', 'outcome_unknown', 'disconnect', 'invalid-receipt', 'broadcast-lost', 'broadcast-missing']) {
-  test(`Codex /open ${mode} leaves a safe relay fault with no alternate dispatch`, async (t) => {
+test('Codex accepts receipt IDs without requiring broadcastObserved or turnId', async (t) => {
+  const s = await sandbox(t)
+  const { id } = await twoLegLine(s.engine)
+  const door = await startFakeCodexDoor(t, s.home)
+  const session = 'thread:example.'.padEnd(256, 'a')
+  door.receipt = { ok: true, protocolVersion: '1', host: 'codex', sessionId: session }
+  const result = await s.conduct.advance({ root: s.project, cycle: id, host: 'codex', ...codexSelection })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.deepEqual(result.sessions, [session])
+})
+
+for (const [mode, receiptOf] of [
+  ['refused', ({ token }) => ({ ok: false, protocolVersion: '1', host: 'codex', code: 'refused', detail: token })],
+  ['outcome_unknown', ({ token }) => ({ ok: false, protocolVersion: '1', host: 'codex', code: 'outcome_unknown', detail: token })],
+  ['disconnect', () => null],
+  ['empty session id', ({ receipt }) => ({ ...receipt, sessionId: '' })],
+  ['session id reflects token', ({ receipt, token }) => ({ ...receipt, sessionId: `thread:${token}` })],
+]) {
+  test(`Codex /open ${mode} leaves a normal relay fault without pausing or locking`, async (t) => {
     const s = await sandbox(t)
     const { id, first } = await twoLegLine(s.engine)
     const door = await startFakeCodexDoor(t, s.home)
-    door.receipt = mode === 'disconnect' ? null
-      : mode === 'invalid-receipt' ? { ...door.receipt, pendingVisible: false }
-      : mode === 'broadcast-lost' ? { ...door.receipt, broadcastObserved: false }
-      : mode === 'broadcast-missing' ? { ...door.receipt, broadcastObserved: undefined }
-      : { ok: false, protocolVersion: '1', host: 'codex', code: mode, detail: door.token }
+    door.receipt = receiptOf(door)
     const request = { root: s.project, cycle: id, host: 'codex', ...codexSelection }
     const result = await s.conduct.advance(request)
+    assert.equal(result.failures?.length, 1)
     const fault = (await readRelayFaults(s.project))[first.id]
     assert.equal(fault.host, 'codex')
-    assert.match(fault.detail, mode === 'refused' ? /refused/ : /outcome_unknown/)
+    assert.equal(fault.requiresReconciliation, undefined)
     assert.ok(!JSON.stringify([result, fault, s.logs]).includes(door.token))
-    assert.equal(Boolean((await s.engine.ledger.cycles.show(id)).paused), mode !== 'refused')
-    if (mode !== 'refused') {
-      assert.equal(result.code, 'outcome_unknown')
-      await s.conduct.advance(request)
-    }
+    assert.notEqual((await s.engine.ledger.cycles.show(id)).paused, true)
+    const started = join(s.project, '.superworker', 'meta', 'launch', id, first.id, 'started')
+    await assert.rejects(readFile(started), { code: 'ENOENT' })
     assert.equal(door.opens.length, 1)
     assert.deepEqual(s.executor.created, [])
     assert.deepEqual(s.waits, [])

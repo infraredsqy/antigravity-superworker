@@ -8,9 +8,9 @@ export async function startFakeCodexDoor(t, home, pid = process.pid) {
   const common = { ok: true, protocolVersion: '1', host: 'codex' }
   const state = {
     token,
-    health: { ...common, pid, requireExplicitModel: true, capabilities: ['models'] },
+    health: { ...common, pid, requireExplicitModel: true, capabilities: ['models', 'auto-start'] },
     catalog: { ...common, complete: true, models: [{ id: 'test-model', efforts: ['low', 'high'] }] },
-    receipt: { ...common, sessionId: 'codex-thread-1', pendingVisible: true, broadcastObserved: true },
+    receipt: { ...common, sessionId: 'codex-thread-1', turnId: '66877572-58a5-4b58-a46a-bff51a657bd7' },
     opens: [],
     calls: [],
   }
@@ -23,6 +23,7 @@ export async function startFakeCodexDoor(t, home, pid = process.pid) {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     state.opens.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+    await state.onOpen?.()
     if (!state.receipt) return res.destroy()
     res.end(JSON.stringify(state.receipt))
   })

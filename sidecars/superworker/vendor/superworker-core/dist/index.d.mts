@@ -2459,7 +2459,7 @@ interface AdvanceReceipt {
  * The receipt of one dispatch: the node was handed to a session, and that is all this says.
  *
  * `action` has two words. `opened` — a session was opened just now, and `session` is its receipt.
- * `already_open` — the claim of an earlier dispatch is on disk for this (line, node), so this call
+ * `already_open` — another dispatch claimed this cell or it settled while dispatch was pending, so this call
  * opened nothing and wrote nothing; `session` is absent because that receipt belongs to the call
  * that opened it. The node's result is not in here: the worker files its ticket (`conductor.handoff`)
  * and `conductor.close` settles it.

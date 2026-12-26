@@ -77,9 +77,9 @@ HTTP server. Both roads share one UI protocol face:
   `<dataDir>/conduct-stop.json`, so `hooks/stop-bridge.mjs` routes `fullyIdle === true` `Stop`
   callbacks to the sidecar's `/conduct/stop`. Each successor resolves its own host and selection.
   DSH and Codex own their sessions and advance the shared cycle locally. Antigravity never polls them.
-- **Codex confirmation.** A single verified local door must serve the requested model and effort.
-  The receipt records a chat awaiting user confirmation in Codex. An uncertain delivery pauses the
-  shared cycle before Core releases the dispatch claim, leaving a relay fault for reconciliation.
+- **Codex handoff.** The single verified local door must support automatic turn start. Model
+  selection follows the door's `requireExplicitModel` setting, matching DSH and Antigravity.
+  Failures throw cleanly and record a normal relay fault without pausing the cycle.
 - **Session notes & capability statement.** Every landed dispatch writes the node's run entry into
   `meta/sessions/<node>.json` with the session's real host word (`antigravity` on local legs, the
   target host's own word on a cross-host leg) — the same note a hand-opened or DSH-dispatched node

@@ -81,10 +81,7 @@ function candidateOf(record, requireKind, fallbackHost, file) {
   if (address === null) return null
   const recordHost = nonEmptyString(record.host)
   const namedHost = recordHost !== null && legacyHost === null ? recordHost : null
-  if (namedHost === 'codex' && (
-    expectedKind !== UNIFIED_DOOR_KIND || record.host !== 'codex' || record.address !== '127.0.0.1' ||
-    basename(file) !== `codex-${pid}.json` || !Number.isFinite(Date.parse(nonEmptyString(record.startedAt)))
-  )) return null
+  if (namedHost === 'codex' && expectedKind !== UNIFIED_DOOR_KIND) return null
   return {
     pid,
     port,
@@ -145,8 +142,7 @@ async function probeCandidate(candidate) {
   if (host === null) return null
   if (host === 'codex' || candidate.namedHost === 'codex') {
     if (candidate.namedHost !== 'codex' || body.host !== 'codex' || body.protocolVersion !== '1' ||
-        body.requireExplicitModel !== true || !Array.isArray(body.capabilities) ||
-        !body.capabilities.includes('models') || JSON.stringify(body).includes(candidate.token)) return null
+        !Array.isArray(body.capabilities) || !body.capabilities.includes('models')) return null
   }
   const defaultModel = defaultModelOf(body.defaultModel)
   const defaultModelEffort =
@@ -225,7 +221,6 @@ export async function fetchHostModels(host, timeoutMs = MODELS_TIMEOUT_MS) {
   try {
     answer = await loopbackGet(host.address, capability.port, '/models', host.token, timeoutMs)
   } catch (error) {
-    if (capability.host === 'codex') return degraded('Codex model catalog unavailable')
     return degraded(`GET /models did not answer: ${error instanceof Error ? error.message : String(error)}`)
   }
   if (answer.status === 404) return degraded('the host does not implement GET /models')
@@ -239,14 +234,6 @@ export async function fetchHostModels(host, timeoutMs = MODELS_TIMEOUT_MS) {
     return degraded('GET /models returned invalid JSON')
   }
   if (body.ok !== true) return degraded('GET /models refused the query')
-  if (capability.host === 'codex' && (
-    body.host !== 'codex' || body.protocolVersion !== '1' || body.complete !== true ||
-    !Array.isArray(body.models) || JSON.stringify(body).includes(host.token) ||
-    body.models.some((item) => !isRecord(item) || nonEmptyString(item.id) === null ||
-      !Array.isArray(item.efforts) || item.efforts.length === 0 ||
-      item.efforts.some((effort) => nonEmptyString(effort) === null)) ||
-    new Set(body.models.map((item) => item.id)).size !== body.models.length
-  )) return degraded('Codex returned an invalid or incomplete model catalog')
   return {
     host: nonEmptyString(body.host) ?? capability.host,
     supported: true,
@@ -273,14 +260,14 @@ function routeMatchesCatalog(route, ids) {
  * Validate the group's explicitly configured routes against the one live host's catalog. Called
  * only when routes were stated (an empty group never spends a `/models` round trip).
  */
-async function modelCatalogCheckOf(target, routes, fetchModels, selections) {
+async function modelCatalogCheckOf(target, routes, fetchModels) {
   const host = target.capability.host
   const reading = await fetchModels(target)
   if (!reading.supported || !reading.complete) {
     const detail = nonEmptyString(reading.detail)
     return {
       check: 'model-catalog',
-      severity: host === 'codex' ? 'block' : 'warn',
+      severity: 'warn',
       summary:
         `"${host}" served no complete model catalog${detail === null ? '' : ` (${detail})`}, ` +
         `so ${routes.length} configured route(s) could not be verified`,
@@ -288,11 +275,7 @@ async function modelCatalogCheckOf(target, routes, fetchModels, selections) {
     }
   }
   const ids = new Set(reading.models.map((model) => model.id))
-  const unknown = routes.filter((route) => host === 'codex' ? !ids.has(route) : !routeMatchesCatalog(route, ids))
-  if (host === 'codex' && unknown.length === 0 &&
-      (!selections?.length || selections.some(({ model, effort }) => !supportsCodexSelection(reading, model, effort)))) {
-    return { check: 'model-effort', severity: 'block', summary: 'Codex requires an explicit supported effort for each model.' }
-  }
+  const unknown = routes.filter((route) => !routeMatchesCatalog(route, ids))
   if (unknown.length === 0) {
     return {
       check: 'model-catalog',
@@ -302,16 +285,21 @@ async function modelCatalogCheckOf(target, routes, fetchModels, selections) {
   }
   return {
     check: 'model-catalog',
-    severity: host === 'codex' ? 'block' : 'warn',
+    severity: 'warn',
     summary: `configured route(s) missing from "${host}"'s catalog: ${unknown.join(', ')}`,
     remediation: `List the live catalog with \`hosts --models ${host}\` and re-route these node(s) before launching.`,
   }
 }
 
 export function supportsCodexSelection(catalog, model, effort) {
-  return catalog.supported && catalog.complete && catalog.host === 'codex' &&
-    catalog.models.some((entry) => entry.id === model && entry.efforts?.includes(effort))
+  if (!catalog.supported || !catalog.complete) return true
+  const entry = catalog.models.find((item) => item.id === model)
+  if (!entry) return false
+  if (effort === undefined || effort === null || effort === '') return true
+  return !Array.isArray(entry.efforts) || entry.efforts.includes(effort)
 }
+
+export const CODEX_AUTO_START_REQUIRED = 'Update the shared Codex desktop to a version that starts the first turn.'
 
 /**
  * Build the engine's `preflightHost` probe on the same discovery the `hosts` word rides: the
@@ -346,6 +334,9 @@ export function createPreflightHostProbe({ probe = hostsProbe, homeDir } = {}) {
           },
         ]
       }
+      if (host === 'codex' && !found.capability.capabilities?.includes('auto-start')) {
+        return [{ check: 'codex-auto-start-required', severity: 'block', summary: CODEX_AUTO_START_REQUIRED }]
+      }
       const checks = [
         {
           check: 'host-reachable',
@@ -357,7 +348,7 @@ export function createPreflightHostProbe({ probe = hostsProbe, homeDir } = {}) {
       // groups have per-node model requirements.
       const nodeIds = input.nodeIds ?? []
       const unselected = input.unselected?.length ? input.unselected : routes.length === 0 ? nodeIds : []
-      if (nodeIds.length > 0 && (host === 'codex' || (found.capability.requireExplicitModel && input.unselected?.length))) {
+      if (nodeIds.length > 0 && found.capability.requireExplicitModel === true && input.unselected?.length) {
         // Match Core's catalog check so it can merge the same finding when
         // both probe and catalog participate in the MCP request.
         for (const node of unselected) checks.push({
@@ -374,13 +365,13 @@ export function createPreflightHostProbe({ probe = hostsProbe, homeDir } = {}) {
           remediation: `State a route for "${host}" (config set model <route> --host ${host}, or dispatch --model <route>) before launching.`,
         })
       }
-      if (routes.length > 0) checks.push(await modelCatalogCheckOf(found, routes, fetchModels, input.selections))
+      if (routes.length > 0) checks.push(await modelCatalogCheckOf(found, routes, fetchModels))
       return checks
     } catch (error) {
       return [
         {
           check: 'probe-error',
-          severity: host === 'codex' ? 'block' : 'warn',
+          severity: 'warn',
           summary: `host preflight probe failed for "${host}": ${error instanceof Error ? error.message : String(error)}`,
         },
       ]
@@ -407,7 +398,6 @@ export function createHostsProbe(paths = {}) {
 
     const unifiedDoorsDir = globalDoorsDir(homeDir, env)
     for (const file of await jsonFilesIn(unifiedDoorsDir)) {
-      if (codexOnly && !/^codex-\d+\.json$/.test(basename(file))) continue
       const candidate = candidateOf(await readJsonSafe(file), null, null, file)
       if (!codexOnly || candidate?.namedHost === 'codex') add(candidate)
     }

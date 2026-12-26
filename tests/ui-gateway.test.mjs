@@ -833,8 +833,9 @@ test('the panel opens a Codex node on its configured host and records no local A
   const result = await callGateway(gateway, 'POST', '/api/ui/open', JSON.stringify({
     root: project, kind: 'node', cycle: 'demo', node: node.id,
   }))
-  assert.equal(result.body.pendingVisible, true, JSON.stringify(result.body))
+  assert.equal(result.body.ok, true, JSON.stringify(result.body))
   assert.equal(result.body.host, 'codex')
+  assert.equal(result.body.session, 'codex-thread-1')
   assert.equal(door.opens.length, 1)
   assert.deepEqual(executor.created, [])
   assert.equal(registry.getSession(result.body.session), undefined)
