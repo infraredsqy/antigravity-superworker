@@ -211,3 +211,17 @@ test('hostsProbe preserves effort metadata on /models and degraded label/default
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('local drivingHost skips explicit-model block while cross-host target still blocks', async () => {
+  const agEntry = { ...DSH_ENTRY, capability: { ...DSH_ENTRY.capability, host: 'antigravity', requireExplicitModel: true } }
+  const codexEntry = { ...DSH_ENTRY, capability: { ...DSH_ENTRY.capability, host: 'codex', capabilities: ['auto-start'], requireExplicitModel: true } }
+  const preflightHost = createPreflightHostProbe({
+    probe: fakeProbeOf({ discovered: [agEntry, codexEntry] }),
+    drivingHost: 'antigravity',
+  })
+  const local = await preflightHost({ host: 'antigravity', workspaceRoot: 'C:\\w', models: [], nodeIds: ['n1'], unselected: ['n1'] })
+  assert.equal(local.some((c) => c.check === 'model-unselected' || c.check === 'explicit-model-missing'), false)
+  assert.ok(local.every((c) => c.severity !== 'block'))
+  const remote = await preflightHost({ host: 'codex', workspaceRoot: 'C:\\w', models: [], nodeIds: ['n2'], unselected: ['n2'] })
+  assert.equal(remote.some((c) => c.check === 'model-unselected' && c.severity === 'block'), true)
+})

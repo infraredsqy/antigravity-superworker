@@ -309,7 +309,7 @@ export const CODEX_AUTO_START_REQUIRED = 'Update the shared Codex desktop to a v
  * named, so preflight and `hosts` can no longer disagree about who is online. The placeholder
  * host `"default"` (no driving host, nothing assigned) has no door to probe and stays static.
  */
-export function createPreflightHostProbe({ probe = hostsProbe, homeDir } = {}) {
+export function createPreflightHostProbe({ probe = hostsProbe, homeDir, drivingHost } = {}) {
   const discover = probe?.discover ?? hostsProbe.discover
   const fetchModels = probe?.fetchModels ?? fetchHostModels
   return async function preflightHost(input = {}) {
@@ -348,7 +348,7 @@ export function createPreflightHostProbe({ probe = hostsProbe, homeDir } = {}) {
       // groups have per-node model requirements.
       const nodeIds = input.nodeIds ?? []
       const unselected = input.unselected?.length ? input.unselected : routes.length === 0 ? nodeIds : []
-      if (nodeIds.length > 0 && found.capability.requireExplicitModel === true && input.unselected?.length) {
+      if (nodeIds.length > 0 && host !== drivingHost && found.capability.requireExplicitModel === true && input.unselected?.length) {
         // Match Core's catalog check so it can merge the same finding when
         // both probe and catalog participate in the MCP request.
         for (const node of unselected) checks.push({
@@ -357,7 +357,7 @@ export function createPreflightHostProbe({ probe = hostsProbe, homeDir } = {}) {
           summary: `host "${host}" requires an explicit model, and node "${node}" resolves none: no layer of the settings chain states a model for this host`,
           remediation: `Set one for this node or its line (config set model <route> --host ${host} --node ${node}), or name the model in the dispatch call itself.`,
         })
-      } else if (nodeIds.length > 0 && found.capability.requireExplicitModel === true && routes.length === 0) {
+      } else if (nodeIds.length > 0 && host !== drivingHost && found.capability.requireExplicitModel === true && routes.length === 0) {
         checks.push({
           check: 'explicit-model-missing',
           severity: 'warn',

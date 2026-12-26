@@ -907,7 +907,12 @@ for (const [mode, receiptOf] of [
     door.receipt = receiptOf(door)
     const request = { root: s.project, cycle: id, host: 'codex', ...codexSelection }
     const result = await s.conduct.advance(request)
-    assert.equal(result.failures?.length, 1)
+    if (mode === 'outcome_unknown') {
+      assert.equal(result.ok, false)
+      assert.equal(result.code, 'outcome_unknown')
+    } else {
+      assert.equal(result.failures?.length, 1)
+    }
     const fault = (await readRelayFaults(s.project))[first.id]
     assert.equal(fault.host, 'codex')
     assert.equal(fault.requiresReconciliation, undefined)

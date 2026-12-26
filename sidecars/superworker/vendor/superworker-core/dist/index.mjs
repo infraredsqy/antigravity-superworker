@@ -12538,7 +12538,7 @@ async function preflightCycle(root, cycle, options = {}) {
 			...chainOpts,
 			node: nodeId
 		}))["model"]?.value, host, options.drivingHost);
-		if (selection === void 0 && host === options.drivingHost) {
+		if (selection === void 0 && host === fallbackHost) {
 			const fromEnv = envModel();
 			if (fromEnv !== void 0) selection = { model: fromEnv };
 		}
@@ -12600,7 +12600,7 @@ async function preflightCycle(root, cycle, options = {}) {
 			} catch {
 				catalog = null;
 			}
-			if (catalog !== null && catalog.requireExplicitModel === true && host !== options.drivingHost) for (const nodeId of group.unselected) checks.push({
+			if (catalog !== null && catalog.requireExplicitModel === true && host !== fallbackHost) for (const nodeId of group.unselected) checks.push({
 				check: "model-unselected",
 				severity: "block",
 				summary: `host "${host}" requires an explicit model, and node "${nodeId}" resolves none: no layer of the settings chain states a model for this host`,

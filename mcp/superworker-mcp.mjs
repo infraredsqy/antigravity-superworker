@@ -324,7 +324,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
           pluginsDir,
           drivingHost: 'antigravity',
           hostsProbe,
-          preflightHost: createPreflightHostProbe({ probe: hostsProbe, homeDir }),
+          preflightHost: createPreflightHostProbe({ probe: hostsProbe, homeDir, drivingHost: 'antigravity' }),
           ...(homeDir !== undefined ? { homeDir } : {}),
           readInput: () => Promise.reject(new Error('an agent tool call has no input stream')),
         })

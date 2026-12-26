@@ -55,11 +55,8 @@ export function createCodexAdapter({ homeDir, env = process.env } = {}) {
           },
         )
         const body = JSON.parse(answer.text)
-        if (answer.status >= 400 && answer.status < 500 && body?.ok === false && typeof body.code === 'string' && body.code !== 'outcome_unknown') {
-          return refuse(body.code, 'Codex refused the handoff.')
-        }
-        if (answer.status === 200 && body?.ok === false && typeof body.code === 'string' && body.code !== 'outcome_unknown') {
-          return refuse(body.code, 'Codex refused the handoff.')
+        if (body?.ok === false && typeof body.code === 'string' && body.code.trim().length > 0) {
+          return refuse(body.code.trim(), 'Codex refused the handoff.')
         }
         if (answer.status !== 200 || body?.ok !== true || !isReceiptId(body.sessionId, door.token)) {
           return refuse('open-failed', 'Codex /open returned an invalid receipt.')
