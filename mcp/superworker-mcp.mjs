@@ -1,12 +1,14 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { isMainModule } from '../shared/cli.mjs'
 import { readValidatedJsonRecord } from '../shared/json-record.mjs'
 import { SIDECAR_TOKEN_MIN_LENGTH, discoveryCandidates, loopbackPost, pidIsAlive } from '../shared/sidecar.mjs'
 import { createHostsProbe, createPreflightHostProbe, memoizeHostsProbe } from '../sidecars/superworker/hosts-probe.mjs'
+
+import { createToolHandler, engineResult, runStdio, toolError } from './shared/server.mjs'
+export { argvOf, isHelpOnly, toolDescriptionOf } from './shared/server.mjs'
 
 const DEFAULT_VENDOR_ROOT = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -16,8 +18,6 @@ const DEFAULT_VENDOR_ROOT = resolve(
   'vendor',
   'superworker-core',
 )
-
-const PROTOCOL_VERSION = '2025-03-26'
 
 /**
  * The self-reported server version reads the plugin manifest's own `version` string, so the MCP
@@ -40,32 +40,6 @@ const SERVER_INFO = { name: 'antigravity-superworker', version: serverVersion }
 const SIDECAR_KIND = 'superworker-sidecar'
 // A Codex handoff can spend time checking the live catalog and waiting for the first-turn receipt.
 const MCP_ROUTE_TIMEOUT_MS = 75_000
-
-/**
- * Engine words answerable without a workspace cwd — the single source the tools/call gate
- * consults. When the engine gains another host-independent word, add it here (one place)
- * instead of a word comparison buried in the handler.
- */
-const CWD_FREE_WORDS = new Set(['hosts', 'roster'])
-
-export function argvOf(args = {}) {
-  const word = typeof args.word === 'string' && args.word !== '' ? args.word : undefined
-  const rest = Array.isArray(args.args) ? args.args.filter((item) => typeof item === 'string') : []
-  if (args.help === true) {
-    if (word === undefined) return ['help']
-    return rest[rest.length - 1] === '--help' ? [word, ...rest] : [word, ...rest, '--help']
-  }
-  if (word === undefined) return ['help']
-  return [word, ...rest]
-}
-
-export function isHelpOnly(args = {}, argv = []) {
-  if (args.help === true) return true
-  const word = argv[0]
-  if (word === undefined || word === 'help') return true
-  const last = argv[argv.length - 1]
-  return last === '--help' || last === '-h'
-}
 
 function sidecarDiscoveryCandidates(env = process.env) {
   return discoveryCandidates({ fileName: 'sidecar-discovery.json', env, moduleUrl: import.meta.url })
@@ -156,226 +130,75 @@ export function parseConductArgs(argv, word) {
   return { ...out, wantsJson, dryRun, unmatched }
 }
 
-export function toolDescriptionOf(engine) {
-  const index = engine.describe()
-  const what = index.shape.split('\n')[0] ?? 'superworker — the pipeline words'
-  return (
-    `${what}. Use cwd for the workspace. help:true gives the index or help for the supplied word and args. ` +
-    'Omit help to run the word.'
-  )
-}
-
-const INPUT_SCHEMA = {
-  type: 'object',
-  properties: {
-    word: {
-      type: 'string',
-      description: 'the word to answer or run ("help" answers the index)',
-    },
-    args: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'the rest of the line for a word that takes one',
-    },
-    help: {
-      type: 'boolean',
-      description:
-        'true: answer the index (no word), that word\'s own page (word only), or that exact call\'s page (word plus args), instead of running it',
-    },
-    cwd: {
-      type: 'string',
-      description:
-        'absolute path to the active workspace root (required for workspace-scoped commands; use Active Workspace / Command Working Directory)',
-    },
-  },
-  additionalProperties: false,
-}
-
-function jsonRpcResult(id, result) {
-  return { jsonrpc: '2.0', id, result }
-}
-
-function jsonRpcError(id, code, message) {
-  return { jsonrpc: '2.0', id, error: { code, message } }
-}
-
-function toolError(text) {
-  return { content: [{ type: 'text', text }], isError: true }
-}
-
 export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } = {}) {
-  let enginePromise
-  const getEngine = () => {
-    if (!enginePromise) {
-      enginePromise = import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
-    }
-    return enginePromise
-  }
   const pluginsDir = join(vendorRoot, 'plugins')
+  return createToolHandler({ serverInfo: SERVER_INFO, vendorRoot, callTool })
 
-  return async function handleMessage(message) {
-    if (!message || typeof message !== 'object') {
-      return jsonRpcError(null, -32600, 'Invalid Request')
+  async function callTool({ engine, argv, cwd, helpOnly, noCwdNeeded }) {
+    const rawCwd = cwd?.trim() ?? ''
+    const validCwd = isAbsolute(rawCwd)
+    if (!noCwdNeeded && !validCwd) {
+      return toolError('cwd is required and must be an absolute path to the workspace root')
     }
+    const root = validCwd ? rawCwd : (homeDir ?? homedir())
 
-    const hasId = Object.prototype.hasOwnProperty.call(message, 'id')
-    const id = hasId ? message.id : null
-    const method = message.method
-    const params = message.params && typeof message.params === 'object' ? message.params : {}
-
-    if (!hasId) {
-      return null
-    }
-
-    if (method === 'initialize') {
-      const protocolVersion = typeof params.protocolVersion === 'string' && params.protocolVersion.length > 0
-        ? params.protocolVersion
-        : PROTOCOL_VERSION
-      return jsonRpcResult(id, {
-        protocolVersion,
-        capabilities: { tools: {} },
-        serverInfo: SERVER_INFO,
-      })
-    }
-
-    if (method === 'ping') {
-      return jsonRpcResult(id, {})
-    }
-
-    if (method === 'tools/list') {
-      const engine = await getEngine()
-      return jsonRpcResult(id, {
-        tools: [
-          {
-            name: 'superworker',
-            description: toolDescriptionOf(engine),
-            inputSchema: INPUT_SCHEMA,
-          },
-        ],
-      })
-    }
-
-    if (method === 'tools/call') {
-      const toolName = params.name
-      if (toolName !== 'superworker') {
-        return jsonRpcResult(id, toolError(`Unknown tool: ${String(toolName ?? '')}`))
+    if (!helpOnly && (argv[0] === 'advance' || argv[0] === 'dispatch')) {
+      const parsed = parseConductArgs(argv, argv[0])
+      if (parsed.unmatched.length > 0) {
+        process.stderr.write(
+          `[superworker-mcp] ${argv[0]}: ignoring unplaced positional argument(s): ${parsed.unmatched.join(', ')}\n`,
+        )
       }
-
-      const toolArgs = params.arguments && typeof params.arguments === 'object' ? params.arguments : {}
-      const argv = argvOf(toolArgs)
-      const helpOnly = isHelpOnly(toolArgs, argv)
-      const noCwdNeeded = helpOnly || CWD_FREE_WORDS.has(argv[0])
-      const rawCwd = typeof toolArgs.cwd === 'string' ? toolArgs.cwd.trim() : ''
-      const validCwd = rawCwd.length > 0 && isAbsolute(rawCwd)
-
-      if (!noCwdNeeded && !validCwd) {
-        return jsonRpcResult(id, toolError('cwd is required and must be an absolute path to the workspace root'))
-      }
-
-      const root = validCwd ? rawCwd : (homeDir ?? homedir())
-
-      try {
-        if (!helpOnly && (argv[0] === 'advance' || argv[0] === 'dispatch')) {
-          const parsed = parseConductArgs(argv, argv[0])
-          if (parsed.unmatched.length > 0) {
-            process.stderr.write(
-              `[superworker-mcp] ${argv[0]}: ignoring unplaced positional argument(s): ${parsed.unmatched.join(', ')}\n`,
-            )
+      if (!parsed.dryRun) {
+        const sidecar = await discoverLiveSidecar(process.env)
+        if (sidecar !== null) {
+          const route = argv[0] === 'dispatch' ? '/conduct/dispatch' : '/conduct/advance'
+          const payload = {
+            root,
+            ...(parsed.cycle ? { cycle: parsed.cycle } : {}),
+            ...(parsed.node ? { node: parsed.node } : {}),
+            ...(parsed.model ? { model: parsed.model } : {}),
+            ...(parsed.effort ? { effort: parsed.effort } : {}),
+            ...(parsed.host ? { host: parsed.host } : {}),
           }
-          if (!parsed.dryRun) {
-            const sidecar = await discoverLiveSidecar(process.env)
-            if (sidecar !== null) {
-              const route = argv[0] === 'dispatch' ? '/conduct/dispatch' : '/conduct/advance'
-              const payload = {
-                root,
-                ...(parsed.cycle ? { cycle: parsed.cycle } : {}),
-                ...(parsed.node ? { node: parsed.node } : {}),
-                ...(parsed.model ? { model: parsed.model } : {}),
-                ...(parsed.effort ? { effort: parsed.effort } : {}),
-                ...(parsed.host ? { host: parsed.host } : {}),
-              }
-              const res = await loopbackPost({
-                port: sidecar.port,
-                path: route,
-                token: sidecar.token,
-                body: payload,
-                timeoutMs: MCP_ROUTE_TIMEOUT_MS,
-                rejectOnError: true,
-              }).catch(() => null)
-              if (!res?.ok || res.status !== 200 || res.body === null) {
-                return jsonRpcResult(id, toolError(`${argv[0]} received no valid sidecar receipt.`))
-              }
-              if (res.body.ok !== true) {
-                return jsonRpcResult(id, toolError(`${argv[0]} refused: ${res.body.error ?? 'conduct_refused'}`))
-              }
-              const failures = res.body.failures?.map((failure) => `\n${failure.node_id}: ${failure.error}`).join('') ?? ''
-              const text = parsed.wantsJson
-                ? JSON.stringify(res.body, null, 2)
-                : `${argv[0]}: ${res.body.plan ?? res.body.action ?? 'ok'} (host=${res.body.host ?? 'sidecar'}${res.body.cycle ? `, cycle=${res.body.cycle}` : ''})${failures}`
-              return jsonRpcResult(id, { content: [{ type: 'text', text }] })
-            }
+          const res = await loopbackPost({
+            port: sidecar.port,
+            path: route,
+            token: sidecar.token,
+            body: payload,
+            timeoutMs: MCP_ROUTE_TIMEOUT_MS,
+            rejectOnError: true,
+          }).catch(() => null)
+          if (!res?.ok || res.status !== 200 || res.body === null) {
+            return toolError(`${argv[0]} received no valid sidecar receipt.`)
           }
+          if (res.body.ok !== true) {
+            return toolError(`${argv[0]} refused: ${res.body.error ?? 'conduct_refused'}`)
+          }
+          const failures = res.body.failures?.map((failure) => `\n${failure.node_id}: ${failure.error}`).join('') ?? ''
+          const text = parsed.wantsJson
+            ? JSON.stringify(res.body, null, 2)
+            : `${argv[0]}: ${res.body.plan ?? res.body.action ?? 'ok'} (host=${res.body.host ?? 'sidecar'}${res.body.cycle ? `, cycle=${res.body.cycle}` : ''})${failures}`
+          return { content: [{ type: 'text', text }] }
         }
-
-        const engine = await getEngine()
-        const hostsProbe = memoizeHostsProbe(createHostsProbe(engine))
-        const outcome = await engine.answer(argv, {
-          root,
-          pluginsDir,
-          drivingHost: 'antigravity',
-          hostsProbe,
-          preflightHost: createPreflightHostProbe({ probe: hostsProbe, homeDir, drivingHost: 'antigravity' }),
-          ...(homeDir !== undefined ? { homeDir } : {}),
-          readInput: () => Promise.reject(new Error('an agent tool call has no input stream')),
-        })
-
-        let stdout = outcome.stdout ?? ''
-        if (typeof engine.longResultPointerOf === 'function') {
-          const wordKey = argv.length >= 2 ? `${argv[0]} ${argv[1]}` : (argv[0] ?? '')
-          const pointer = engine.longResultPointerOf(stdout, wordKey)
-          if (pointer !== null && pointer !== undefined) {
-            stdout = `${stdout}\n(${pointer})\n`
-          }
-        }
-
-        const stderr = outcome.stderr ?? ''
-        const text = `${stdout}${stderr}${outcome.code === 0 ? '' : `\n(exit code ${outcome.code})`}`
-        return jsonRpcResult(id, {
-          content: [{ type: 'text', text }],
-          ...(outcome.code !== 0 ? { isError: true } : {}),
-        })
-      } catch (error) {
-        return jsonRpcResult(id, toolError(error instanceof Error ? error.message : String(error)))
       }
     }
 
-    return jsonRpcError(id, -32601, `Method not found: ${String(method ?? '')}`)
+    const hostsProbe = memoizeHostsProbe(createHostsProbe(engine))
+    const outcome = await engine.answer(argv, {
+      root,
+      pluginsDir,
+      drivingHost: 'antigravity',
+      hostsProbe,
+      preflightHost: createPreflightHostProbe({ probe: hostsProbe, homeDir, drivingHost: 'antigravity' }),
+      ...(homeDir !== undefined ? { homeDir } : {}),
+      readInput: () => Promise.reject(new Error('an agent tool call has no input stream')),
+    })
+
+    return engineResult(outcome, engine, argv)
   }
 }
 
 if (isMainModule(import.meta.url)) {
-  const vendorRoot = process.env.SW_MCP_VENDOR_ROOT || DEFAULT_VENDOR_ROOT
-  const handle = createMcpHandler({ vendorRoot })
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-
-  let queue = Promise.resolve()
-  rl.on('line', (line) => {
-    const trimmed = line.trim()
-    if (trimmed.length === 0) return
-    queue = queue.then(async () => {
-      let message
-      try {
-        message = JSON.parse(trimmed)
-      } catch {
-        process.stdout.write('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}\n')
-        return
-      }
-      const response = await handle(message)
-      if (response !== null) {
-        process.stdout.write(`${JSON.stringify(response)}\n`)
-      }
-    }).catch((error) => {
-      process.stderr.write(`[superworker-mcp] ${error instanceof Error ? error.stack || error.message : String(error)}\n`)
-    })
-  })
+  runStdio(createMcpHandler({ vendorRoot: process.env.SW_MCP_VENDOR_ROOT || DEFAULT_VENDOR_ROOT }))
 }

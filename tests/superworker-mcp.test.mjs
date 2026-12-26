@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { createMcpHandler } from '../mcp/superworker-mcp.mjs'
+import { argvOf, createMcpHandler } from '../mcp/superworker-mcp.mjs'
 import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -82,6 +82,14 @@ function startMcpClient(env = {}) {
 
   return { request, notify, close, getStderr: () => stderr }
 }
+
+test('compound names preserve argument boundaries and help without parsing a command line', () => {
+  const args = ['--text', 'hello  world', '"quoted"', '']
+  assert.deepEqual(argvOf({ word: 'instruction add', args }), ['instruction', 'add', ...args])
+  assert.deepEqual(argvOf({ word: 'config describe', args: ['-h'], help: true }), ['config', 'describe', '-h'])
+  assert.deepEqual(argvOf({ word: 'dispatch c1' }, { dispatch: {} }), ['dispatch c1'])
+  assert.deepEqual(argvOf({ word: 'advance --cycle c1' }), ['advance --cycle c1'])
+})
 
 test('superworker stdio MCP server answers every scenario over one spawned client', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'ag-sw-mcp-home-'))
@@ -167,6 +175,25 @@ test('superworker stdio MCP server answers every scenario over one spawned clien
         arguments: { word: 'dag', args: ['list'], cwd: workspace },
       })
       assert.notEqual(dagListResp.result.isError, true, dagListResp.result.content[0].text)
+    })
+
+    await t.test('compound words use the same plugin keys and plugin commands as split argv', async () => {
+      const call = async (word, args) => {
+        const response = await client.request('tools/call', {
+          name: 'superworker', arguments: { cwd: workspace, word, args },
+        })
+        assert.notEqual(response.result.isError, true, response.result.content[0].text)
+        return response.result.content[0].text
+      }
+      const keys = ['code', 'test_tier', 'doc_sync']
+      const config = await call('config', ['describe', ...keys])
+      for (const key of keys) assert.ok(config.includes(key))
+      assert.equal(await call('config describe', keys), config)
+      const text = 'preserve  --flags and spaces'
+      await call('instruction add', ['--text', text])
+      const listing = await call('instruction', ['list'])
+      assert.ok(listing.includes(text), listing)
+      assert.equal(await call('instruction list', []), listing)
     })
 
     // 6. Invalid subcommand returns isError: true with exit code

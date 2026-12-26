@@ -56,6 +56,10 @@ Each host handles its own completion, settlement, and advance.
 
 ## Development
 
+The shared SuperWorker MCP implementation lives in `mcp/shared/`. Codex copies that directory during development. Both plugins ship their own copy and handle workspace selection and dispatch locally. Edit shared tool descriptions, argument handling and stdio here.
+
+Pass the first command word in `word` and each remaining argument separately. For example, use `{"word":"config","args":["describe","code","test_tier","doc_sync"],"cwd":"/path/to/project"}`.
+
 ```sh
 node --test tests/*.test.mjs
 ```
