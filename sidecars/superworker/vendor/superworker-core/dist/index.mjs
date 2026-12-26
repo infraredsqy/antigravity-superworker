@@ -10800,16 +10800,16 @@ function createSeamLanding(deps) {
 	return { landOffers };
 }
 // src/conductor/observe.ts
-/** Build the observer one conductor context records its advance failures through. */
+/** Build the observer one conductor context records its dispatch failures through. */
 function createFaultObserver(root, drivingHost) {
-	async function noteDispatchFault(cycleId, nodeId, error) {
+	async function noteDispatchFault(cycleId, nodeId, error, source = "advance") {
 		try {
 			await recordRelayFault(root, {
 				node: nodeId,
 				cycle: cycleId,
 				code: isRecordError(error) ? error.code : "dispatch-failed",
 				detail: messageOf(error),
-				source: "advance",
+				source,
 				...drivingHost === void 0 ? {} : { host: drivingHost }
 			});
 		} catch {}
@@ -10952,18 +10952,19 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 	async function finishDispatch(claim, opened) {
 		const { cycleId, nodeId, owner, settled } = claim;
 		const placeholder = dispatchingMarkerPath(paths, cycleId, nodeId);
-		await withLedgerLock(paths, async () => {
+		return withLedgerLock(paths, async () => {
 			const current = placeholderOwner(placeholder);
-			if (current !== void 0 && current !== owner) return;
+			if (current !== void 0 && current !== owner) return false;
 			try {
-				if (opened === null) return;
-				if (holdOrdinal(await resolveCycle(cycleId), nodeId) !== settled) return;
+				if (opened === null) return current === owner && holdOrdinal(await resolveCycle(cycleId), nodeId) === settled;
+				if (holdOrdinal(await resolveCycle(cycleId), nodeId) !== settled) return false;
 				if (current === void 0) {
-					if (isFileThere(startedMarkerPath(paths, cycleId, nodeId))) return;
+					if (isFileThere(startedMarkerPath(paths, cycleId, nodeId))) return false;
 					throw new Error(`dispatching placeholder missing for ${nodeId}`);
 				}
 				await writeStartedMarker(cycleId, nodeId);
 				await washRelayFault(root, nodeId, opened.warnings);
+				return true;
 			} finally {
 				if (current === owner) await tryUnlinkWithRetry(placeholder);
 			}
@@ -11152,19 +11153,24 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		const plan = await planNext(root, { cycle: cycleId }, chainOptions);
 		const dispatches = [];
 		const failures = [];
-		if (plan.action === "dispatch" && steps.openSessions && steps.dispatch !== void 0) for (const cell of plan.nodes) try {
-			if (plan.nodes.length > 1 && !cycleHoldingIds(await resolveCycle(cycleId)).includes(cell.node_id)) continue;
-			dispatches.push({
-				node_id: cell.node_id,
-				receipt: await steps.dispatch(cell.node_id)
-			});
-		} catch (error) {
-			const message = messageOf(error);
-			failures.push({
-				node_id: cell.node_id,
-				error: message
-			});
-			await noteDispatchFault(cycleId, cell.node_id, error);
+		if (plan.action === "dispatch" && steps.openSessions && steps.dispatch !== void 0) for (const cell of plan.nodes) {
+			let faultHandled = false;
+			try {
+				if (plan.nodes.length > 1 && !cycleHoldingIds(await resolveCycle(cycleId)).includes(cell.node_id)) continue;
+				dispatches.push({
+					node_id: cell.node_id,
+					receipt: await steps.dispatch(cell.node_id, () => {
+						faultHandled = true;
+					})
+				});
+			} catch (error) {
+				const message = messageOf(error);
+				failures.push({
+					node_id: cell.node_id,
+					error: message
+				});
+				if (!faultHandled) await noteDispatchFault(cycleId, cell.node_id, error);
+			}
 		}
 		const after = await planNext(root, { cycle: cycleId }, chainOptions);
 		return {
@@ -11189,6 +11195,7 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		claimMissingError,
 		claimDispatch,
 		finishDispatch,
+		noteDispatchFault,
 		dispatchScene,
 		refuseBlockedSchedule,
 		settleScene,
@@ -11469,6 +11476,90 @@ async function prepareDispatch(root, target = {}, options = {}) {
 /** The planning and dispatch-side verbs: the next plan, material preparation, dispatch and its rehearsal, and started-claim reads. */
 function conductorDispatchVerbs(ctx) {
 	const { root, paths, options, executor } = ctx;
+	async function dispatchWithFault(input, fault) {
+		const { cycle, cycleId, nodeId, known, material: cell } = await ctx.dispatchScene(input);
+		const nodeTitle = String(known.title ?? "");
+		if (cell.started) return {
+			action: "already_open",
+			cycle: cycleId,
+			node_id: nodeId,
+			node_title: nodeTitle,
+			prompt: launchPromptPath(paths, cycleId, nodeId),
+			prompt_text: promptTextOf(nodeId)
+		};
+		await ctx.refuseBlockedSchedule(cycle);
+		const { assembly, folders, ctx: pluginContextValue, warnings } = await ctx.pluginContext({
+			cycle,
+			nodeId
+		});
+		const reasons = await collectGates("dispatch", pluginContextValue, folders, warnings, false, assembly);
+		if (reasons.length > 0) throw new RecordError("dispatch_blocked", paths.stateJson, `dispatch of node "${nodeId}" is blocked by plugin gate(s):\n` + reasons.map((reason) => `  - ${reason}`).join("\n"));
+		if (executor === void 0) throw new Error("conductor.dispatch needs an injected executor (RecordOpenOptions.executor)");
+		const promptPath = launchPromptPath(paths, cycleId, nodeId);
+		let material;
+		if (cell.prompt_on_disk) material = {
+			prompt: promptPath,
+			prompt_text: promptTextOf(nodeId)
+		};
+		else {
+			const slot = (await prepareDispatch(root, {
+				cycle: cycleId,
+				node: nodeId
+			}, ctx.prepareOptions(assembly))).nodes[0];
+			if (slot === void 0 || slot.node_id !== nodeId) throw new Error(`node ${nodeId} is not on this dispatch's list (not in hand, its session is already out, or it already filed a ticket); nothing was prepared`);
+			material = slot;
+		}
+		const host = await ctx.hostOf(cycle, nodeId, input?.host);
+		const selection = await ctx.selectionOf(cycle, nodeId, input?.model, input?.effort, host);
+		warnings.push(...await ctx.selectionWarnings(host, selection));
+		const dryRun = envSpawnDryRun();
+		const request = {
+			cycle: cycleId,
+			node: nodeId,
+			role: "execute",
+			...known.inserted_by === void 0 ? {} : { inserted_by: known.inserted_by },
+			prompt: material.prompt_text,
+			...selection.model === void 0 ? {} : { model: selection.model },
+			...selection.effort === void 0 ? {} : { effort: selection.effort },
+			...host === void 0 ? {} : { host },
+			...dryRun ? { dryRun: true } : {}
+		};
+		const claim = dryRun ? void 0 : await ctx.claimDispatch(cycle, nodeId);
+		if (!dryRun && !claim) return {
+			action: "already_open",
+			cycle: cycleId,
+			node_id: nodeId,
+			node_title: nodeTitle,
+			prompt: launchPromptPath(paths, cycleId, nodeId),
+			prompt_text: promptTextOf(nodeId)
+		};
+		let session;
+		try {
+			session = await executor.dispatch(request);
+		} catch (error) {
+			if (claim) {
+				if (await ctx.finishDispatch(claim, null).catch(() => false)) await ctx.noteDispatchFault(cycleId, nodeId, error, fault?.source ?? "dispatch");
+				fault?.handled();
+			} else if (dryRun) fault?.handled();
+			throw error;
+		}
+		if (claim) try {
+			await ctx.finishDispatch(claim, { warnings });
+		} catch (error) {
+			throw ctx.claimMissingError(nodeId, session, error);
+		}
+		const receipt = {
+			action: "opened",
+			cycle: cycleId,
+			node_id: nodeId,
+			node_title: nodeTitle,
+			prompt: material.prompt,
+			prompt_text: material.prompt_text,
+			session
+		};
+		setWarnings(receipt, warnings);
+		return receipt;
+	}
 	return {
 		next: async (input) => {
 			const plan = await planNext(root, input ?? {}, { homeDir: options.homeDir });
@@ -11488,87 +11579,8 @@ function conductorDispatchVerbs(ctx) {
 				...input?.node === void 0 || input.node === "" ? {} : { node: input.node }
 			}, ctx.prepareOptions());
 		},
-		dispatch: async (input) => {
-			const { cycle, cycleId, nodeId, known, material: cell } = await ctx.dispatchScene(input);
-			const nodeTitle = String(known.title ?? "");
-			if (cell.started) return {
-				action: "already_open",
-				cycle: cycleId,
-				node_id: nodeId,
-				node_title: nodeTitle,
-				prompt: launchPromptPath(paths, cycleId, nodeId),
-				prompt_text: promptTextOf(nodeId)
-			};
-			await ctx.refuseBlockedSchedule(cycle);
-			const { assembly, folders, ctx: pluginContextValue, warnings } = await ctx.pluginContext({
-				cycle,
-				nodeId
-			});
-			const reasons = await collectGates("dispatch", pluginContextValue, folders, warnings, false, assembly);
-			if (reasons.length > 0) throw new RecordError("dispatch_blocked", paths.stateJson, `dispatch of node "${nodeId}" is blocked by plugin gate(s):\n` + reasons.map((reason) => `  - ${reason}`).join("\n"));
-			if (executor === void 0) throw new Error("conductor.dispatch needs an injected executor (RecordOpenOptions.executor)");
-			const promptPath = launchPromptPath(paths, cycleId, nodeId);
-			let material;
-			if (cell.prompt_on_disk) material = {
-				prompt: promptPath,
-				prompt_text: promptTextOf(nodeId)
-			};
-			else {
-				const slot = (await prepareDispatch(root, {
-					cycle: cycleId,
-					node: nodeId
-				}, ctx.prepareOptions(assembly))).nodes[0];
-				if (slot === void 0 || slot.node_id !== nodeId) throw new Error(`node ${nodeId} is not on this dispatch's list (not in hand, its session is already out, or it already filed a ticket); nothing was prepared`);
-				material = slot;
-			}
-			const host = await ctx.hostOf(cycle, nodeId, input?.host);
-			const selection = await ctx.selectionOf(cycle, nodeId, input?.model, input?.effort, host);
-			warnings.push(...await ctx.selectionWarnings(host, selection));
-			const dryRun = envSpawnDryRun();
-			const request = {
-				cycle: cycleId,
-				node: nodeId,
-				role: "execute",
-				...known.inserted_by === void 0 ? {} : { inserted_by: known.inserted_by },
-				prompt: material.prompt_text,
-				...selection.model === void 0 ? {} : { model: selection.model },
-				...selection.effort === void 0 ? {} : { effort: selection.effort },
-				...host === void 0 ? {} : { host },
-				...dryRun ? { dryRun: true } : {}
-			};
-			const claim = dryRun ? void 0 : await ctx.claimDispatch(cycle, nodeId);
-			if (!dryRun && !claim) return {
-				action: "already_open",
-				cycle: cycleId,
-				node_id: nodeId,
-				node_title: nodeTitle,
-				prompt: launchPromptPath(paths, cycleId, nodeId),
-				prompt_text: promptTextOf(nodeId)
-			};
-			let session;
-			try {
-				session = await executor.dispatch(request);
-			} catch (error) {
-				if (claim) await ctx.finishDispatch(claim, null).catch(() => void 0);
-				throw error;
-			}
-			if (claim) try {
-				await ctx.finishDispatch(claim, { warnings });
-			} catch (error) {
-				throw ctx.claimMissingError(nodeId, session, error);
-			}
-			const receipt = {
-				action: "opened",
-				cycle: cycleId,
-				node_id: nodeId,
-				node_title: nodeTitle,
-				prompt: material.prompt,
-				prompt_text: material.prompt_text,
-				session
-			};
-			setWarnings(receipt, warnings);
-			return receipt;
-		},
+		dispatch: (input) => dispatchWithFault(input),
+		dispatchWithFault,
 		/**
 		* The rehearsal of one dispatch: the same gates (a dispatch-time block is reported, not thrown) and the same
 		* eligibility reads (a dispatch-time block and the plan's own refusal are reported in `blocked`,
@@ -12767,7 +12779,7 @@ function conductorDoctorVerbs(ctx) {
 * It does not settle anything: a line advances on the state it reads, and the node whose work ended is
 * recorded by `settle` (or by `close`, which settles and then takes these same steps without a session).
 */
-function createAdvanceVerb(ctx, base) {
+function createAdvanceVerb(ctx, dispatchWithFault) {
 	return async (input) => {
 		const explicit = normalizeNamedSelection(ctx.paths.stateJson, input?.model, input?.effort);
 		const cycle = await ctx.resolveCycle(input?.cycle);
@@ -12779,10 +12791,13 @@ function createAdvanceVerb(ctx, base) {
 		};
 		return ctx.applySteps(cycleId, {
 			openSessions: input?.openSessions !== false,
-			dispatch: (nodeId) => base.dispatch({
+			dispatch: (nodeId, skipFault) => dispatchWithFault({
 				cycle: cycleId,
 				node: nodeId,
 				...shared
+			}, {
+				source: "advance",
+				handled: skipFault
 			})
 		});
 	};
@@ -12846,7 +12861,7 @@ function createConductorNamespace(root, executor, options = {}) {
 	const settle = conductorSettleVerbs(context);
 	const handoff = conductorHandoffVerbs(context);
 	const doctor = conductorDoctorVerbs(context);
-	const base = {
+	return {
 		next: dispatch.next,
 		prepare: dispatch.prepare,
 		handoff: handoff.handoff,
@@ -12860,11 +12875,8 @@ function createConductorNamespace(root, executor, options = {}) {
 		pluginCommands: doctor.pluginCommands,
 		handoffForm: handoff.handoffForm,
 		doctor: doctor.doctor,
-		preflight: doctor.preflight
-	};
-	return {
-		...base,
-		advance: createAdvanceVerb(context, base)
+		preflight: doctor.preflight,
+		advance: createAdvanceVerb(context, dispatch.dispatchWithFault)
 	};
 }
 // src/migrate.ts

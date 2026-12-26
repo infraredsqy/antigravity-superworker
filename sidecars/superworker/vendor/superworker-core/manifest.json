@@ -9,8 +9,8 @@
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 780134,
-      "sha256": "4d7530479782d4c987a727141ec580e5a588ec664dfc256b3f95a6635cd4f68e"
+      "bytes": 780631,
+      "sha256": "e7cbab8028d85808be3c8854f087e7f744df32e690fc180347c0097f65f95ad3"
     },
     {
       "path": "dist/merge-ledger.mjs",
