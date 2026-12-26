@@ -87,9 +87,19 @@
     }, refusedOutcome)
   }
 
+  function openedOutcome(answer, session) {
+    var outcome = { ok: true, text: '' }
+    if (session) outcome.session = session
+    if (answer.pendingVisible) {
+      outcome.pendingVisible = answer.pendingVisible
+      outcome.text = 'Confirm the chat in Codex and authorize --visible there to start work.'
+    }
+    return outcome
+  }
+
   function openDoor(payload) {
     return postOutcome('/api/ui/open', payload).then(function (answer) {
-      return answer.ok === true ? { ok: true, text: '', session: answer.session } : answer
+      return answer.ok === true ? openedOutcome(answer, answer.session) : answer
     })
   }
 
@@ -451,7 +461,7 @@
           var detail = first && typeof first.error === 'string' ? first.error : 'dispatch-refused'
           return { ok: false, code: 'dispatch-refused', detail: detail }
         }
-        return sessions.length > 0 ? { ok: true, text: '', session: sessions[0] } : { ok: true, text: '' }
+        return openedOutcome(answer, sessions[0])
       })
     },
     retryNode: function (_sessionId, workspaceRoot, cycle, node) {
@@ -459,9 +469,7 @@
       if (typeof cycle === 'string' && cycle.length > 0) payload.cycle = cycle
       return postOutcome('/api/ui/conduct', payload).then(function (answer) {
         if (answer.ok !== true) return answer
-        return typeof answer.session === 'string' && answer.session.length > 0
-          ? { ok: true, text: '', session: answer.session }
-          : { ok: true, text: '' }
+        return openedOutcome(answer, answer.session)
       })
     },
     consultMigration: function (_sessionId, workspaceRoot) {

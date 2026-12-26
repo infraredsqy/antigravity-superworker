@@ -54,9 +54,8 @@ it mounts on `sidecar_sdk`; in plain Node and tests, it falls back to a zero-dep
 HTTP server. Both roads share one UI protocol face:
 
 - **No raw CLI relay.** Browser writes (`ui-words.mjs`, `ui-doors.mjs`) map strictly to engine
-  `words` actions or `conductor` verbs (`plan`, `advance`, `pause`, `resume`). The node door
-  records the session it opens in the engine's session notes (`meta/sessions/`) under the
-  `antigravity` host word, the same attribution a DSH dispatch writes.
+  `words` actions or `conductor` verbs. Opening a node from the panel uses the same dispatch
+  path as the MCP tool, including the node's configured host, model and effort.
 - **Shared shape judgements.** Workspace reads (`ui-reading.mjs`) use the vendored engine's storage
   and words modules so record interpretation matches DSH. The one cell not read off the disk is the
   sessions' `alive` set: it is computed at read time from the local Antigravity language server's
@@ -76,8 +75,11 @@ HTTP server. Both roads share one UI protocol face:
   state (sessions it opened, cell mapping, round and retry counts).
 - **Host routing & ownership.** Local legs run through `agentapi` directly and are tracked in
   `<dataDir>/conduct-stop.json`, so `hooks/stop-bridge.mjs` routes `fullyIdle === true` `Stop`
-  callbacks to the sidecar's `/conduct/stop`. Cross-host `dsh` legs are one-way baton-pass
-  dispatches through `dsh-adapter.mjs` (no cross-host `Stop` callback or polling).
+  callbacks to the sidecar's `/conduct/stop`. Each successor resolves its own host and selection.
+  DSH and Codex own their sessions and advance the shared cycle locally. Antigravity never polls them.
+- **Codex confirmation.** A single verified local door must serve the requested model and effort.
+  The receipt records a chat awaiting user confirmation in Codex. An uncertain delivery pauses the
+  shared cycle before Core releases the dispatch claim, leaving a relay fault for reconciliation.
 - **Session notes & capability statement.** Every landed dispatch writes the node's run entry into
   `meta/sessions/<node>.json` with the session's real host word (`antigravity` on local legs, the
   target host's own word on a cross-host leg) — the same note a hand-opened or DSH-dispatched node

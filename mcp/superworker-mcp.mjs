@@ -38,7 +38,8 @@ const SERVER_INFO = { name: 'antigravity-superworker', version: serverVersion }
 
 /** Sidecar-discovery record kind, and the conduct route timeout the MCP surface rides. */
 const SIDECAR_KIND = 'superworker-sidecar'
-const MCP_ROUTE_TIMEOUT_MS = 15_000
+// The sidecar may need a live model lookup followed by a 60s Codex chat creation.
+const MCP_ROUTE_TIMEOUT_MS = 75_000
 
 /**
  * Engine words answerable without a workspace cwd — the single source the tools/call gate
@@ -113,14 +114,13 @@ export function parseConductArgs(argv, word) {
       out.node = rest[++i]
       continue
     }
-    if (arg === '--model' && i + 1 < rest.length) {
-      out.model = rest[++i]
+    if (arg === '--host' || arg === '--model' || arg === '--effort') {
+      const value = rest[++i]
+      if (!value?.trim() || value.startsWith('-')) throw new Error(`${arg} requires a value`)
+      out[arg.slice(2)] = value
       continue
     }
-    if (arg === '--host' && i + 1 < rest.length) {
-      out.host = rest[++i]
-      continue
-    }
+    if (/^--(host|model|effort)=/.test(arg)) throw new Error('Pass the flag and its value as separate arguments.')
     if (!arg.startsWith('-')) {
       positionals.push(arg)
     }
@@ -160,10 +160,10 @@ export function toolDescriptionOf(engine) {
   const index = engine.describe()
   const what = index.shape.split('\n')[0] ?? 'superworker — the pipeline words'
   return (
-    `${what}. The words answer from the workspace passed in cwd. ` +
-    'help:true gives the word index; help:true plus a word gives that word\'s own page; ' +
-    'help:true plus a word and its args gives that exact call\'s page (word:"dag", args:["list"] ' +
-    'asks dag list --help). A word with args and no help runs it.'
+    `${what}. Use cwd for the workspace. help:true gives the index or help for the supplied word and args. ` +
+    'Omit help to run the word. ' +
+    'Before dispatch or advance to Codex, save host codex, model and effort in the shared configuration. ' +
+    'pendingVisible means the user must see the new chat and authorize --visible in Codex before work starts. Never resend an unknown outcome.'
   )
 }
 
@@ -293,6 +293,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
                 ...(parsed.cycle ? { cycle: parsed.cycle } : {}),
                 ...(parsed.node ? { node: parsed.node } : {}),
                 ...(parsed.model ? { model: parsed.model } : {}),
+                ...(parsed.effort ? { effort: parsed.effort } : {}),
                 ...(parsed.host ? { host: parsed.host } : {}),
               }
               const res = await loopbackPost({
@@ -302,16 +303,20 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir } =
                 body: payload,
                 timeoutMs: MCP_ROUTE_TIMEOUT_MS,
                 rejectOnError: true,
-              })
-              if (res.ok && res.status === 200 && res.body !== null) {
-                if (res.body.ok === true) {
-                  const text = parsed.wantsJson
-                    ? JSON.stringify(res.body, null, 2)
-                    : `${argv[0]}: ${res.body.plan ?? res.body.action ?? 'ok'} (host=${res.body.host ?? 'sidecar'}${res.body.cycle ? `, cycle=${res.body.cycle}` : ''})`
-                  return jsonRpcResult(id, { content: [{ type: 'text', text }] })
-                }
-                return jsonRpcResult(id, toolError(`${argv[0]} refused: ${res.body.error ?? 'conduct_refused'}`))
+              }).catch(() => null)
+              if (!res?.ok || res.status !== 200 || res.body === null) {
+                return jsonRpcResult(id, toolError(`${argv[0]} received no valid sidecar receipt. Check the shared node before continuing. Do not resend.`))
               }
+              if (res.body.ok !== true) {
+                const warning = res.body.error === 'outcome_unknown' ? ' Check the Codex chat before resuming. Do not resend.' : ''
+                return jsonRpcResult(id, toolError(`${argv[0]} refused: ${res.body.error ?? 'conduct_refused'}${warning}`))
+              }
+              const pending = res.body.pendingVisible ? '\nAwaiting user confirmation in Codex. Check the new chat before authorizing --visible there.' : ''
+              const failures = res.body.failures?.map((failure) => `\n${failure.node_id}: ${failure.error}`).join('') ?? ''
+              const text = parsed.wantsJson
+                ? JSON.stringify(res.body, null, 2)
+                : `${argv[0]}: ${res.body.plan ?? res.body.action ?? 'ok'} (host=${res.body.host ?? 'sidecar'}${res.body.cycle ? `, cycle=${res.body.cycle}` : ''})${pending}${failures}`
+              return jsonRpcResult(id, { content: [{ type: 'text', text }] })
             }
           }
         }

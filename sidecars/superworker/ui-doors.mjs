@@ -1,20 +1,12 @@
-import { join } from 'node:path'
-import { SIDECAR_DOOR_HOST_WORD } from './door-convention.mjs'
-import { disabledOf, engineAt, engineOpenOptions } from './ui-engine.mjs'
+import { engineAt } from './ui-engine.mjs'
 import { nowSeconds } from './registry.mjs'
 
 /**
  * The session-opening doors: the one-click node session and the standing consult entrances
  * (`/sw-route`, `/sw-conduct`, the migration consult, the unassigned-nodes consult).
  *
- * Every door rides the sidecar's own executor — the `agentapi` road the control plane already
- * drives — so a session opened from the panel is an ordinary Antigravity conversation on the named
- * workspace: no chat-window jump is invented, none exists to call. The node door goes through the
- * engine's own `conductor.dispatch` with the executor injected, so the prompt material, the
- * dispatch claim and the session note land exactly the way a DSH dispatch lands them; the consult
- * doors open a session whose first word is the skill invocation itself, with the engine's fixed
- * sentences imported rather than respelled. Sessions this process mints join the registry, where
- * the workspaces list and the wake road already read.
+ * Consultations start locally. Node dispatch goes through the same conductor as advance so
+ * ownership, routing, session notes and visible confirmation agree across entry points.
  */
 /** The consult doors' first words: the two standing skill invocations, verbatim. */
 const CONSULT_PROMPTS = {
@@ -23,9 +15,8 @@ const CONSULT_PROMPTS = {
   init: '/sw-route',
 }
 
-export function createSessionDoors({ vendorRoot, executor, registry, homeDir, pluginsDir, prefsOf }) {
+export function createSessionDoors({ vendorRoot, executor, registry, conduct }) {
   const enginePromise = engineAt(vendorRoot)
-  const disabled = disabledOf(prefsOf)
 
   const track = async (root, result, prompt) => {
     if (registry !== undefined) {
@@ -46,50 +37,14 @@ export function createSessionDoors({ vendorRoot, executor, registry, homeDir, pl
   }
 
   return {
-    /**
-     * Open, on this executor, the session that works one node of one line: the engine lands the
-     * plan's launch prompt and the `started` claim, opens the session through the executor, and the
-     * run note is written the way the host that opened the session writes it. A plan that is not a
-     * dispatch is the engine's refusal, carried verbatim as the outcome's detail.
-     */
-    async openNode(root, { cycle, node, model }) {
-      const engine = await enginePromise
-      const list = await disabled()
-      const handle = engine.open(root, {
-        ...engineOpenOptions({ pluginsDir, homeDir, disabled: list }),
-        executor: {
-          dispatch: async (request) => {
-            if (request.dryRun === true) return {}
-            const created = await executor.create({ project: root, prompt: request.prompt, model: request.model })
-            if (!created.ok || typeof created.sessionId !== 'string') {
-              throw new Error(created.error ?? 'executor_failed')
-            }
-            return { sessionId: created.sessionId, host: 'antigravity' }
-          },
-        },
-      })
-      let receipt
-      try {
-        receipt = await handle.conductor.dispatch({
-          ...(typeof cycle === 'string' && cycle.length > 0 ? { cycle } : {}),
-          ...(typeof node === 'string' && node.length > 0 ? { node } : {}),
-          ...(typeof model === 'string' && model.length > 0 ? { model } : {}),
-        })
-      } catch (error) {
-        return { ok: false, code: 'dispatch-refused', detail: error instanceof Error ? error.message : String(error) }
-      }
-      const sessionId = receipt.session?.sessionId
-      if (typeof sessionId !== 'string' || sessionId.length === 0) {
+    async openNode(root, { cycle, node, model, effort, host }) {
+      if (conduct === undefined) return { ok: false, code: 'conduct_not_installed' }
+      const receipt = await conduct.dispatchCell({ root, cycle, node, model, effort, host })
+      if (!receipt.ok) return receipt
+      if (!receipt.session) {
         return { ok: false, code: 'open-failed', detail: 'the dispatch opened no session' }
       }
-      try {
-        await handle.sessions.note(receipt.node_id, 'run', sessionId, SIDECAR_DOOR_HOST_WORD)
-      } catch {
-        /* The note is the engine's own carry-forward; an open takes no verdict from it. */
-      }
-      const prompt = typeof receipt.prompt_text === 'string' ? receipt.prompt_text : undefined
-      const id = await track(root, { sessionId }, prompt)
-      return { ok: true, session: id }
+      return receipt
     },
 
     /** The consult doors: one session whose first word is the entrance's own sentence. */

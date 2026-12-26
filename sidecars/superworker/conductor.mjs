@@ -2,6 +2,7 @@ import { readFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createDshAdapter } from './dsh-adapter.mjs'
+import { createCodexAdapter } from './codex-adapter.mjs'
 import { classifyFaultCode, isModelRequiredFailure } from './sidecar-faults.mjs'
 import { nowSeconds, projectKeyOf } from './registry.mjs'
 import { atomicWriteJson } from './atomic-write.mjs'
@@ -52,7 +53,7 @@ import { atomicWriteJson } from './atomic-write.mjs'
  *
  * Host selection: one knob, the engine's own word pair. `antigravity` (the factory) opens the session
  * through the sidecar's executor (`executor-agentapi.mjs`); `dsh` opens it through the DSH inbound
- * door (`dsh-adapter.mjs`), the same road the reverse face already speaks. `SW_CONDUCT_HOST` wins over
+ * door, and `codex` creates a chat awaiting visible confirmation. `SW_CONDUCT_HOST` wins over
  * `<dataDir>/conductor.json` (`{ "host": "dsh" }`), and one call's own `host` wins over both.
  *
  * Session notes ride the dispatch: the moment the engine lands a session on a node, that node's
@@ -65,8 +66,7 @@ import { atomicWriteJson } from './atomic-write.mjs'
  * disk, and nothing this side writes ever claims a fork it cannot run.
  */
 
-/** The two host words this knob takes; the engine's own vocabulary, not a second spelling. */
-export const CONDUCT_HOSTS = ['antigravity', 'dsh']
+export const CONDUCT_HOSTS = ['antigravity', 'dsh', 'codex']
 
 /** The factory: a machine without DSH runs its lines on Antigravity. */
 export const CONDUCT_DEFAULT_HOST = 'antigravity'
@@ -215,6 +215,7 @@ export async function createConductor(options = {}) {
   const homeDir = options.homeDir ?? (typeof env.SW_CONDUCTOR_HOME_DIR === 'string' && env.SW_CONDUCTOR_HOME_DIR.length > 0
     ? env.SW_CONDUCTOR_HOME_DIR
     : undefined)
+  const codex = createCodexAdapter({ homeDir, env })
   const pluginsDir = options.pluginsDir ?? join(vendorRoot, 'plugins')
   const disabledPluginsOf = options.disabledPluginsOf
   const delay = options.delay ?? realDelay
@@ -368,12 +369,13 @@ export async function createConductor(options = {}) {
     return { ok: false, code: 'no_cycle', detail: NO_LINE_DETAIL }
   }
 
-  /**
-   * The carrying verbs' catch: the engine's missing-model word passes through named, every other
-   * throw is this verb's own refusal word with the engine's message.
-   */
+  /** Keep missing selection and uncertain delivery distinguishable through the control plane. */
   function carryingRefusalOf(word) {
-    return (error) => refused(isModelRequiredFailure(error) ? 'model_required' : word, messageOf(error))
+    return (error) => {
+      const name = typeof error?.code === 'string' ? error.code : ''
+      const code = name === 'outcome_unknown' || name === 'effort_required' || name.startsWith('codex-') ? name : word
+      return refused(isModelRequiredFailure(error) ? 'model_required' : code, messageOf(error))
+    }
   }
 
   /**
@@ -386,6 +388,7 @@ export async function createConductor(options = {}) {
    */
   async function withLineHandle({ root, cycle, host, fields = [], refuseOf, noLineOf = noLineRefused }, step) {
     if (typeof root !== 'string' || root.length === 0) return refused('invalid_root')
+    if (host != null && !isConductHost(host)) return refused('invalid_host')
     for (const [value, word] of fields) {
       if (typeof value !== 'string' || value.length === 0) return refused(word)
     }
@@ -426,7 +429,7 @@ export async function createConductor(options = {}) {
   async function handleOf(root, rootKey, host) {
     const engine = await engineOf()
     const disabled = await disabledOf()
-    return engine.open(root, {
+    const handle = engine.open(root, {
       drivingHost: 'antigravity',
       executor: {
         dispatch: async (request) => {
@@ -459,13 +462,21 @@ export async function createConductor(options = {}) {
           const cell = cellKeyOf(rootKey, request.cycle, request.node)
           const woken = await reuseSession(root, cell, request, targetHost)
           if (woken !== null) return woken
-          const opened = await openSession(root, request.prompt, request.model, request.effort, targetHost)
+          const opened = targetHost === 'codex'
+            ? await codex.open({ ...request, cwd: root })
+            : await openSession(root, request.prompt, request.model, request.effort, targetHost)
           if (!opened.ok) {
             const detail = opened.detail ?? opened.error ?? 'executor_failed'
             const err = await landFault(detail, classifyFaultCode(typeof opened.error === 'string' ? opened.error : undefined))
             if (typeof opened.error === 'string' && opened.error.length > 0) err.code = opened.error
+            if (targetHost === 'codex' && opened.error === 'outcome_unknown') {
+              // Core withdraws its claim on throw. Park the shared line before that happens.
+              await handle.ledger.cycles.pause(request.cycle)
+              note({ action: 'paused', cycle: request.cycle, node: request.node, host: targetHost, reason: opened.error })
+            }
             throw err
           }
+          if (targetHost === 'codex') return { sessionId: opened.sessionId, host: targetHost, pendingVisible: true }
           remember(cellSessions, cell, { sessionId: opened.sessionId, host: targetHost })
           await adopt(opened.sessionId, { root, cycle: request.cycle, node: request.node, host: targetHost, prompt: request.prompt, model: request.model, effort: request.effort })
           return { sessionId: opened.sessionId, host: targetHost }
@@ -475,6 +486,7 @@ export async function createConductor(options = {}) {
       ...(homeDir === undefined ? {} : { homeDir }),
       ...(disabled.length > 0 ? { disabledPlugins: disabled } : {}),
     })
+    return handle
   }
 
   /**
@@ -483,7 +495,7 @@ export async function createConductor(options = {}) {
    * hard boundary — so it answers `null` and the caller opens a fresh session instead.
    */
   async function reuseSession(root, cell, request, host) {
-    if (host === 'dsh') return null
+    if (host !== CONDUCT_DEFAULT_HOST) return null
     const known = cellSessions.get(cell)
     if (known === undefined) return null
     if (known.host !== host) return null
@@ -644,19 +656,32 @@ export async function createConductor(options = {}) {
     return { model, ...(trimmedEffort.length > 0 ? { effort: trimmedEffort } : {}) }
   }
 
-  /** The plan read, and the step carried when it asks for one — the relay's own judge, spelled once. */
-  async function carryLine(handle, cycle, model, effort, rootKey) {
+  function advanceSessions(receipt) {
+    const sessions = []
+    const pendingVisible = []
+    for (const cell of receipt.dispatches) {
+      const session = cell.receipt.session
+      if (typeof session?.sessionId !== 'string' || !session.sessionId) continue
+      sessions.push(session.sessionId)
+      if (session.pendingVisible) pendingVisible.push({ node: cell.node_id, sessionId: session.sessionId })
+    }
+    return {
+      sessions,
+      ...(pendingVisible.length ? { pendingVisible } : {}),
+      ...(receipt.failures?.length ? { failures: receipt.failures } : {}),
+    }
+  }
+
+  /** Resolve each successor's own route. A finished session's selection belongs only to its retries. */
+  async function carryLine(handle, cycle, rootKey) {
     const plan = await handle.conductor.next({ cycle })
     if (plan.action !== 'dispatch' && plan.action !== 'open_node') {
       return { carried: false, plan: plan.action }
     }
-    const receipt = await handle.conductor.advance({ cycle, ...boundSelectionFields(model, effort) })
+    const receipt = await handle.conductor.advance({ cycle })
     await restoreDispatchFaults(rootKey, cycle, receipt.failures)
     await noteReceiptSessions(handle, receipt)
-    const sessions = receipt.dispatches
-      .map((cell) => cell.receipt.session?.sessionId)
-      .filter((id) => typeof id === 'string' && id.length > 0)
-    return { carried: true, plan: receipt.plan.action, cycle: receipt.cycle, pinned: [...receipt.pinned], sessions }
+    return { carried: true, plan: receipt.plan.action, ...advanceSessions(receipt) }
   }
 
   /**
@@ -766,16 +791,19 @@ export async function createConductor(options = {}) {
   async function verdictJudge({ handle, cycle, sessionId, entry, consume }) {
     const { settled, carried } = await chained(async () => {
       const verdict = await settleVerdict(handle, cycle, entry.node)
-      const step = await carryLine(handle, cycle, entry.model ?? null, entry.effort ?? null, projectKeyOf(entry.root))
+      const step = await carryLine(handle, cycle, projectKeyOf(entry.root))
       return { settled: verdict, carried: step }
     })
     if (carried.carried) {
       await consume()
-      if (carried.sessions.length === 0) {
+      const { sessions, pendingVisible, failures } = carried
+      if (sessions.length === 0) {
+        if (failures) return { answer: { ok: true, action: 'wait', plan: carried.plan, cycle, settled, failures } }
         note({ action: 'carried', cycle, session: sessionId, note: 'the plan moved and opened no session (a cell already out)' })
         return { answer: { ok: true, action: 'wait', plan: carried.plan, cycle, settled } }
       }
-      return { answer: { ok: true, action: 'settled', plan: carried.plan, cycle, settled, sessions: carried.sessions } }
+      return { answer: { ok: true, action: 'settled', plan: carried.plan, cycle, settled, sessions,
+        ...(pendingVisible ? { pendingVisible } : {}), ...(failures ? { failures } : {}) } }
     }
     if (carried.plan === 'stop_pipeline' || carried.plan === 'ask_user' || carried.plan === 'no_cycle') {
       await consume()
@@ -880,24 +908,22 @@ export async function createConductor(options = {}) {
         })
         await restoreDispatchFaults(projectKeyOf(root), line, receipt.failures)
         await noteReceiptSessions(handle, receipt)
-        const sessions = receipt.dispatches
-          .map((cell) => cell.receipt.session?.sessionId)
-          .filter((id) => typeof id === 'string' && id.length > 0)
-        const failures = Array.isArray(receipt.failures) ? receipt.failures : []
-        if (sessions.length === 0 && failures.some((entry) => isModelRequiredFailure(entry))) {
-          return refused(
-            'model_required',
-            failures.map((entry) => entry.error).filter((text) => typeof text === 'string' && text.length > 0).join('; '),
-          )
+        const result = advanceSessions(receipt)
+        const { sessions, failures = [] } = result
+        if (!sessions.length && failures.length) {
+          const details = failures.map((entry) => entry.error).filter((text) => typeof text === 'string' && text.length > 0)
+          if (details.some((text) => text.startsWith('outcome_unknown:'))) return refused('outcome_unknown', details.join('; '))
+          if (details.some(isModelRequiredFailure)) return refused('model_required', details.join('; '))
+          if (details.some((text) => text.startsWith('effort_required:'))) return refused('effort_required', details.join('; '))
         }
+        const hosts = new Set(receipt.dispatches.map((cell) => cell.receipt.session?.host).filter(isConductHost))
         return {
           ok: true,
           word: 'advance',
-          host: chosen,
+          host: hosts.size === 1 ? [...hosts][0] : chosen,
           cycle: receipt.cycle,
           pinned: [...receipt.pinned],
-          sessions,
-          ...(failures.length > 0 ? { failures } : {}),
+          ...result,
           plan: receipt.plan.action,
         }
       })
@@ -923,7 +949,8 @@ export async function createConductor(options = {}) {
           return {
             ok: true,
             word: 'dispatch',
-            host: chosen,
+            host: receipt.session?.host ?? chosen,
+            ...(receipt.session?.pendingVisible ? { pendingVisible: true } : {}),
             cycle: line,
             node: receipt.node_id,
             action: receipt.action,

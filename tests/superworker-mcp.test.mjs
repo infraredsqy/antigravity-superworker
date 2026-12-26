@@ -205,6 +205,10 @@ test('MCP hosts runs without cwd, and advance/dispatch delegate to live local si
       const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null
       calls.push({ url: req.url, auth: req.headers.authorization, body })
       res.writeHead(200, { 'content-type': 'application/json' })
+      if (body?.host === 'codex') {
+        res.end(JSON.stringify({ ok: true, host: 'codex', session: 'test-thread', pendingVisible: true }))
+        return
+      }
       res.end(JSON.stringify({ ok: true, protocolVersion: '1', action: 'opened', plan: 'dispatch', host: 'antigravity', cycle: 'c1' }))
     })
   })
@@ -263,6 +267,18 @@ test('MCP hosts runs without cwd, and advance/dispatch delegate to live local si
     const conductCalls2 = calls.filter((c) => c.url.startsWith('/conduct/'))
     assert.equal(conductCalls2[1].url, '/conduct/dispatch')
     assert.deepEqual(conductCalls2[1].body, { root: project, cycle: 'c1', node: 'n1', model: 'flash', host: 'antigravity' })
+    const codex = await handle({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'superworker', arguments: {
+        word: 'dispatch', args: ['c1', 'n2', '--model', 'test-model', '--host', 'codex', '--effort', 'high'], cwd: project,
+      } },
+    })
+    assert.match(codex.result.content[0].text, /Awaiting user confirmation in Codex/)
+    assert.deepEqual(calls.at(-1).body, {
+      root: project, cycle: 'c1', node: 'n2', model: 'test-model', host: 'codex', effort: 'high',
+    })
   } finally {
     if (prevDiscovery === undefined) delete process.env.SW_SIDECAR_DISCOVERY_FILE
     else process.env.SW_SIDECAR_DISCOVERY_FILE = prevDiscovery
@@ -339,21 +355,22 @@ test('MCP cycle preflight probes the target host through the hosts probe', async
     delete process.env.SW_DOORS_DIR
     delete process.env.SW_SIDECAR_DISCOVERY_FILE
 
-    /* Online, no route stated: the host reads as reachable, the explicit-model reminder is the
-       one warning, and no /models round trip was spent. Never host-probe-unavailable again. */
+    /* Core checks the catalog even for an empty group of routes and merges
+       the host and catalog findings into one block for the affected node. */
     const online = await call()
-    assert.notEqual(online.result.isError, true, online.result.content[0].text)
+    assert.equal(online.result.isError, true, online.result.content[0].text)
     const report = parseReport(online.result.content[0].text)
     assert.equal(report.hosts.length, 1)
     assert.equal(report.hosts[0].host, 'dsh')
-    assert.equal(report.status, 'warn')
+    assert.equal(report.status, 'block')
     const checks = report.hosts[0].checks
     assert.ok(checks.some((c) => c.check === 'host-reachable' && c.severity === 'ok'))
     assert.equal(checks.some((c) => c.check === 'host-probe-unavailable'), false)
-    const reminder = checks.find((c) => c.check === 'explicit-model-missing')
-    assert.ok(reminder, 'requireExplicitModel with no route states the reminder')
-    assert.ok(reminder.remediation, 'the reminder names the repair')
-    assert.deepEqual(modelsCalls, [], 'no route stated: the catalog was not spent')
+    const missing = checks.filter(c => c.check === 'model-unselected')
+    assert.equal(missing.length, 1)
+    assert.ok(missing[0].summary.includes(node.id))
+    assert.ok(missing[0].remediation)
+    assert.deepEqual(modelsCalls.splice(0), ['/models'])
 
     /* Online with a stated route: the catalog judges it, once. */
     await setup.config.set('model', { dsh: 'provider/m1' }, { project: true })

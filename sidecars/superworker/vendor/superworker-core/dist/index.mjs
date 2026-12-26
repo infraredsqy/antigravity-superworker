@@ -5464,6 +5464,42 @@ function createDagNamespace(root, options = {}) {
 		validate: read.validate
 	};
 }
+// src/hosts/catalog.ts
+/**
+* The one reading of a host's served catalog: whether a model is listed, and which reasoning
+* efforts the host names for it. Both answers match the **whole** route word the host itself
+* spells — a `provider/model` id matches its own entry and nothing else — because the route is
+* a name only the serving host resolves, and one host (or one provider on a shared catalog)
+* never lends another an entry: two providers listing the same bare model name are two different
+* words here, judged by their own entries alone. A caller that reads a model and its effort asks
+* these two functions on **one** reading, so the pair is judged where the host stated it and
+* cannot drift onto a sibling entry.
+*
+* Both answers are narrow on purpose: an unlisted model and an effort with no list are facts the
+* caller reads as "unconfirmed here", never as failures — the lenient reading that never turns a
+* missing word into a false alarm.
+*/
+/**
+* The reasoning efforts one model lists in a catalog reading, or `undefined` when the host names
+* none for it: the model's own entry first, the default reading as the fall-through. An
+* `undefined` answer judges nobody — a host that states no list leaves a configured effort
+* unconfirmed, and no caller may read that silence as a confirmation.
+*/
+function effortsOf(reading, modelId) {
+	const listed = reading.models.find((entry) => entry.id === modelId);
+	if (listed?.efforts !== void 0) return listed.efforts;
+	if (reading.defaultModel?.id === modelId && reading.defaultModel.efforts !== void 0) return reading.defaultModel.efforts;
+}
+/**
+* Whether the catalog names this model at all: its own list, or the default reading. The whole
+* route word again, and a caller that flags an unknown model from this answer first asks the
+* reading's own reach (`supported`, `complete`) — a truncated reading names less than the host
+* serves, and a degraded one names almost nothing, so neither may stand for "the host lacks it".
+*/
+function modelListedIn(reading, modelId) {
+	if (reading.models.some((entry) => entry.id === modelId)) return true;
+	return reading.defaultModel?.id === modelId;
+}
 // src/planner.ts
 /**
 * The planner layer: read the graph, the lines and the dispatch pieces, and hand back "what
@@ -10406,7 +10442,8 @@ async function hostOfflineOf(probe, host, root, model, warnings, plugin) {
 			host,
 			workspaceRoot: root,
 			...model === void 0 ? { models: [] } : { models: [model] },
-			nodeIds: []
+			nodeIds: [],
+			unselected: []
 		})).some((check) => check.severity === "block") };
 	} catch (error) {
 		warnings.push(warnLine(plugin, "could not probe its target host", error));
@@ -11040,6 +11077,27 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 			node: nodeId
 		});
 	}
+	async function selectionWarnings(host, selection) {
+		const model = selection.model;
+		const target = host ?? options.drivingHost;
+		if (model === void 0 || target === void 0) return [];
+		const read = options.modelsCatalog;
+		if (read === void 0) return [];
+		let catalog;
+		try {
+			catalog = await read(target);
+		} catch {
+			return [];
+		}
+		if (catalog === null) return [];
+		const warnings = [];
+		if (catalog.supported && catalog.complete && !modelListedIn(catalog, model)) warnings.push(`host "${target}" does not list model ${JSON.stringify(model)} in the catalog it serves; the route is unconfirmed here (a prefixed route must spell the model the way this host lists it)`);
+		if (selection.effort !== void 0) {
+			const efforts = effortsOf(catalog, model);
+			if (efforts !== void 0 && !efforts.includes(selection.effort)) warnings.push(`host "${target}" serves ${JSON.stringify(model)} without the configured effort ${JSON.stringify(selection.effort)} (its catalog lists: ${efforts.join(", ")})`);
+		}
+		return warnings;
+	}
 	async function applySteps(cycleId, steps) {
 		const line = await resolveCycle(cycleId);
 		const pinned = [];
@@ -11095,6 +11153,7 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		landOffers,
 		settleNode,
 		selectionOf,
+		selectionWarnings,
 		hostOf,
 		applySteps
 	};
@@ -11249,17 +11308,13 @@ function buildRunDoc(input) {
 	].join("\n")}\n`;
 }
 /**
-* Prepare the material of one dispatch. It reads a read-only plan first: only when the plan hands back a
-* dispatch does it land the prompt of every node in hand that has no session open yet at that prompt's
-* location (atomic write, the same bytes on a repeated preparation, no second copy), set up this round's run
-* doc in the node directory (the first preparation writes it, and once written it belongs to the session),
-* and hand the handoff template back with the material. When the plan hands back something other than a
-* dispatch it says so on the spot with nothing written — read `conductor.next`'s answer first.
+* The one plan read and slot pick a preparation runs, shared by the preparation itself and the
+* readiness reading above: the dispatch plan, narrowed to the named node (the whole list when none
+* is named). Its two refusals are the preparation's own sentences — a plan that is not a dispatch,
+* and a node that is not on the one it names.
 */
-async function prepareDispatch(root, target = {}, options = {}) {
-	const paths = recordPaths(root);
-	const folders = await (options.assembly ?? pluginAssemblyOf(root, options.pluginsDir, void 0, options.disabledPlugins)).folders();
-	const declaredKnobs = declaredKnobSpecs(folders);
+async function dispatchPlanSlots(root, target, options) {
+	const declaredKnobs = declaredKnobSpecs(await (options.assembly ?? pluginAssemblyOf(root, options.pluginsDir, void 0, options.disabledPlugins)).folders());
 	const earlyChain = target.cycle === void 0 || target.cycle === null ? null : await resolveConfig(root, {
 		homeDir: options.homeDir,
 		declaredKnobs,
@@ -11273,10 +11328,45 @@ async function prepareDispatch(root, target = {}, options = {}) {
 	if (plan.action !== "dispatch") throw new Error(`the preparation of conductor.dispatch only accepts a dispatch plan; the plan hands back ${plan.action} right now. Read the answer of conductor.next first: the line has to have pinned nodes and no session opened yet, and only then is there material to prepare.`);
 	const slots = target.node === void 0 || target.node === null ? plan.nodes : plan.nodes.filter((entry) => entry.node_id === target.node);
 	if (slots.length === 0) throw new Error(`node ${JSON.stringify(String(target.node))} is not on the list of this dispatch: it is not on the dispatch cell the plan names (not in hand, its session was already opened, or its handoff ticket is already in).`);
+	return {
+		plan,
+		slots
+	};
+}
+/**
+* The readiness reading of one dispatch: the eligibility block
+* ({@link dispatchPlanSlots}) run as a question instead of a refusal. `ready: false` carries the
+* real dispatch's own refusal sentence in `reason` — the same words the preparation throws — so a
+* rehearsal can report the block and a caller can read it without catching anything.
+*/
+async function dispatchReadinessOf(root, target = {}, options = {}) {
+	try {
+		await dispatchPlanSlots(root, target, options);
+		return { ready: true };
+	} catch (error) {
+		return {
+			ready: false,
+			reason: messageOf(error)
+		};
+	}
+}
+/**
+* Prepare the material of one dispatch. It reads a read-only plan first: only when the plan hands back a
+* dispatch does it land the prompt of every node in hand that has no session open yet at that prompt's
+* location (atomic write, the same bytes on a repeated preparation, no second copy), set up this round's run
+* doc in the node directory (the first preparation writes it, and once written it belongs to the session),
+* and hand the handoff template back with the material. When the plan hands back something other than a
+* dispatch it says so on the spot with nothing written — read `conductor.next`'s answer first.
+*/
+async function prepareDispatch(root, target = {}, options = {}) {
+	const paths = recordPaths(root);
+	const { plan, slots } = await dispatchPlanSlots(root, target, options);
+	const folders = await (options.assembly ?? pluginAssemblyOf(root, options.pluginsDir, void 0, options.disabledPlugins)).folders();
+	const declaredKnobs = declaredKnobSpecs(folders);
 	assertLedgerInitialized(paths);
 	const { nodes } = await readNodeTable(paths);
 	const cycle = cycleViewFromLedger(paths, await readStateLedger(paths), plan.cycle);
-	const chain = earlyChain ?? await resolveConfig(root, {
+	const chain = await resolveConfig(root, {
 		homeDir: options.homeDir,
 		declaredKnobs,
 		cycle: plan.cycle
@@ -11389,6 +11479,7 @@ function conductorDispatchVerbs(ctx) {
 			}
 			const host = await ctx.hostOf(cycle, nodeId, input?.host);
 			const selection = await ctx.selectionOf(cycle, nodeId, input?.model, input?.effort, host);
+			warnings.push(...await ctx.selectionWarnings(host, selection));
 			const dryRun = envSpawnDryRun();
 			const request = {
 				cycle: cycleId,
@@ -11444,8 +11535,11 @@ function conductorDispatchVerbs(ctx) {
 		},
 		/**
 		* The rehearsal of one dispatch: the same gates (a dispatch-time block is reported, not thrown) and the same
-		* resolution chains, with the material only *named*. Nothing is claimed, nothing is landed, and the executor is
-		* not asked for a session — a rehearsal is a reading of what the real call would hand over.
+		* eligibility reads (a dispatch-time block and the plan's own refusal are reported in `blocked`,
+		* not thrown; a cell whose session is already out reads like the `already_open` the real call
+		* answers) and the same resolution chains, with the material only *named*. Nothing is claimed,
+		* nothing is landed, and the executor is not asked for a session — a rehearsal is a reading of
+		* what the real call would hand over, and `ready` says whether it would hand anything at all.
 		*/
 		dispatchPreview: async (input) => {
 			const { cycle, cycleId, nodeId, known, material: cell } = await ctx.dispatchScene(input);
@@ -11459,6 +11553,15 @@ function conductorDispatchVerbs(ctx) {
 			const prompt = launchPromptPath(paths, cycleId, nodeId);
 			const host = await ctx.hostOf(cycle, nodeId, input?.host);
 			const selection = await ctx.selectionOf(cycle, nodeId, input?.model, input?.effort, host);
+			if (cell.started) blocked.push(`${short$1(nodeId)} already has its session out (the started claim is on disk): the real dispatch answers already_open and opens nothing`);
+			else if (!cell.prompt_on_disk) {
+				const readiness = await dispatchReadinessOf(root, {
+					cycle: cycleId,
+					node: nodeId
+				}, ctx.prepareOptions(assembly));
+				if (!readiness.ready && readiness.reason !== void 0) blocked.push(readiness.reason);
+			}
+			const routeWarnings = await ctx.selectionWarnings(host, selection);
 			return {
 				action: "dispatch",
 				dry_run: true,
@@ -11468,11 +11571,12 @@ function conductorDispatchVerbs(ctx) {
 				prompt,
 				prompt_text: promptTextOf(nodeId),
 				material: cell.prompt_on_disk ? "on_disk" : "to_land",
+				ready: blocked.length === 0,
 				...selection.model === void 0 ? {} : { model: selection.model },
 				...selection.effort === void 0 ? {} : { effort: selection.effort },
 				...host === void 0 ? {} : { host },
 				blocked,
-				warnings
+				warnings: [...warnings, ...routeWarnings]
 			};
 		},
 		startedHolding: async (input) => {
@@ -12393,20 +12497,26 @@ async function preflightCycle(root, cycle, options = {}) {
 			...chainOpts,
 			node: nodeId
 		}) ?? fallbackHost;
-		const selection = selectionForHostOf((await resolveConfig(root, {
+		let selection = selectionForHostOf((await resolveConfig(root, {
 			...chainOpts,
 			node: nodeId
 		}))["model"]?.value, host, options.drivingHost);
+		if (selection === void 0 && host === options.drivingHost) {
+			const fromEnv = envModel();
+			if (fromEnv !== void 0) selection = { model: fromEnv };
+		}
 		let group = groups.get(host);
 		if (group === void 0) {
 			group = {
 				nodeIds: [],
 				models: /* @__PURE__ */ new Set(),
-				selections: /* @__PURE__ */ new Map()
+				selections: /* @__PURE__ */ new Map(),
+				unselected: []
 			};
 			groups.set(host, group);
 		}
 		group.nodeIds.push(nodeId);
+		if (selection === void 0) group.unselected.push(nodeId);
 		if (selection !== void 0) {
 			group.models.add(selection.model);
 			const key = `${selection.model}\u0000${selection.effort ?? ""}`;
@@ -12424,7 +12534,8 @@ async function preflightCycle(root, cycle, options = {}) {
 				workspaceRoot: root,
 				models,
 				...selections.length === 0 ? {} : { selections },
-				nodeIds: group.nodeIds
+				nodeIds: group.nodeIds,
+				unselected: group.unselected
 			});
 			checks.push(...probed);
 		} catch (error) {
@@ -12445,37 +12556,48 @@ async function preflightCycle(root, cycle, options = {}) {
 			severity: "ok",
 			summary: `static check passed for "${host}" (${group.nodeIds.length} unfinished node(s))`
 		});
-		if (options.modelsCatalog !== void 0 && selections.length > 0) {
+		if (options.modelsCatalog !== void 0) {
 			let catalog = null;
 			try {
 				catalog = await options.modelsCatalog(host);
 			} catch {
 				catalog = null;
 			}
-			if (catalog !== null) {
-				const effortsOf = (modelId) => {
-					const listed = catalog.models.find((entry) => entry.id === modelId);
-					if (listed?.efforts !== void 0) return listed.efforts;
-					if (catalog.defaultModel?.id === modelId && catalog.defaultModel.efforts !== void 0) return catalog.defaultModel.efforts;
-				};
-				for (const selection of selections) {
-					if (selection.effort === void 0) continue;
-					const efforts = effortsOf(selection.model);
-					if (efforts === void 0 || efforts.includes(selection.effort)) continue;
-					checks.push({
-						check: "model-effort-unknown",
-						severity: "warn",
-						summary: `host "${host}" serves "${selection.model}" without the configured effort ${JSON.stringify(selection.effort)} (its catalog lists: ${efforts.join(", ")})`,
-						remediation: "Set the model without an effort to open at the model's own default, or pick one of the levels the catalog lists (`config set model ... --host ... --effort ...`)."
-					});
-				}
+			if (catalog !== null && catalog.requireExplicitModel === true) for (const nodeId of group.unselected) checks.push({
+				check: "model-unselected",
+				severity: "block",
+				summary: `host "${host}" requires an explicit model, and node "${nodeId}" resolves none: no layer of the settings chain states a model for this host`,
+				remediation: `Set one for this node or its line (config set model <route> --host ${host} --node ${nodeId}), or name the model in the dispatch call itself.`
+			});
+			if (catalog !== null) for (const selection of selections) {
+				if (selection.effort === void 0) continue;
+				const efforts = effortsOf(catalog, selection.model);
+				if (efforts === void 0 || efforts.includes(selection.effort)) continue;
+				checks.push({
+					check: "model-effort-unknown",
+					severity: "warn",
+					summary: `host "${host}" serves "${selection.model}" without the configured effort ${JSON.stringify(selection.effort)} (its catalog lists: ${efforts.join(", ")})`,
+					remediation: "Set the model without an effort to open at the model's own default, or pick one of the levels the catalog lists (`config set model ... --host ... --effort ...`)."
+				});
 			}
 		}
+		const seenChecks = /* @__PURE__ */ new Set();
+		const mergedChecks = checks.filter((check) => {
+			const key = JSON.stringify([
+				check.check,
+				check.severity,
+				check.summary,
+				check.remediation ?? null
+			]);
+			if (seenChecks.has(key)) return false;
+			seenChecks.add(key);
+			return true;
+		});
 		hosts.push({
 			host,
 			nodes: group.nodeIds,
 			models,
-			checks
+			checks: mergedChecks
 		});
 	}
 	if (hosts.length > 0) {
@@ -15575,12 +15697,6 @@ function hostLines(host, lines, indent) {
 function modelLabelOf(model) {
 	return model.label === model.id ? model.id : `${model.label} (${model.id})`;
 }
-/** The efforts one model lists in a catalog reading, or `undefined` when the host names none for it. */
-function effortsOf(reading, modelId) {
-	const listed = reading.models.find((entry) => entry.id === modelId);
-	if (listed?.efforts !== void 0) return listed.efforts;
-	if (reading.defaultModel?.id === modelId && reading.defaultModel.efforts !== void 0) return reading.defaultModel.efforts;
-}
 /**
 * The configured bound selections this project states for one host, judged against the catalog the
 * host just served — one line per effort the catalog contradicts, and silence everywhere else: no
@@ -16016,7 +16132,7 @@ const dispatchVerb = run("dispatch", async (call) => {
 		const lines = ["dry run: nothing was opened, nothing was written"];
 		for (const cell of cells) {
 			const route = [cell.model === void 0 ? "" : `(model ${cell.model})`, cell.effort === void 0 ? "" : `(effort ${cell.effort})`].filter((part) => part !== "").join(" ");
-			lines.push(`would open ${short(cell.node_id)}  ${JSON.stringify(cell.node_title)}${route === "" ? "" : `  ${route}`}`);
+			lines.push(`${cell.ready ? "would open" : "would NOT open"} ${short(cell.node_id)}  ${JSON.stringify(cell.node_title)}${route === "" ? "" : `  ${route}`}`);
 			lines.push(`  prompt   ${cell.prompt}  (${cell.material === "on_disk" ? "already on disk" : "not on disk yet: the dispatch would land it"})`);
 			for (const reason of cell.blocked) lines.push(`  blocked  ${reason}`);
 			for (const warning of cell.warnings) lines.push(warning);

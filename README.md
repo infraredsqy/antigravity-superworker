@@ -7,7 +7,7 @@
 ## Features
 
 - **Superworker UI Panel**: Available in both the sidebar and auxiliary pane to inspect active pipelines, dependency graphs, execution status, instructions, sparks, issue pool entries, and settings.
-- **Autonomous Conductor**: Automatically advances ready pipeline nodes, routes `Stop` hook callbacks, enforces per-session invocation budgets, and supports cross-harness dispatch with DSH.
+- **Autonomous Conductor**: Automatically advances ready pipeline nodes, routes `Stop` hook callbacks, enforces per-session invocation budgets, and supports cross-harness dispatch to DSH and Codex.
 - **MCP Integration**: Exposes the `superworker` MCP tool for reading and updating `.superworker/` pipeline records.
 - **Built-in Skills**: Bundles the full Superworker skill suite:
   - `/sw-route` — Align on requirements, split work into DAG nodes, and maintain the dependency graph.
@@ -47,6 +47,14 @@ node scripts/sync-install.mjs
 1. Open your workspace in Antigravity and open the **Superworker** panel from the sidebar or auxiliary pane.
 2. Run `/sw-route <your goal>` to initialize `.superworker/` and break your goal into planned DAG nodes.
 3. Advance the pipeline from the **Superworker** panel or run `/sw-conduct` to drive ready nodes forward.
+
+For a Codex node, start one shared Codex server and check `hosts --models codex`.
+Save the route with `config set host codex --node <node>` and
+`config set model <id> --host codex --effort <level> --node <node>` before advancing.
+Codex checks the shared record, so any per-call overrides must match it.
+When the receipt says `pendingVisible`, check the new chat in the Codex sidebar and authorize
+`--visible` in Codex to start work. The receiving host handles completion and the next step.
+If the outcome is unknown, inspect the shared node and the Codex chat before resuming the paused cycle.
 
 ## Development
 

@@ -837,4 +837,8 @@ test('port wires advanceCycle, retryNode, consultInit, and host-scoped unsetGlob
     { route: '/api/ui/config', body: { root: '', layer: 'global', action: 'unset', key: 'model', host: 'antigravity' } },
     { route: '/api/ui/config', body: { root: '', layer: 'global', action: 'unset', key: 'max_agents' } },
   ])
+  advanceReply = { ok: true, sessions: ['codex-chat'], pendingVisible: [{ node: 'n2', sessionId: 'codex-chat' }] }
+  const pending = await port.advanceCycle('antigravity', 'c:/repo', 'c1')
+  assert.match(pending.text, /Confirm the chat in Codex/)
+  assert.equal(pending.pendingVisible[0].node, 'n2')
 })

@@ -248,7 +248,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
   const readModelsCatalog = typeof modelsCatalogOf === 'function'
     ? modelsCatalogOf
     : createModelCatalogReader({ env: process.env })
-  const doors = createSessionDoors({ vendorRoot, executor, registry, homeDir, pluginsDir: words.pluginsDir, prefsOf })
+  const doors = createSessionDoors({ vendorRoot, executor, registry, conduct })
   const uiVendorRoot = join(dirname(vendorRoot), 'superworker-ui')
   const appJs = createStaticFile(join(uiVendorRoot, 'superworker-ui.js'))
   const appCss = createStaticFile(join(uiVendorRoot, 'superworker-ui.css'))
@@ -643,7 +643,9 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         const wanted = typeof search?.get === 'function' ? (search.get('host') ?? '').trim() : ''
         if (wanted.length === 0) return ok({ host: '', supported: false, models: [] })
         const probed = await activeHostsProbe.discover(homeDir).catch(() => [])
-        const target = probed.find((entry) => entry?.capability?.host === wanted)
+        const matches = probed.filter((entry) => entry?.capability?.host === wanted)
+        if (wanted === 'codex' && matches.length > 1) return ok({ host: wanted, supported: false, models: [] })
+        const target = matches[0]
         if (target === undefined) return ok({ host: wanted, supported: false, models: [] })
         const reading = await activeHostsProbe.fetchModels(target).catch(() => null)
         if (reading === null || !reading.supported) return ok({ host: wanted, supported: false, models: [] })
@@ -655,7 +657,7 @@ export function createUiGateway({ vendorRoot, dataDir, registry, executor, condu
         const root = writeRootOf(body)
         if (root === null) return fail(400, 'invalid_root')
         const outcome = body.kind === 'node'
-          ? await doors.openNode(root, { cycle: body.cycle, node: body.node, model: body.model })
+          ? await doors.openNode(root, body)
           : ['route', 'conduct', 'migration', 'unassigned', 'init'].includes(body.kind)
             ? await doors.consult(root, body.kind)
             : { ok: false, code: 'arg-not-allowed', detail: 'kind' }

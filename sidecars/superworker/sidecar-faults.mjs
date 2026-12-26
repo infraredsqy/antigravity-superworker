@@ -2,7 +2,7 @@
  * The sidecar fault word table: the one place that turns the structured refusal codes this
  * repository's dispatch roads actually produce into the relay fault codes the panel classifies by.
  *
- * Two producers exist, and the table is spelled from them and nothing else:
+ * - `codex-adapter.mjs` requires a live Codex door before handing off an explicit model and effort.
  * - `dsh-adapter.mjs` answers every refused call with `{ ok: false, code, detail }`. Its refusal
  *   words are `dsh-offline`, `dsh-unauthorized`, `dsh-config-invalid`, `dsh-refused`,
  *   `dsh-invalid-response` and `verb-refused`; the conductor's dispatch closure carries the code
@@ -30,8 +30,7 @@ export const RELAY_FAULT_CODES = Object.freeze([
   'dispatch-refused',
 ])
 
-/** The dsh-adapter refusal words that mean the DSH door is unreachable — the panel's host-offline. */
-export const HOST_OFFLINE_CODES = Object.freeze(['dsh-offline'])
+export const HOST_OFFLINE_CODES = Object.freeze(['dsh-offline', 'codex-offline'])
 
 /** The dsh-adapter refusal words that mean the DSH door refused admission — the panel's host-auth-failed. */
 export const HOST_AUTH_CODES = Object.freeze(['dsh-unauthorized'])

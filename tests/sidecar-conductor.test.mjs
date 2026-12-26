@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { open } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
+import { open, readRelayFaults } from '../sidecars/superworker/vendor/superworker-core/dist/index.mjs'
+import { startFakeCodexDoor } from './helpers/fake-codex-door.mjs'
+import { createPreflightHostProbe, hostsProbe } from '../sidecars/superworker/hosts-probe.mjs'
 import { SidecarRegistry } from '../sidecars/superworker/registry.mjs'
 import { createRequestHandler } from '../sidecars/superworker/control-plane.mjs'
 import {
@@ -773,7 +775,7 @@ test('per-node and per-cycle host routing: node > cycle > project > driving host
   await s.engine.ledger.cycles.hold('mixed', nBad.id)
 
   await s.engine.config.set('host', 'dsh', { node: nDsh.id })
-  await s.engine.config.set('host', 'codex', { node: nBad.id })
+  await s.engine.config.set('host', 'unsupported', { node: nBad.id })
 
   // nAg has no host set: uses driving default ('antigravity').
   const agRes = await s.conduct.dispatchCell({ root: s.project, cycle: 'mixed', node: nAg.id })
@@ -789,14 +791,123 @@ test('per-node and per-cycle host routing: node > cycle > project > driving host
   assert.equal(door.state.opens.length, 1)
   assert.equal(s.executor.created.length, 1)
 
-  // nBad has unsupported host 'codex': refuses without falling back to AG or DSH.
+  // nBad has an unsupported host: refuses without falling back to AG or DSH.
   const badRes = await s.conduct.dispatchCell({ root: s.project, cycle: 'mixed', node: nBad.id })
   assert.equal(badRes.ok, false)
   assert.equal(badRes.code, 'dispatch-refused')
-  assert.match(badRes.detail ?? '', /unsupported conduct host "codex"/)
+  assert.match(badRes.detail ?? '', /unsupported conduct host "unsupported"/)
   assert.equal(s.executor.created.length, 1)
   assert.equal(door.state.opens.length, 1)
 })
+
+const codexSelection = { model: 'test-model', effort: 'high' }
+
+test('a settled AG leg passes the next node to Codex with its own route and leaves confirmation and settlement there', async (t) => {
+  const s = await sandbox(t)
+  const door = await startFakeCodexDoor(t, s.home)
+  const { id, first, second } = await twoLegLine(s.engine)
+  await s.engine.config.set('host', 'codex', { node: second.id })
+  await s.engine.config.set('model', { codex: codexSelection }, { node: second.id })
+  await s.conduct.advance({ root: s.project, cycle: id, model: 'local-ag', effort: 'low' })
+  await s.engine.conductor.handoff({ cycle: id, node: first.id, status: 'completed', summary: 'first leg done' })
+  const result = await s.conduct.stopNotice({ sessionId: 'ag-1', fullyIdle: true })
+  assert.deepEqual(result.pendingVisible, [{ node: second.id, sessionId: 'codex-thread-1' }], JSON.stringify(result))
+  assert.deepEqual(door.opens, [{
+    cwd: s.project, cycle: id, node: second.id, prompt: `/sw-conduct ${second.id} [pipeline]\n`, ...codexSelection,
+  }])
+  assert.deepEqual(door.calls, ['/health', '/models', '/open'])
+  assert.equal((await s.engine.ledger.cycles.standing(id, second.id)).standing, 'holding')
+  const runs = (await sessionNoteOf(s.project, second.id)).run
+  assert.deepEqual(runs.map(({ session, host }) => [session, host]), [['codex-thread-1', 'codex']])
+  const ignored = await s.conduct.stopNotice({ sessionId: 'codex-thread-1', fullyIdle: true, terminationReason: 'ERROR' })
+  assert.equal(ignored.reason, 'session-not-registered')
+  await s.conduct.advance({ root: s.project, cycle: id })
+  assert.equal(door.opens.length, 1)
+  assert.equal(s.executor.created.length, 1)
+})
+
+test('Codex dispatch and preflight require one live, matching door and an explicit exact selection', async (t) => {
+  const s = await sandbox(t)
+  const { id, first } = await twoLegLine(s.engine)
+  await s.engine.ledger.cycles.hold(id, first.id)
+  const door = await startFakeCodexDoor(t, s.home)
+  const plane = await startControlPlane(createRequestHandler({
+    token: TOKEN, protocolVersion: '1', registry: s.registry, executor: s.executor, conduct: s.conduct,
+  }))
+  t.after(() => plane.close())
+  const dispatch = async (selection) => (await httpPost(plane.port, TOKEN, '/conduct/dispatch', {
+    root: s.project, cycle: id, node: first.id, host: 'codex', ...selection,
+  })).body
+  const probe = { ...hostsProbe, discover: () => hostsProbe.discover(s.home, {}) }
+  const preflight = createPreflightHostProbe({ probe, homeDir: s.home })
+  const blocked = async (selection) => (await preflight({
+    host: 'codex', models: [selection.model], selections: [selection],
+  })).some((check) => check.severity === 'block')
+  assert.equal((await dispatch({})).error, 'model_required')
+  assert.equal((await dispatch({ model: 'test-model' })).error, 'effort_required')
+  assert.deepEqual(door.calls, [])
+  assert.equal(await blocked(codexSelection), false)
+  const mixed = await preflight({
+    host: 'codex', models: [codexSelection.model], selections: [codexSelection],
+    nodeIds: [first.id, 'unconfigured'], unselected: ['unconfigured'],
+  })
+  const blockers = mixed.filter(check => check.severity === 'block')
+  assert.equal(blockers.length, 1)
+  assert.match(blockers[0].summary, /unconfigured/)
+  const availability = await preflight({ host: 'codex', nodeIds: [], models: [], unselected: [] })
+  assert.ok(!availability.some(check => check.severity === 'block' || check.check === 'explicit-model-missing'))
+  for (const selection of [{ model: 'test-model', effort: 'medium' }, { model: 'provider/test-model', effort: 'high' }]) {
+    assert.equal(await blocked(selection), true)
+    assert.equal((await dispatch(selection)).ok, false)
+  }
+  door.health.pid++
+  assert.equal(await blocked(codexSelection), true)
+  assert.equal((await dispatch(codexSelection)).ok, false)
+  door.health.pid--
+  door.catalog.complete = false
+  assert.equal(await blocked(codexSelection), true)
+  assert.equal((await dispatch(codexSelection)).ok, false)
+  door.catalog.complete = true
+  const other = await startFakeCodexDoor(t, s.home, process.ppid)
+  assert.equal(await blocked(codexSelection), true)
+  assert.equal((await dispatch(codexSelection)).ok, false)
+  assert.deepEqual(other.opens, [])
+  assert.deepEqual(door.opens, [])
+  other.health.host = 'antigravity'
+  const result = await dispatch(codexSelection)
+  assert.equal(result.pendingVisible, true, JSON.stringify(result))
+  assert.equal(result.host, 'codex')
+  assert.equal(result.session, 'codex-thread-1')
+  assert.equal(door.opens.length, 1)
+  assert.deepEqual(s.executor.created, [])
+})
+
+for (const mode of ['refused', 'outcome_unknown', 'disconnect', 'invalid-receipt', 'broadcast-lost', 'broadcast-missing']) {
+  test(`Codex /open ${mode} leaves a safe relay fault with no alternate dispatch`, async (t) => {
+    const s = await sandbox(t)
+    const { id, first } = await twoLegLine(s.engine)
+    const door = await startFakeCodexDoor(t, s.home)
+    door.receipt = mode === 'disconnect' ? null
+      : mode === 'invalid-receipt' ? { ...door.receipt, pendingVisible: false }
+      : mode === 'broadcast-lost' ? { ...door.receipt, broadcastObserved: false }
+      : mode === 'broadcast-missing' ? { ...door.receipt, broadcastObserved: undefined }
+      : { ok: false, protocolVersion: '1', host: 'codex', code: mode, detail: door.token }
+    const request = { root: s.project, cycle: id, host: 'codex', ...codexSelection }
+    const result = await s.conduct.advance(request)
+    const fault = (await readRelayFaults(s.project))[first.id]
+    assert.equal(fault.host, 'codex')
+    assert.match(fault.detail, mode === 'refused' ? /refused/ : /outcome_unknown/)
+    assert.ok(!JSON.stringify([result, fault, s.logs]).includes(door.token))
+    assert.equal(Boolean((await s.engine.ledger.cycles.show(id)).paused), mode !== 'refused')
+    if (mode !== 'refused') {
+      assert.equal(result.code, 'outcome_unknown')
+      await s.conduct.advance(request)
+    }
+    assert.equal(door.opens.length, 1)
+    assert.deepEqual(s.executor.created, [])
+    assert.deepEqual(s.waits, [])
+  })
+}
 
 test('conductor local AG dispatch runs without an explicit model even when DSH host requires explicit models', async (t) => {
   const door = await startFakeDshDoor({ pid: process.pid, requireExplicitModel: true })

@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SidecarRegistry } from '../sidecars/superworker/registry.mjs'
+import { createConductor } from '../sidecars/superworker/conductor.mjs'
+import { startFakeCodexDoor } from './helpers/fake-codex-door.mjs'
 import { createWordsFace } from '../sidecars/superworker/ui-words.mjs'
 import { aliveIdsOfLsConversations, createUiGateway, readRequireExplicitModelPrefSync, serveUi } from '../sidecars/superworker/ui-gateway.mjs'
 import { THEME_STYLESHEET } from '../sidecars/superworker/ui-theme.mjs'
@@ -33,6 +35,13 @@ announceFixtureSkip()
 
 /** A scripted executor standing in for `agentapi`, handed straight to the doors: stop refused. */
 const fakeExecutor = () => sharedFakeExecutor({ stopSupported: false })
+
+async function gatewayWithConductor(t, { root, executor, registry }) {
+  const options = { vendorRoot: VENDOR_ROOT, dataDir: join(root, 'data'), homeDir: join(root, 'home'), registry, executor }
+  const conduct = await createConductor({ ...options, env: {} })
+  t.after(() => conduct.dispose())
+  return createUiGateway({ ...options, conduct })
+}
 
 /** One gateway.handle call with the answer parsed — the `{ status, body }` shape every API case reads. */
 const callGateway = (gateway, method, path, bodyText = '', search = new URLSearchParams()) =>
@@ -136,13 +145,13 @@ test('the entry pages, the static half, and the theme bridge cover every token t
   }
 })
 
-test('the API face reads frames and workspaces, keeps preferences, and writes records through the doors', async () => {
+test('the API face reads frames and workspaces, keeps preferences, and writes records through the doors', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-api-'))
   const executor = fakeExecutor()
   const dataDir = join(root, 'data')
   const registry = new SidecarRegistry(dataDir)
   await registry.load()
-  const gateway = createUiGateway({ vendorRoot: VENDOR_ROOT, dataDir, registry, executor })
+  const gateway = await gatewayWithConductor(t, { root, executor, registry })
   const call = callGateway.bind(null, gateway)
   try {
     const { project, engine } = await workspaceOf(root, 'live')
@@ -808,12 +817,35 @@ test('GET /api/ui/prefs follows an externally edited document instead of serving
   }
 })
 
-test('the node door opens with the sidecar driving host, so an antigravity-keyed model route rides the dispatch', async () => {
+test('the panel opens a Codex node on its configured host and records no local AG session', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-codex-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const door = await startFakeCodexDoor(t, join(root, 'home'))
+  const executor = fakeExecutor()
+  const registry = new SidecarRegistry(join(root, 'data'))
+  await registry.load()
+  const gateway = await gatewayWithConductor(t, { root, executor, registry })
+  const { project, engine } = await workspaceOf(root, 'codex-node')
+  const node = await engine.ledger.dag.add({ title: 'panel handoff' })
+  await engine.ledger.cycles.start({ id: 'demo', title: 'Demo', nodes: [node.id] })
+  await engine.config.set('host', 'codex', { node: node.id })
+  await engine.config.set('model', { codex: { model: 'test-model', effort: 'high' } }, { node: node.id })
+  const result = await callGateway(gateway, 'POST', '/api/ui/open', JSON.stringify({
+    root: project, kind: 'node', cycle: 'demo', node: node.id,
+  }))
+  assert.equal(result.body.pendingVisible, true, JSON.stringify(result.body))
+  assert.equal(result.body.host, 'codex')
+  assert.equal(door.opens.length, 1)
+  assert.deepEqual(executor.created, [])
+  assert.equal(registry.getSession(result.body.session), undefined)
+})
+
+test('the node door opens with the sidecar driving host, so an antigravity-keyed model route rides the dispatch', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-driving-'))
   const executor = fakeExecutor()
   const registry = new SidecarRegistry(join(root, 'data'))
   await registry.load()
-  const gateway = createUiGateway({ vendorRoot: VENDOR_ROOT, dataDir: join(root, 'data'), registry, executor })
+  const gateway = await gatewayWithConductor(t, { root, executor, registry })
   const call = callGateway.bind(null, gateway)
 
   try {

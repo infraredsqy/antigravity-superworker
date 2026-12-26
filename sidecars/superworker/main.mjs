@@ -40,7 +40,7 @@ export { resolveUnifiedDoorsDir, resolveUnifiedDoorFile } from './door-conventio
  * - `SW_UI_PORT`                               the standalone UI server's port (default: random;
  *                                              only the no-`sidecar_sdk` road listens on its own)
  * - `SW_CONDUCT_HOST`                          the autonomous conductor's host word (`antigravity`
- *                                              | `dsh`; default: `<dataDir>/conductor.json`'s own,
+ *                                              | `dsh` | `codex`; default: `<dataDir>/conductor.json`'s own,
  *                                              then `antigravity`)
  * - `SW_CONDUCTOR_HOME_DIR`                    the engine's machine layer for conductor dispatches
  *                                              (default: the engine's own answer)
