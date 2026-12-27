@@ -53,7 +53,7 @@ const SIGNALS_DIR = 'signals'
 const NODES_DIR = 'nodes'
 
 /** Load the vendored engine of one vendor root; the module cache makes repeat calls free. */
-async function engineAt(vendorRoot) {
+export async function engineAt(vendorRoot) {
   return import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
 }
 

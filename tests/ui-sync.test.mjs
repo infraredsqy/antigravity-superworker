@@ -105,7 +105,16 @@ test('sync-install mirrors the new UI modules and vendor into an install, preser
     assert.equal(sidecar.has_web_ui, true, 'the native web UI is declared')
     assert.deepEqual(sidecar.ui_config.views.map((view) => view.path), ['/', '/full'])
 
-    for (const rel of ['sidecars/superworker/ui-gateway.mjs', 'sidecars/superworker/shell.js', 'sidecars/superworker/vendor/superworker-ui/superworker-ui.js', 'sidecars/superworker/vendor/superworker-core/plugins/spark/impl.mjs', 'scripts/sync-ui.mjs']) {
+    for (const rel of [
+      'mcp/shared/ledger-reading.mjs',
+      'mcp/shared/ledger-words.mjs',
+      'sidecars/superworker/ui-gateway.mjs',
+      'sidecars/superworker/ui-words.mjs',
+      'sidecars/superworker/shell.js',
+      'sidecars/superworker/vendor/superworker-ui/superworker-ui.js',
+      'sidecars/superworker/vendor/superworker-core/plugins/spark/impl.mjs',
+      'scripts/sync-ui.mjs',
+    ]) {
       assert.equal(existsSync(join(target, ...rel.split('/'))), true, `${rel} mirrored`)
     }
     const mirroredJs = await readFile(join(target, 'sidecars', 'superworker', 'vendor', 'superworker-ui', 'superworker-ui.js'))

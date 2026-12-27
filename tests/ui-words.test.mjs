@@ -21,6 +21,61 @@ import { workspaceOf } from './helpers/workspace.mjs'
 
 const VENDOR_ROOT = fileURLToPath(new URL('../sidecars/superworker/vendor/superworker-core', import.meta.url))
 
+test('the copied words face works without the Antigravity sidecar', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-portable-words-'))
+  try {
+    const shared = join(root, 'mcp', 'shared')
+    await mkdir(shared, { recursive: true })
+    for (const name of ['ledger-reading.mjs', 'ledger-words.mjs']) {
+      await copyFile(new URL(`../mcp/shared/${name}`, import.meta.url), join(shared, name))
+    }
+    const portable = await import(pathToFileURL(join(shared, 'ledger-words.mjs')).href)
+    let disabled = ['test-audit']
+    const words = portable.createWordsFace({
+      vendorRoot: VENDOR_ROOT,
+      homeDir: join(root, 'home'),
+      disabled: async () => disabled,
+    })
+
+    assert.equal((await words.declaredKnobs()).test_audit, undefined)
+    const refused = await words.setConfig('', 'global', undefined, 'test_seconds_limit', '42')
+    assert.equal(refused.ok, false)
+    disabled = []
+    const written = await words.setConfig('', 'global', undefined, 'test_seconds_limit', '42')
+    assert.equal(written.ok, true, written.detail)
+    assert.equal((await words.readGlobalConfig('')).entries.test_seconds_limit.value, '42')
+    const applied = await words.applyGlobalPreset('', 'code')
+    assert.equal(applied.ok, true, applied.detail)
+    assert.equal((await words.readGlobalConfig('')).presetMode, 'code')
+
+    assert.equal((await words.setRosterEntry('codex', 'luna', 'portable route')).ok, true)
+    assert.deepEqual((await words.readRoster()).entries, [{ host: 'codex', model: 'luna', note: 'portable route' }])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('plugin events read and dismiss the same workspace slots as Core', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ag-sw-plugin-events-'))
+  try {
+    const { project } = await workspaceOf(root, 'events')
+    const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
+    const engine = await words.engine()
+    await engine.recordPluginEvent(project, {
+      kind: 'skipped', cycle: 'cycle-1', plugin: 'review', targetHost: 'dsh', node: 'node-1',
+    })
+
+    const events = await engine.readPluginEvents(project)
+    assert.equal(events.length, 1)
+    assert.deepEqual(await words.readPluginEvents(project), events)
+    assert.deepEqual(await words.dismissPluginEvent(project, 'cycle-1', 'review'), { ok: true, text: '' })
+    assert.deepEqual(await engine.readPluginEvents(project), [])
+    assert.deepEqual(await words.dismissPluginEvent(project, 'cycle-1', 'review'), { ok: true, text: '' })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('instruction add/archive/revive/remove ride the words layer with the plugin judging the scope', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-ui-instr-'))
   const words = createWordsFace({ vendorRoot: VENDOR_ROOT, homeDir: join(root, 'home') })
