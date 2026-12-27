@@ -1,6 +1,12 @@
 /**
  * Shared SuperWorker stdio transport. Maintained in antigravity-superworker/mcp/shared
  * and copied verbatim into codex-superworker. Host execution stays in each entrypoint.
+ *
+ * The base face is the one `superworker` tool, unchanged. An entrypoint may hand `extensions`
+ * to `createToolHandler` — extra app-facing tool declarations and calls, plus a resource list
+ * and read — and the base tool, help, word splitting, errors, notifications, request ids and
+ * the stdio framing keep their exact default behavior when it does not. Extension reads are
+ * short requests: the server adds no wait-for-change method and no hanging read.
  */
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -44,6 +50,24 @@ const INPUT_SCHEMA = {
 
 function objectOf(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
+}
+
+/**
+ * The host-supplied extension surface, judged once per handler: `tools` are the extra tool
+ * declarations (app-visible `_meta` included, listed verbatim beside the base tool), `callTool`
+ * receives the extension tool calls, `resources` answers the resource methods. An absent or
+ * partial surface only ever shrinks back toward the default face.
+ */
+function extensionSurfaceOf(extensions) {
+  if (!objectOf(extensions)) return { tools: [], names: new Set(), callTool: null, resources: null }
+  const tools = Array.isArray(extensions.tools) ? extensions.tools : []
+  const names = new Set(tools.map((tool) => tool?.name).filter((name) => typeof name === 'string' && name.length > 0))
+  return {
+    tools,
+    names,
+    callTool: typeof extensions.callTool === 'function' ? extensions.callTool : null,
+    resources: objectOf(extensions.resources),
+  }
 }
 
 function jsonRpcResult(id, result) {
@@ -113,9 +137,10 @@ export function engineResult(outcome, engine, argv) {
 }
 
 /** Call the host with one canonical argument vector, including for help and dry runs. */
-export function createToolHandler({ serverInfo, vendorRoot, callTool }) {
+export function createToolHandler({ serverInfo, vendorRoot, callTool, extensions }) {
   let enginePromise
   const getEngine = () => enginePromise ??= import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
+  const surface = extensionSurfaceOf(extensions)
   return async function handleMessage(message) {
     if (!objectOf(message)) return jsonRpcError(null, -32600, 'Invalid Request')
     if (!Object.hasOwn(message, 'id')) return null
@@ -124,29 +149,65 @@ export function createToolHandler({ serverInfo, vendorRoot, callTool }) {
     if (method === 'initialize') {
       return jsonRpcResult(id, {
         protocolVersion: typeof params.protocolVersion === 'string' && params.protocolVersion ? params.protocolVersion : PROTOCOL_VERSION,
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, ...(surface.resources !== null ? { resources: {} } : {}) },
         serverInfo,
       })
     }
     if (method === 'ping') return jsonRpcResult(id, {})
     if (method === 'tools/list') {
       const description = toolDescriptionOf(await getEngine())
-      return jsonRpcResult(id, { tools: [{ name: TOOL_NAME, description, inputSchema: INPUT_SCHEMA }] })
+      return jsonRpcResult(id, { tools: [{ name: TOOL_NAME, description, inputSchema: INPUT_SCHEMA }, ...surface.tools] })
     }
-    if (method !== 'tools/call') return jsonRpcError(id, -32601, 'Method not found: ' + String(method))
-    if (params.name !== TOOL_NAME) return jsonRpcResult(id, toolError('Unknown tool: ' + String(params.name ?? '')))
-    try {
-      const parsed = validateToolArguments(params.arguments)
-      if (!parsed.ok) return jsonRpcResult(id, toolError(parsed.error))
-      const args = parsed.value
-      const engine = await getEngine()
-      const argv = argvOf(args, engine.COMMANDS)
-      const helpOnly = isHelpOnly(args, argv)
-      const noCwdNeeded = helpOnly || CWD_FREE_WORDS.has(argv[0])
-      return jsonRpcResult(id, await callTool({ engine, argv, cwd: args.cwd, helpOnly, noCwdNeeded }))
-    } catch (error) {
-      return jsonRpcResult(id, toolError(error instanceof Error ? error.message : String(error)))
+    if (method === 'tools/call') {
+      if (params.name !== TOOL_NAME) {
+        if (surface.callTool !== null && surface.names.has(params.name)) {
+          // The call origin travels to the host exactly as the request envelope carried it —
+          // `_meta.threadId` included. Tool arguments are payload data and never become origin,
+          // so a caller cannot impersonate another thread (or the app) through them.
+          try {
+            return jsonRpcResult(id, await surface.callTool({ name: params.name, arguments: params.arguments ?? {}, meta: params._meta }))
+          } catch (error) {
+            return jsonRpcResult(id, toolError(error instanceof Error ? error.message : String(error)))
+          }
+        }
+        return jsonRpcResult(id, toolError('Unknown tool: ' + String(params.name ?? '')))
+      }
+      try {
+        const parsed = validateToolArguments(params.arguments)
+        if (!parsed.ok) return jsonRpcResult(id, toolError(parsed.error))
+        const args = parsed.value
+        const engine = await getEngine()
+        const argv = argvOf(args, engine.COMMANDS)
+        const helpOnly = isHelpOnly(args, argv)
+        const noCwdNeeded = helpOnly || CWD_FREE_WORDS.has(argv[0])
+        return jsonRpcResult(id, await callTool({ engine, argv, cwd: args.cwd, helpOnly, noCwdNeeded }))
+      } catch (error) {
+        return jsonRpcResult(id, toolError(error instanceof Error ? error.message : String(error)))
+      }
     }
+    if (method === 'resources/list' && surface.resources !== null) {
+      try {
+        const listed = typeof surface.resources.list === 'function' ? await surface.resources.list() : []
+        return jsonRpcResult(id, { resources: Array.isArray(listed) ? listed : [] })
+      } catch (error) {
+        return jsonRpcError(id, -32603, error instanceof Error ? error.message : String(error))
+      }
+    }
+    if (method === 'resources/templates/list' && surface.resources !== null) {
+      return jsonRpcResult(id, { resourceTemplates: [] })
+    }
+    if (method === 'resources/read' && surface.resources !== null) {
+      try {
+        const read = typeof surface.resources.read === 'function'
+          ? await surface.resources.read({ uri: params.uri, meta: params._meta })
+          : null
+        if (read === null || read === undefined) return jsonRpcError(id, -32602, 'Unknown resource')
+        return jsonRpcResult(id, read)
+      } catch (error) {
+        return jsonRpcError(id, -32603, error instanceof Error ? error.message : String(error))
+      }
+    }
+    return jsonRpcError(id, -32601, 'Method not found: ' + String(method))
   }
 }
 
