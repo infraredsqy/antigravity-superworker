@@ -18902,14 +18902,14 @@ var SuperworkerUI = (function(exports) {
 		let mainW;
 		let childW;
 		let shownGapX;
-		if (rest >= 708) {
+		if (rest >= 868) {
 			mainW = 448;
-			childW = 260;
+			childW = 420;
 			shownGapX = gapX;
 		} else {
-			const k = rest / 708;
+			const k = rest / 868;
 			mainW = Math.round(448 * k);
-			childW = Math.round(260 * k);
+			childW = Math.round(420 * k);
 			shownGapX = gapX;
 		}
 		const childrenShown = childRows.length > 0 && availW >= 460;
