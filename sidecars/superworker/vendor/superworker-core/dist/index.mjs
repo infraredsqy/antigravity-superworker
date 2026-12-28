@@ -4521,7 +4521,7 @@ async function appendSessionNote(root, nodeId, role, session, host) {
 * the same line cannot both read an empty anchor and one overwrite the other — the same hold
 * `appendSessionNote` takes for the session files (the lock is re-entrant for the process).
 */
-async function recordRouteSession(root, cycleId, session) {
+async function recordRouteSession(root, cycleId, session, host) {
 	if (typeof session !== "string" || session === "") throw new Error("a route-session anchor needs a session id");
 	const paths = recordPaths(root);
 	const path = routeSessionPath(paths, cycleId);
@@ -4530,12 +4530,13 @@ async function recordRouteSession(root, cycleId, session) {
 		await atomicWriteJson(path, {
 			v: 1,
 			session,
+			...host === void 0 ? {} : { host: normalizeHost(host) },
 			at: nowSeconds()
 		}, jsonOptionsForRecord("session-note"));
 		return true;
 	});
 }
-/** The session id one anchor file names, `null` when it is absent, unreadable, or names none. */
+/** The anchor a usable file carries, including its host when recorded. */
 async function anchorSessionOf(path) {
 	let read;
 	try {
@@ -4546,8 +4547,12 @@ async function anchorSessionOf(path) {
 	if (read.kind !== "present") return null;
 	const record = read.value;
 	if (!isJsonObject(record)) return null;
-	const session = record.session;
-	return typeof session === "string" && session !== "" ? session : null;
+	const { session, host } = record;
+	if (typeof session !== "string" || session === "") return null;
+	return {
+		session,
+		...typeof host === "string" && host.trim() !== "" ? { host: host.trim() } : {}
+	};
 }
 /**
 * One line's route-session anchor id, `null` when this machine never recorded one (or the file
@@ -4555,6 +4560,10 @@ async function anchorSessionOf(path) {
 * absence, never a refusal.
 */
 async function readRouteSession(root, cycleId) {
+	return (await readRouteSessionAnchor(root, cycleId))?.session ?? null;
+}
+async function readRouteSessionAnchor(root, cycleId) {
+	if (!isSafeCycleSegment(cycleId)) return null;
 	return anchorSessionOf(routeSessionPath(recordPaths(root), cycleId));
 }
 /**
@@ -4612,6 +4621,7 @@ function createSessionsNamespace(root, defaultHost) {
 				...note
 			};
 		},
+		route: (cycle) => readRouteSessionAnchor(root, cycle),
 		async note(node, role, session, host) {
 			return appendSessionNote(root, node, role, session, host ?? defaultHost);
 		}
@@ -5456,6 +5466,7 @@ function createDagNamespace(root, options = {}) {
 		approve: write.approve,
 		revive: write.revive,
 		get: read.get,
+		snapshot: async () => (await readNodeTable(core.paths)).nodes,
 		info: read.info,
 		context: read.context,
 		search: read.search,
@@ -8704,6 +8715,7 @@ function createContext(options) {
 			return false;
 		} : async (argv) => (await routeCommand(argv, folders, context, warnings, (await tables).routable)).ran,
 		specPath: (nodeIdIn) => nodeSpecPath(paths, nodeIdIn),
+		...options.reviewFork === void 0 ? {} : { reviewFork: options.reviewFork },
 		base: BASE$1
 	};
 	return context;
@@ -10816,6 +10828,17 @@ function createFaultObserver(root, drivingHost) {
 	}
 	return { noteDispatchFault };
 }
+// src/conductor/review-fork.ts
+/** A host-bound route requires a local opener for its own host. Legacy anchors keep their existing capability check. */
+async function reviewForkAvailability(root, cycle, options, targetHost) {
+	const route = await readRouteSessionAnchor(root, cycle);
+	if (route?.host === void 0) return options.reviewFork === void 0 ? void 0 : false;
+	if (options.reviewFork !== true || options.drivingHost !== route.host) return false;
+	return (targetHost ?? await cycleHost(root, {
+		cycle,
+		homeDir: options.homeDir
+	}) ?? options.drivingHost) === route.host;
+}
 // src/conductor/context.ts
 /**
 * Whether a pid names a process this machine still has: signal 0 asks existence, not permission —
@@ -11001,9 +11024,14 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 			sig: gate.ticket
 		};
 	}
+	const reviewFork = (cycleId, targetHost) => reviewForkAvailability(root, cycleId, {
+		...options,
+		reviewFork: executor?.reviewFork
+	}, targetHost);
 	async function pluginContext(scene, assembly = pluginAssemblyOf(root, options.pluginsDir, CORE_COMMAND_WORDS, options.disabledPlugins)) {
 		const warnings = [];
 		const folders = await assembly.folders();
+		const cycleId = scene.cycle?.id;
 		return {
 			assembly,
 			folders,
@@ -11018,6 +11046,7 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 				sig: scene.sig ?? null,
 				dag: await readGraphSnapshot(paths),
 				target: null,
+				...typeof cycleId === "string" ? { reviewFork: () => reviewFork(cycleId) } : {},
 				...scene.preview === true ? { preview: true } : {}
 			}),
 			warnings
@@ -11200,6 +11229,7 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		refuseBlockedSchedule,
 		settleScene,
 		pluginContext,
+		reviewFork,
 		prepareOptions,
 		landOffers,
 		settleNode,
@@ -11476,6 +11506,7 @@ async function prepareDispatch(root, target = {}, options = {}) {
 /** The planning and dispatch-side verbs: the next plan, material preparation, dispatch and its rehearsal, and started-claim reads. */
 function conductorDispatchVerbs(ctx) {
 	const { root, paths, options, executor } = ctx;
+	const reviewBlock = async (identity, cycle, host) => identity === "review" && await ctx.reviewFork(cycle, host) === false ? "the acceptance review requires a fork of this line’s planning session on the driving host" : void 0;
 	async function dispatchWithFault(input, fault) {
 		const { cycle, cycleId, nodeId, known, material: cell } = await ctx.dispatchScene(input);
 		const nodeTitle = String(known.title ?? "");
@@ -11488,6 +11519,9 @@ function conductorDispatchVerbs(ctx) {
 			prompt_text: promptTextOf(nodeId)
 		};
 		await ctx.refuseBlockedSchedule(cycle);
+		const host = await ctx.hostOf(cycle, nodeId, input?.host);
+		const reviewReason = await reviewBlock(known.inserted_by, cycleId, host);
+		if (reviewReason !== void 0) throw new RecordError("dispatch_blocked", paths.stateJson, reviewReason);
 		const { assembly, folders, ctx: pluginContextValue, warnings } = await ctx.pluginContext({
 			cycle,
 			nodeId
@@ -11509,7 +11543,6 @@ function conductorDispatchVerbs(ctx) {
 			if (slot === void 0 || slot.node_id !== nodeId) throw new Error(`node ${nodeId} is not on this dispatch's list (not in hand, its session is already out, or it already filed a ticket); nothing was prepared`);
 			material = slot;
 		}
-		const host = await ctx.hostOf(cycle, nodeId, input?.host);
 		const selection = await ctx.selectionOf(cycle, nodeId, input?.model, input?.effort, host);
 		warnings.push(...await ctx.selectionWarnings(host, selection));
 		const dryRun = envSpawnDryRun();
@@ -11600,6 +11633,8 @@ function conductorDispatchVerbs(ctx) {
 			const blocked = await collectGates("dispatch", pluginContextValue, folders, warnings, true, assembly);
 			const prompt = launchPromptPath(paths, cycleId, nodeId);
 			const host = await ctx.hostOf(cycle, nodeId, input?.host);
+			const reviewReason = await reviewBlock(known.inserted_by, cycleId, host);
+			if (reviewReason !== void 0 && !cell.started) blocked.push(reviewReason);
 			const selection = await ctx.selectionOf(cycle, nodeId, input?.model, input?.effort, host);
 			if (cell.started) blocked.push(`${short$1(nodeId)} already has its session out (the started claim is on disk): the real dispatch answers already_open and opens nothing`);
 			else if (cell.prompt_on_disk && !cycleHoldingIds(cycle).includes(nodeId)) blocked.push(`cycle "${cycleId}" is no longer holding ${nodeId}; the prompt cannot be dispatched again`);
@@ -12765,7 +12800,8 @@ function conductorDoctorVerbs(ctx) {
 				preflightHost: options.preflightHost,
 				modelsCatalog: options.modelsCatalog,
 				pluginsDir: options.pluginsDir,
-				disabledPlugins: options.disabledPlugins
+				disabledPlugins: options.disabledPlugins,
+				forkCapable: await ctx.reviewFork(cycle.id)
 			});
 		}
 	};
@@ -13842,8 +13878,9 @@ function policyLine(policy) {
 async function noteRouteSession(call, cycleId) {
 	const session = call.io.callerSession;
 	if (session === void 0 || session === "") return;
+	if (call.io.callerSessionHost !== void 0 && resolve(call.root) !== resolve(call.io.root)) return;
 	try {
-		await recordRouteSession(call.root, cycleId, session);
+		await recordRouteSession(call.root, cycleId, session, call.io.callerSessionHost);
 	} catch {}
 }
 const cycleCreateVerb = run("cycle create", async (call) => {

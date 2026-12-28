@@ -180,7 +180,7 @@ export function createToolHandler({ serverInfo, vendorRoot, callTool, extensions
         const argv = argvOf(args, engine.COMMANDS)
         const helpOnly = isHelpOnly(args, argv)
         const noCwdNeeded = helpOnly || CWD_FREE_WORDS.has(argv[0])
-        return jsonRpcResult(id, await callTool({ engine, argv, cwd: args.cwd, helpOnly, noCwdNeeded }))
+        return jsonRpcResult(id, await callTool({ engine, argv, cwd: args.cwd, helpOnly, noCwdNeeded, meta: params._meta }))
       } catch (error) {
         return jsonRpcResult(id, toolError(error instanceof Error ? error.message : String(error)))
       }

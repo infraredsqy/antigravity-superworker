@@ -4,13 +4,13 @@
   "files": [
     {
       "path": "dist/index.d.mts",
-      "bytes": 181329,
-      "sha256": "d00d932facfaac6c1bf7931148c42a9045979e741b050249b29157da502c6e92"
+      "bytes": 182085,
+      "sha256": "8bdd79e2e1d9e725e368fff9edd848ba16c182f5c52050018951d11e22cbf05c"
     },
     {
       "path": "dist/index.mjs",
-      "bytes": 780631,
-      "sha256": "e7cbab8028d85808be3c8854f087e7f744df32e690fc180347c0097f65f95ad3"
+      "bytes": 782760,
+      "sha256": "bd63677a03a756ff57894b27127912969ab3dd65d25ba5d66d8721d88d413990"
     },
     {
       "path": "dist/merge-ledger.mjs",
@@ -504,8 +504,8 @@
     },
     {
       "path": "plugins/review/impl.mjs",
-      "bytes": 14962,
-      "sha256": "33ee022b29dd16aa5d1b228b7605b7f0ab75f5f27dd61e15eac932b8ccfe7451"
+      "bytes": 15139,
+      "sha256": "4e090be683f8e154f9ceda7b55b2020aeae22c4b957785cbc636e89442824dc4"
     },
     {
       "path": "plugins/review/plugin.json",
