@@ -629,7 +629,7 @@ interface CyclePreflightOptions {
   readonly pluginsDir?: string;
   readonly disabledPlugins?: readonly string[];
   readonly declaredKnobs?: Readonly<Record<string, KnobSpec>>;
-  /** Explicit override for whether the driving host can fork a review session. */
+  /** The driving executor's declaration that it can fork a review session. */
   readonly forkCapable?: boolean;
 }
 /**
@@ -2249,8 +2249,8 @@ interface PluginMaintenanceWords {
  * a plugin therefore cannot read behind the project.
  */
 interface PluginContext {
-  /** Whether the current cycle's host-bound route can be forked, or undefined for the legacy check. */
-  reviewFork?(): Promise<boolean | undefined>;
+  /** The reason the current cycle cannot fork a local review, or null when it can. */
+  reviewForkBlock?(): Promise<string | null>;
   /** The project root (the spelling open received, as it is). */
   readonly root: string;
   /** Whether this round is a rehearsal (`--dry-run`), and the door being asked is its preview: the context can read, and `run` refuses. */
@@ -2901,9 +2901,10 @@ interface WordsIO {
    * The session identity of the caller, when the caller is one (`session-…`, opaque to this layer):
    * the words that create or first bind a line note it as the line's route-session anchor
    * (`recordRouteSession`). A CLI caller hands none in and records nothing — the anchor is
-   * machine-local corroboration, never part of a word's answer.
+   * machine-local corroboration, never part of a word's answer. A host may defer its source lookup
+   * until the word has a target line that lacks an anchor.
    */
-  readonly callerSession?: string;
+  readonly callerSession?: string | (() => Promise<string | undefined>);
   /** Host of a verified, host-bound planning session. Omit for legacy anchors. */
   readonly callerSessionHost?: string;
   /**

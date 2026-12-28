@@ -1,5 +1,5 @@
 import { basename, dirname, join, resolve } from "node:path";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { mkdir, open as open$1, readFile, readdir, rename, rm, unlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -8715,7 +8715,7 @@ function createContext(options) {
 			return false;
 		} : async (argv) => (await routeCommand(argv, folders, context, warnings, (await tables).routable)).ran,
 		specPath: (nodeIdIn) => nodeSpecPath(paths, nodeIdIn),
-		...options.reviewFork === void 0 ? {} : { reviewFork: options.reviewFork },
+		...options.reviewForkBlock === void 0 ? {} : { reviewForkBlock: options.reviewForkBlock },
 		base: BASE$1
 	};
 	return context;
@@ -10829,15 +10829,28 @@ function createFaultObserver(root, drivingHost) {
 	return { noteDispatchFault };
 }
 // src/conductor/review-fork.ts
-/** A host-bound route requires a local opener for its own host. Legacy anchors keep their existing capability check. */
-async function reviewForkAvailability(root, cycle, options, targetHost) {
+const records = pluginBase();
+/** One decision for preflight, drain, and dispatch of a host-bound review. */
+async function reviewForkBlock(root, cycle, options, dispatch) {
 	const route = await readRouteSessionAnchor(root, cycle);
-	if (route?.host === void 0) return options.reviewFork === void 0 ? void 0 : false;
-	if (options.reviewFork !== true || options.drivingHost !== route.host) return false;
-	return (targetHost ?? await cycleHost(root, {
-		cycle,
-		homeDir: options.homeDir
-	}) ?? options.drivingHost) === route.host;
+	if (route?.host === void 0 && (options.drivingHost === "dsh" || options.drivingHost === void 0 && options.reviewFork === void 0)) {
+		const target = dispatch?.targetHost ?? await cycleHost(root, {
+			cycle,
+			homeDir: options.homeDir
+		});
+		if (target === void 0 || target === "dsh") {
+			if (dispatch) return null;
+			const legacy = await records.hostCapability(root);
+			if (!(options.reviewFork ?? legacy.fork)) return `no host on this machine stated it can fork a review session (${legacy.path} is absent or carries fork:false)`;
+			return route ? null : "no route-session anchor is on record for this line";
+		}
+	} else if (route?.host !== void 0 && options.reviewFork === true && options.drivingHost === route.host) {
+		if ((dispatch?.targetHost ?? await cycleHost(root, {
+			cycle,
+			homeDir: options.homeDir
+		}) ?? options.drivingHost) === route.host) return null;
+	}
+	return "the driving host cannot fork the local planning session for this line on the selected review host";
 }
 // src/conductor/context.ts
 /**
@@ -11024,10 +11037,10 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 			sig: gate.ticket
 		};
 	}
-	const reviewFork = (cycleId, targetHost) => reviewForkAvailability(root, cycleId, {
+	const reviewBlock = (cycleId, dispatch) => reviewForkBlock(root, cycleId, {
 		...options,
 		reviewFork: executor?.reviewFork
-	}, targetHost);
+	}, dispatch);
 	async function pluginContext(scene, assembly = pluginAssemblyOf(root, options.pluginsDir, CORE_COMMAND_WORDS, options.disabledPlugins)) {
 		const warnings = [];
 		const folders = await assembly.folders();
@@ -11046,7 +11059,7 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 				sig: scene.sig ?? null,
 				dag: await readGraphSnapshot(paths),
 				target: null,
-				...typeof cycleId === "string" ? { reviewFork: () => reviewFork(cycleId) } : {},
+				...typeof cycleId === "string" ? { reviewForkBlock: () => reviewBlock(cycleId) } : {},
 				...scene.preview === true ? { preview: true } : {}
 			}),
 			warnings
@@ -11229,7 +11242,7 @@ function createConductorContext(root, executor, options, paths, dag, cycles) {
 		refuseBlockedSchedule,
 		settleScene,
 		pluginContext,
-		reviewFork,
+		reviewForkBlock: reviewBlock,
 		prepareOptions,
 		landOffers,
 		settleNode,
@@ -11506,7 +11519,7 @@ async function prepareDispatch(root, target = {}, options = {}) {
 /** The planning and dispatch-side verbs: the next plan, material preparation, dispatch and its rehearsal, and started-claim reads. */
 function conductorDispatchVerbs(ctx) {
 	const { root, paths, options, executor } = ctx;
-	const reviewBlock = async (identity, cycle, host) => identity === "review" && await ctx.reviewFork(cycle, host) === false ? "the acceptance review requires a fork of this line’s planning session on the driving host" : void 0;
+	const reviewBlock = async (identity, cycle, host) => identity === "review" ? ctx.reviewForkBlock(cycle, { targetHost: host }) : null;
 	async function dispatchWithFault(input, fault) {
 		const { cycle, cycleId, nodeId, known, material: cell } = await ctx.dispatchScene(input);
 		const nodeTitle = String(known.title ?? "");
@@ -11521,7 +11534,7 @@ function conductorDispatchVerbs(ctx) {
 		await ctx.refuseBlockedSchedule(cycle);
 		const host = await ctx.hostOf(cycle, nodeId, input?.host);
 		const reviewReason = await reviewBlock(known.inserted_by, cycleId, host);
-		if (reviewReason !== void 0) throw new RecordError("dispatch_blocked", paths.stateJson, reviewReason);
+		if (reviewReason !== null) throw new RecordError("dispatch_blocked", paths.stateJson, reviewReason);
 		const { assembly, folders, ctx: pluginContextValue, warnings } = await ctx.pluginContext({
 			cycle,
 			nodeId
@@ -11634,7 +11647,7 @@ function conductorDispatchVerbs(ctx) {
 			const prompt = launchPromptPath(paths, cycleId, nodeId);
 			const host = await ctx.hostOf(cycle, nodeId, input?.host);
 			const reviewReason = await reviewBlock(known.inserted_by, cycleId, host);
-			if (reviewReason !== void 0 && !cell.started) blocked.push(reviewReason);
+			if (reviewReason !== null && !cell.started) blocked.push(reviewReason);
 			const selection = await ctx.selectionOf(cycle, nodeId, input?.model, input?.effort, host);
 			if (cell.started) blocked.push(`${short$1(nodeId)} already has its session out (the started claim is on disk): the real dispatch answers already_open and opens nothing`);
 			else if (cell.prompt_on_disk && !cycleHoldingIds(cycle).includes(nodeId)) blocked.push(`cycle "${cycleId}" is no longer holding ${nodeId}; the prompt cannot be dispatched again`);
@@ -12533,26 +12546,6 @@ async function doorProblems(name, door, call, decl, standIn) {
 	return [];
 }
 // src/preflight.ts
-async function canForkReviewSession(paths, options) {
-	if (options.forkCapable !== void 0) return options.forkCapable;
-	let stated = {};
-	let hasStatement = false;
-	try {
-		const read = await readJsonFile(hostCapabilityPath(paths), "host capability");
-		if (read.kind === "present" && isJsonObject(read.value)) {
-			stated = read.value;
-			hasStatement = true;
-		}
-	} catch {}
-	if (hasStatement) {
-		if (stated.fork === false) return false;
-		if (stated.fork === true) {
-			if (options.drivingHost !== void 0 && typeof stated.host === "string" && stated.host !== "" && stated.host !== options.drivingHost) return options.drivingHost === "dsh";
-			return true;
-		}
-	}
-	return options.drivingHost === "dsh";
-}
 function worstSeverity(severities) {
 	if (severities.includes("block")) return "block";
 	if (severities.includes("warn")) return "warn";
@@ -12686,14 +12679,18 @@ async function preflightCycle(root, cycle, options = {}) {
 	}
 	if (hosts.length > 0) {
 		const declaredKnobs = options.declaredKnobs ?? await pluginAssemblyOf(root, options.pluginsDir, void 0, options.disabledPlugins).knobs();
-		if ((await resolveConfig(root, {
+		const reviewBlock = (await resolveConfig(root, {
 			homeDir: options.homeDir,
 			cycle: cycleId,
 			declaredKnobs
-		}))["review_auto"]?.value === "on" && !await canForkReviewSession(paths, options)) (hosts.find((entry) => entry.host === fallbackHost) ?? hosts[0]).checks.push({
+		}))["review_auto"]?.value === "on" ? await reviewForkBlock(root, cycleId, {
+			...options,
+			reviewFork: options.forkCapable
+		}) : null;
+		if (reviewBlock !== null) (hosts.find((entry) => entry.host === fallbackHost) ?? hosts[0]).checks.push({
 			check: "review-auto-fork-unavailable",
 			severity: "warn",
-			summary: `review_auto is "on", but the driving host (${options.drivingHost ?? "unknown"}) cannot fork a review session; cycle-drain auto acceptance will be skipped with a warning (single-node node_review_rounds is unaffected).`,
+			summary: `review_auto is "on": ${reviewBlock}. cycle-drain auto acceptance will be skipped with a warning (single-node node_review_rounds is unaffected).`,
 			remediation: `Set review_auto to "off" on this cycle (superworker config set review_auto off --cycle ${cycleId}) to clear this warning, or run from a fork-capable host.`
 		});
 	}
@@ -12716,7 +12713,7 @@ async function preflightCycle(root, cycle, options = {}) {
 const PLUGIN_LOAD_NOTE = "a plugin's implementation entry is read once, when the plugin first loads in this process, and a copy of the declaration the implementation reads for itself stays with it: an edit on disk takes effect after a restart. The declaration file (plugin.json) is not read once: every scan reads it off the folder again, so a plugin installed or removed, or a knob, a command word or a reading changed on disk, is in force on the next call without a restart";
 /** The check-up and plugin-surface verbs: `doctor`, the plugin command route/listing and `preflight`. */
 function conductorDoctorVerbs(ctx) {
-	const { root, paths, options } = ctx;
+	const { root, paths, options, executor } = ctx;
 	return {
 		pluginCommand: async (input) => {
 			const word = String(input?.word ?? "");
@@ -12801,7 +12798,7 @@ function conductorDoctorVerbs(ctx) {
 				modelsCatalog: options.modelsCatalog,
 				pluginsDir: options.pluginsDir,
 				disabledPlugins: options.disabledPlugins,
-				forkCapable: await ctx.reviewFork(cycle.id)
+				forkCapable: executor?.reviewFork
 			});
 		}
 	};
@@ -13876,10 +13873,17 @@ function policyLine(policy) {
 * and a failed note changes no answer (the anchor is never part of a word's own work).
 */
 async function noteRouteSession(call, cycleId) {
-	const session = call.io.callerSession;
-	if (session === void 0 || session === "") return;
-	if (call.io.callerSessionHost !== void 0 && resolve(call.root) !== resolve(call.io.root)) return;
+	const source = call.io.callerSession;
+	if (source === void 0 || source === "") return;
 	try {
+		if (call.io.callerSessionHost !== void 0) {
+			const left = realpathSync.native(call.root);
+			const right = realpathSync.native(call.io.root);
+			if (process.platform === "win32" ? left.toLowerCase() !== right.toLowerCase() : left !== right) return;
+		}
+		if (typeof source === "function" && await readRouteSession(call.root, cycleId) !== null) return;
+		const session = typeof source === "function" ? await source() : source;
+		if (!session) return;
 		await recordRouteSession(call.root, cycleId, session, call.io.callerSessionHost);
 	} catch {}
 }
