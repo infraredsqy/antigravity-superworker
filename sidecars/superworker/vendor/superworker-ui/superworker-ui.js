@@ -14096,13 +14096,14 @@ var SuperworkerUI = (function(exports) {
 		"panel.no-record.start": "Quick start with /sw-route",
 		"panel.ungrouped-empty": "The ungrouped bucket holds no record; this session belongs to a workspace in the list.",
 		"panel.unreadable": "This workspace’s record cannot be read.",
-		"panel.no-session": "No session is selected, so the workspace cannot be determined.",
+		"panel.no-workspace": "No workspace is picked yet.",
 		"panel.crashed": "An error occurred while displaying this page.",
 		"panel.legacy.title": "The record directory was renamed",
 		"panel.legacy.body": "This project still uses the previous record directory. The plugin reads `.superworker` only, so there is nothing to show here.",
 		"panel.legacy.link": "Let an agent finish the migration",
 		"workspace.aria": "Workspace",
 		"workspace.ungrouped": "Ungrouped",
+		"workspace.unpicked": "Pick a workspace",
 		"workspace.search": "Search workspaces by name or path",
 		"workspace.search.clear": "Clear search",
 		"workspace.empty": "No matching workspace",
@@ -14470,6 +14471,7 @@ var SuperworkerUI = (function(exports) {
 		"config.row.model.name": "Local model",
 		"config.row.model.caption": "Model this project’s pipelines run on the local DSH; applies to this host only, leaving other harnesses independent",
 		"config.row.model.caption.antigravity": "Model this project’s pipelines run on the local Antigravity; applies to this host only, leaving other harnesses independent",
+		"config.row.model.caption.codex": "Model this project’s pipelines run on the local Codex; applies to this host only, leaving other harnesses independent",
 		"config.row.host.name": "Dispatch host",
 		"config.row.host.caption": "Default execution harness for this project (such as dsh or antigravity); leave blank to use the driving host. This one follows the machine and is never written into the project file",
 		"config.line.row.when_shelved.name": "On undelivered node",
@@ -14479,11 +14481,13 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.model.name": "Local model",
 		"config.line.row.model.caption": "Model this pipeline’s sessions run on the local DSH; leave blank to inherit the project setting",
 		"config.line.row.model.caption.antigravity": "Model this pipeline’s sessions run on the local Antigravity; leave blank to inherit the project setting",
+		"config.line.row.model.caption.codex": "Model this pipeline’s sessions run on the local Codex; leave blank to inherit the project setting",
 		"config.line.row.host.name": "Pipeline host",
 		"config.line.row.host.caption": "Execution harness for this pipeline (such as dsh or antigravity); leave blank to use the driving host",
 		"config.model.inherit": "Inherit the project setting",
 		"config.model.host-default": "Use DSH’s own default model",
 		"config.model.host-default.antigravity": "Use Antigravity’s own default model",
+		"config.model.host-default.codex": "Use Codex’s own default model",
 		"config.model.menu.aria": "Choose the model and thinking effort",
 		"config.model.menu.model": "Model",
 		"config.model.menu.effort": "Thinking effort",
@@ -14526,6 +14530,7 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.split_on_offline.caption": "Offline action for split nodes on this pipeline; blank inherits project",
 		"config.node.row.model.caption": "Model this node’s sessions run on the local DSH; leave blank to inherit the parent setting",
 		"config.node.row.model.caption.antigravity": "Model this node’s sessions run on the local Antigravity; leave blank to inherit the parent setting",
+		"config.node.row.model.caption.codex": "Model this node’s sessions run on the local Codex; leave blank to inherit the parent setting",
 		"config.node.row.host.caption": "Execution harness for this node (such as dsh or antigravity); leave blank to use the driving host",
 		"config.node.row.parallel.name": "Concurrency",
 		"config.node.row.parallel.caption": "Sessions this node holds at once; leave blank to inherit the parent setting",
@@ -14802,9 +14807,22 @@ var SuperworkerUI = (function(exports) {
 		"notice.ag.i2.desc": "Antigravity cannot register a new workspace directory via API. Open the folder once in the app before first use or cross-host dispatch.",
 		"notice.ag.i3.title": "Keep the app open",
 		"notice.ag.i3.desc": "Auto-advance and cross-host dispatch require the local app to stay online. Keep Antigravity open while running.",
+		"notice.host.codex": "Codex",
+		"notice.codex.launch.title": "Start Codex with SuperWorker Desktop",
+		"notice.codex.launch.desc": "Shared mode accepts tasks automatically. To let Codex read other chats, quit and use the original shortcut.",
+		"notice.codex.workspace.title": "Check the workspace selected at the top",
+		"notice.codex.workspace.desc": "Project settings, instructions and sparks go here. On the first task, Codex may ask if you trust the folder.",
+		"notice.codex.permissions.title": "Review permissions for new chats",
+		"notice.codex.permissions.desc": "Chats inherit Codex permissions. Only allow full access for file edits and commands in trusted projects.",
 		"tour.notice.title": "Before You Start",
 		"tour.notice.hint.lead": "* Click",
 		"tour.notice.hint.tail": "at top right anytime to reopen",
+		"tour.quota.stage.title": "Automated runs use more quota",
+		"tour.quota.stage.sub": "Superworker prioritizes automation and reliable delivery, best suited for ample quota.",
+		"tour.quota.title": "Tips for managing quota usage",
+		"tour.quota.b1": "Pick models per node: keep planning on stronger models and routine execution on lighter ones.",
+		"tour.quota.b2": "Enable only the plugins you need in Superworker settings to reduce usage.",
+		"tour.quota.b3": "Use cross-host interop to split work across platforms based on model strength and available quota.",
 		"update.pill.aria": "Plugin update available: {version}",
 		"update.available.title": "Update available",
 		"update.available.desc": "Compatible with the running DSH host. Open the Plugins detail page to update and hot-reload.",
@@ -14836,13 +14854,14 @@ var SuperworkerUI = (function(exports) {
 		"panel.no-record.start": "用 /sw-route 快速开始",
 		"panel.ungrouped-empty": "未分组名下没有记录；这条会话属于清单里的某个工作区。",
 		"panel.unreadable": "无法读取当前工作区的记录。",
-		"panel.no-session": "尚未选中会话，无法确定工作区。",
+		"panel.no-workspace": "尚未选择工作区。",
 		"panel.crashed": "当前页面显示时出现错误。",
 		"panel.legacy.title": "记录目录已更名",
 		"panel.legacy.body": "当前项目仍在使用旧版记录目录。本插件只读取 `.superworker`，因此这里没有可显示的内容。",
 		"panel.legacy.link": "由 agent 完成迁移",
 		"workspace.aria": "工作区",
 		"workspace.ungrouped": "未分组",
+		"workspace.unpicked": "选择工作区",
 		"workspace.search": "搜索工作区名称或路径",
 		"workspace.search.clear": "清空搜索",
 		"workspace.empty": "没有匹配的工作区",
@@ -15210,6 +15229,7 @@ var SuperworkerUI = (function(exports) {
 		"config.row.model.name": "本机模型",
 		"config.row.model.caption": "本项目各管线在本机 DSH 上使用的模型，仅对本机生效，其余宿主各自独立配置",
 		"config.row.model.caption.antigravity": "本项目各管线在本机 Antigravity 上使用的模型，仅对本机生效，其余宿主各自独立配置",
+		"config.row.model.caption.codex": "本项目各管线在本机 Codex 上使用的模型，仅对本机生效，其余宿主各自独立配置",
 		"config.row.host.name": "默认执行宿主",
 		"config.row.host.caption": "本项目各管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则由当前驱动宿主负责；这一项跟机器走，不写进项目文件",
 		"config.line.row.when_shelved.name": "节点未交付处理",
@@ -15219,11 +15239,13 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.model.name": "本机模型",
 		"config.line.row.model.caption": "该管线的会话在本机 DSH 上使用的模型，留空则继承项目配置",
 		"config.line.row.model.caption.antigravity": "该管线的会话在本机 Antigravity 上使用的模型，留空则继承项目配置",
+		"config.line.row.model.caption.codex": "该管线的会话在本机 Codex 上使用的模型，留空则继承项目配置",
 		"config.line.row.host.name": "指定宿主",
 		"config.line.row.host.caption": "该管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则沿用当前驱动宿主",
 		"config.model.inherit": "继承项目配置",
 		"config.model.host-default": "跟随 DSH 默认模型",
 		"config.model.host-default.antigravity": "跟随 Antigravity 默认模型",
+		"config.model.host-default.codex": "跟随 Codex 默认模型",
 		"config.model.menu.aria": "选择模型与思考强度",
 		"config.model.menu.model": "模型",
 		"config.model.menu.effort": "思考强度",
@@ -15266,6 +15288,7 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.split_on_offline.caption": "该管线目标宿主离线时的处理方式，留空继承项目配置",
 		"config.node.row.model.caption": "该节点的会话在本机 DSH 上使用的模型，留空则继承上级配置",
 		"config.node.row.model.caption.antigravity": "该节点的会话在本机 Antigravity 上使用的模型，留空则继承上级配置",
+		"config.node.row.model.caption.codex": "该节点的会话在本机 Codex 上使用的模型，留空则继承上级配置",
 		"config.node.row.host.caption": "该节点派发到的执行宿主（如 dsh 或 antigravity），留空则沿用驱动宿主",
 		"config.node.row.parallel.name": "并发数",
 		"config.node.row.parallel.caption": "该节点同时执行的会话数量，留空则继承上级配置",
@@ -15542,9 +15565,22 @@ var SuperworkerUI = (function(exports) {
 		"notice.ag.i2.desc": "Antigravity 无法通过接口自动注册新工作区目录，首次使用或跨宿主派发前请先打开该文件夹一次。",
 		"notice.ag.i3.title": "保持应用开启",
 		"notice.ag.i3.desc": "自动推进与跨宿主派发依赖本机应用在线，运行期间请保持 Antigravity 打开。",
+		"notice.host.codex": "Codex",
+		"notice.codex.launch.title": "用 SuperWorker Desktop 启动 Codex",
+		"notice.codex.launch.desc": "共享模式可自动接单，但助手暂时无法读取其他聊天。要用这类功能，请完全退出后从原入口启动。",
+		"notice.codex.workspace.title": "核对顶部选中的工作区",
+		"notice.codex.workspace.desc": "项目设置、指令和灵感会保存在这里。首次接单时，Codex 可能会询问你是否信任该文件夹。",
+		"notice.codex.permissions.title": "检查新聊天的权限",
+		"notice.codex.permissions.desc": "子对话沿用 Codex 权限。「完全访问」允许助手直接改文件、运行命令，请仅在可信环境下开启。",
 		"tour.notice.title": "运行前的小须知",
 		"tour.notice.hint.lead": "* 随时点右上角",
 		"tour.notice.hint.tail": "再次查看本须知",
+		"tour.quota.stage.title": "全自动推进会消耗更多额度",
+		"tour.quota.stage.sub": "超级工坊以自动化与稳定交付为目标，更适合额度充裕的场景。",
+		"tour.quota.title": "控制额度消耗的小技巧",
+		"tour.quota.b1": "按节点选择模型，把规划留给强模型，常规执行交给轻量模型。",
+		"tour.quota.b2": "「工坊配置」中可以按需启用插件从而减少消耗。",
+		"tour.quota.b3": "通过跨宿主协同，在不同平台间按模型强弱与可用额度分工协作。",
 		"update.pill.aria": "发现插件更新 {version}",
 		"update.available.title": "发现可用更新",
 		"update.available.desc": "已通过基座兼容性校验。可前往 DSH 插件详情页执行更新与热重载。",
@@ -16301,9 +16337,15 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.model.caption": "config.line.row.model.caption.antigravity",
 		"config.node.row.model.caption": "config.node.row.model.caption.antigravity"
 	};
+	const MODEL_CODEX_CAPTIONS = {
+		"config.row.model.caption": "config.row.model.caption.codex",
+		"config.line.row.model.caption": "config.line.row.model.caption.codex",
+		"config.node.row.model.caption": "config.node.row.model.caption.codex"
+	};
 	const MODEL_ANTIGRAVITY_EMPTY_WORDS = { "config.model.host-default": "config.model.host-default.antigravity" };
 	function emptyWordOf(scope, host = "dsh") {
 		const base = scope === "node" ? "config.node.model.inherit" : scope === "line" ? "config.model.inherit" : "config.model.host-default";
+		if (host === "codex" && base === "config.model.host-default") return "config.model.host-default.codex";
 		return host === "antigravity" ? MODEL_ANTIGRAVITY_EMPTY_WORDS[base] ?? base : base;
 	}
 	const ROW_ANTIGRAVITY_NOTICES = { review_auto: "config.row.review_auto.host-notice.antigravity" };
@@ -16311,7 +16353,7 @@ var SuperworkerUI = (function(exports) {
 		return host === "antigravity" ? ROW_ANTIGRAVITY_NOTICES[key] : void 0;
 	}
 	function rowWords(t, row, host = "dsh") {
-		const captionKey = host === "antigravity" ? MODEL_ANTIGRAVITY_CAPTIONS[row.caption] ?? row.caption : row.caption;
+		const captionKey = (host === "antigravity" ? MODEL_ANTIGRAVITY_CAPTIONS : host === "codex" ? MODEL_CODEX_CAPTIONS : void 0)?.[row.caption] ?? row.caption;
 		return {
 			name: row.name === null ? row.key : t(row.name),
 			caption: t(captionKey)
@@ -16784,6 +16826,7 @@ var SuperworkerUI = (function(exports) {
 	function pickerModelsOf(routes) {
 		const pools = new Map();
 		for (const route of routes) {
+			if (!route.provider) continue;
 			const parsed = effortVariantOf(route.model);
 			if (parsed === null) continue;
 			const pool = pools.get(parsed.base) ?? { variants: [] };
@@ -16843,7 +16886,7 @@ var SuperworkerUI = (function(exports) {
 			}
 			if (consumed.has(route)) continue;
 			out.push({
-				value: `${route.provider}/${route.model}`,
+				value: route.provider ? `${route.provider}/${route.model}` : route.model,
 				name: route.name,
 				...route.efforts === void 0 ? {} : { efforts: route.efforts },
 				...route.defaultEffort === void 0 ? {} : { defaultEffort: route.defaultEffort }
@@ -17950,7 +17993,7 @@ var SuperworkerUI = (function(exports) {
 		const resting = props.unset ? "" : props.held;
 		const [text, setText] = import_react.useState(resting);
 		const [editing, setEditing] = import_react.useState(false);
-		import_react.useEffect(() => {
+		import_react.useLayoutEffect(() => {
 			if (!editing) setText(resting);
 		}, [resting, props.revision]);
 		const commit = () => {
@@ -18551,6 +18594,7 @@ var SuperworkerUI = (function(exports) {
 		const [open, setOpen] = import_react.useState(false);
 		const [term, setTerm] = import_react.useState("");
 		const [hot, setHot] = import_react.useState(-1);
+		const sessionless = props.sessionless === true;
 		const chosen = items.find((item) => item.workspaceId === chosenId);
 		const rows = import_react.useMemo(() => {
 			const list = items.map((item) => ({
@@ -18558,13 +18602,17 @@ var SuperworkerUI = (function(exports) {
 				title: item.title,
 				path: item.path
 			}));
-			list.push({
+			if (!sessionless) list.push({
 				workspaceId: "",
 				title: t("workspace.ungrouped"),
 				path: ""
 			});
 			return list;
-		}, [items, t]);
+		}, [
+			items,
+			sessionless,
+			t
+		]);
 		const chosenAt = chosen === void 0 ? items.length : items.indexOf(chosen);
 		const matches = import_react.useMemo(() => workspaceMatches(rows, term), [rows, term]);
 		const position = import_react.useCallback(() => {
@@ -18679,7 +18727,8 @@ var SuperworkerUI = (function(exports) {
 			setTerm(event.target.value);
 			setHot(standOn(event.target.value));
 		}, [standOn]);
-		const said = chosen === void 0 || chosen.path.length === 0 ? chosen?.title ?? t("workspace.ungrouped") : chosen.path;
+		const unpickedWord = sessionless ? t("workspace.unpicked") : t("workspace.ungrouped");
+		const said = chosen === void 0 || chosen.path.length === 0 ? chosen?.title ?? unpickedWord : chosen.path;
 		return import_react.createElement("div", {
 			className: "superworker-space",
 			ref: rootRef
@@ -18696,7 +18745,7 @@ var SuperworkerUI = (function(exports) {
 				else openMenu();
 			},
 			onKeyDown: onTriggerKeyDown
-		}, import_react.createElement(SpaceMark, { kind: chosen === void 0 ? "ungrouped" : "workspace" }), import_react.createElement("span", { className: "superworker-space-name" }, chosen?.title ?? t("workspace.ungrouped")), import_react.createElement(CaretMark$1, { open })), import_react.createElement("div", {
+		}, import_react.createElement(SpaceMark, { kind: chosen === void 0 && !sessionless ? "ungrouped" : "workspace" }), import_react.createElement("span", { className: "superworker-space-name" }, chosen?.title ?? unpickedWord), import_react.createElement(CaretMark$1, { open })), import_react.createElement("div", {
 			className: "superworker-space-menu",
 			ref: menuRef,
 			hidden: !open
@@ -21948,6 +21997,7 @@ var SuperworkerUI = (function(exports) {
 				"aria-selected": picked,
 				className: `superworker-mdlg-row${at === hot ? " is-hot" : ""}`,
 				title: row.folded !== null ? row.folded.name : row.value === null ? row.name : row.value,
+				onMouseDown: (event) => event.preventDefault(),
 				onClick: () => pickModelRow(at),
 				onMouseMove: () => {
 					if (at !== hot) setHot(at);
@@ -21975,6 +22025,7 @@ var SuperworkerUI = (function(exports) {
 				className: `superworker-mdlg-row${option.kind === "default" ? " is-quiet" : ""}${at === effortHot ? " is-hot" : ""}`,
 				"data-effort": option.effort ?? "",
 				title: optionWord,
+				onMouseDown: (event) => event.preventDefault(),
 				onClick: () => pickEffortOption(option),
 				onMouseMove: () => {
 					if (at !== effortHot) setEffortHot(at);
@@ -22970,7 +23021,6 @@ var SuperworkerUI = (function(exports) {
 			};
 		}, []);
 		import_react.useEffect(() => {
-			if (sessionId.length === 0) return void 0;
 			return loop.read(() => port.readNodeConfig(sessionId, workspaceRoot, node.id), (next) => setNodeLoad({
 				nodeId: node.id,
 				load: next
@@ -23723,7 +23773,7 @@ var SuperworkerUI = (function(exports) {
 		const lod = lodOf(camera.s);
 		const focusNode = focusId === null || props.project === null ? null : props.project.nodeById[focusId] ?? null;
 		const inspector = props.inspector;
-		const inspectable = inspector !== void 0 && inspector.sessionId.length > 0;
+		const inspectable = inspector !== void 0 && (inspector.workspaceRoot.length > 0 || inspector.sessionId.length > 0);
 		const canInspect = focusNode !== null && inspectable;
 		const inspectorShown = canInspect && inspectorOpen;
 		const readoutShown = focusNode !== null && lod !== "dot" && !inspectorShown;
@@ -24270,6 +24320,7 @@ var SuperworkerUI = (function(exports) {
 			quiet: true
 		} : null;
 		const fault = props.relayFaults?.[node.id];
+		const openNode = props.onOpenNode;
 		const press = useRowPress({
 			admitted: target !== null,
 			press: () => {
@@ -24312,13 +24363,13 @@ var SuperworkerUI = (function(exports) {
 				event.stopPropagation();
 				props.onInspectNode?.(node.id);
 			}
-		}, t("config.node.inspector.title")) : null, node.ready && cycle !== null ? import_react.createElement("button", {
+		}, t("config.node.inspector.title")) : null, node.ready && cycle !== null && openNode !== void 0 ? import_react.createElement("button", {
 			type: "button",
 			className: "superworker-mini",
 			disabled: props.openingNode === node.id,
 			onClick: (event) => {
 				event.stopPropagation();
-				props.onOpenNode(node.id, cycle);
+				openNode(node.id, cycle);
 			}
 		}, t("node.open")) : null);
 	}
@@ -24483,7 +24534,7 @@ var SuperworkerUI = (function(exports) {
 		}, unassigned.length === 0 ? null : import_react.createElement("section", {
 			className: "superworker-unassigned",
 			"aria-label": t("board.unassigned.aria")
-		}, import_react.createElement("span", { className: "superworker-unassigned-figs" }, import_react.createElement("b", { className: "superworker-num" }, String(unassigned.length)), t("board.unassigned.word")), import_react.createElement("button", {
+		}, import_react.createElement("span", { className: "superworker-unassigned-figs" }, import_react.createElement("b", { className: "superworker-num" }, String(unassigned.length)), t("board.unassigned.word")), props.onConsultUnassigned === void 0 ? null : import_react.createElement("button", {
 			type: "button",
 			className: "superworker-mini",
 			disabled: props.consulting,
@@ -25431,10 +25482,11 @@ var SuperworkerUI = (function(exports) {
 			else next.add(id);
 			if (props.write(PANEL_PREF_FIELDS.disabledPlugins, PLUGGABLE_PLUGIN_IDS.filter((candidate) => next.has(candidate)))) props.machine.refresh();
 		};
-		const factory = PANEL_PREF_DEFAULTS.disabledPlugins;
+		const hasDoorSettings = props.host !== "codex";
+		const factory = props.host === "codex" ? [] : PANEL_PREF_DEFAULTS.disabledPlugins;
 		const pluginsAtFactory = factory.length === disabledSet.size && factory.every((id) => disabledSet.has(id));
 		const anyGlobalEntry = Object.values(entries).some((entry) => entry.layer === "global");
-		const atFactory = pluginsAtFactory && props.mapStyle === PANEL_PREF_DEFAULTS.mapStyle && props.inboundDoor === PANEL_PREF_DEFAULTS.inboundDoor && props.requireExplicitModel === PANEL_PREF_DEFAULTS.requireExplicitModel && !anyGlobalEntry;
+		const atFactory = pluginsAtFactory && props.mapStyle === PANEL_PREF_DEFAULTS.mapStyle && (!hasDoorSettings || props.inboundDoor === PANEL_PREF_DEFAULTS.inboundDoor && props.requireExplicitModel === PANEL_PREF_DEFAULTS.requireExplicitModel) && !anyGlobalEntry;
 		const limitRowOf = (key, disabled) => knobRowOf({ key }, disabled);
 		const knobRowOf = (spec, disabled) => {
 			const known = KNOWN_CONFIG_ROWS[spec.key];
@@ -25523,10 +25575,10 @@ var SuperworkerUI = (function(exports) {
 				key: style,
 				value: style
 			}, t(`settings.mapstyle.${style}`)))))
-		})), import_react.createElement(CollapsibleGroup, {
+		})), props.readonly === true ? null : import_react.createElement(CollapsibleGroup, {
 			id: "interop",
 			title: t("settings.advanced.group.interop")
-		}, import_react.createElement(CollapsibleModule, {
+		}, hasDoorSettings && import_react.createElement(CollapsibleModule, {
 			id: "interop",
 			title: t("settings.interop.inbound.name"),
 			desc: t("settings.interop.inbound.desc"),
@@ -25572,7 +25624,7 @@ var SuperworkerUI = (function(exports) {
 		}, UPDATE_CHANNELS.map((channel) => import_react.createElement("option", {
 			key: channel,
 			value: channel
-		}, t(`settings.updates.channel.${channel}`))))))) : null), import_react.createElement(CollapsibleGroup, {
+		}, t(`settings.updates.channel.${channel}`))))))) : null), props.readonly === true ? null : import_react.createElement(import_react.Fragment, null, import_react.createElement(CollapsibleGroup, {
 			id: "general",
 			title: t("settings.advanced.group.general")
 		}, import_react.createElement(CollapsibleModule, {
@@ -25632,10 +25684,10 @@ var SuperworkerUI = (function(exports) {
 				pending: props.machine.pending.has("g:code"),
 				onClick: () => props.machine.write("code", kitOn ? "off" : "on")
 			})
-		}, KIT_KNOB_ROWS.map((spec) => import_react.createElement(import_react.Fragment, { key: spec.key }, knobRowOf(spec, !kitOn)))) : null, kitPlugins.map((plugin) => import_react.createElement(import_react.Fragment, { key: plugin.id }, pluginCardOf(plugin)))), props.machine.failure === null ? null : import_react.createElement("p", {
+		}, KIT_KNOB_ROWS.map((spec) => import_react.createElement(import_react.Fragment, { key: spec.key }, knobRowOf(spec, !kitOn)))) : null, kitPlugins.map((plugin) => import_react.createElement(import_react.Fragment, { key: plugin.id }, pluginCardOf(plugin))))), props.machine.failure === null ? null : import_react.createElement("p", {
 			className: "superworker-settings-msg",
 			role: "status"
-		}, failureWord(t, props.machine.failure)), import_react.createElement("div", { className: "superworker-settings-adv-footer" }, import_react.createElement("span", { className: "superworker-settings-adv-note" }, t("settings.advanced.footer")), import_react.createElement("button", {
+		}, failureWord(t, props.machine.failure)), props.readonly === true ? null : import_react.createElement("div", { className: "superworker-settings-adv-footer" }, import_react.createElement("span", { className: "superworker-settings-adv-note" }, t("settings.advanced.footer")), import_react.createElement("button", {
 			type: "button",
 			className: `superworker-settings-reset${props.resetPending ? " is-pending" : ""}`,
 			disabled: atFactory,
@@ -25667,8 +25719,10 @@ var SuperworkerUI = (function(exports) {
 				setResetStarted(true);
 				props.write(PANEL_PREF_FIELDS.disabledPlugins, [...factory]);
 				props.write(PANEL_PREF_FIELDS.mapStyle, PANEL_PREF_DEFAULTS.mapStyle);
-				props.write(PANEL_PREF_FIELDS.inboundDoor, PANEL_PREF_DEFAULTS.inboundDoor);
-				props.write(PANEL_PREF_FIELDS.requireExplicitModel, PANEL_PREF_DEFAULTS.requireExplicitModel);
+				if (hasDoorSettings) {
+					props.write(PANEL_PREF_FIELDS.inboundDoor, PANEL_PREF_DEFAULTS.inboundDoor);
+					props.write(PANEL_PREF_FIELDS.requireExplicitModel, PANEL_PREF_DEFAULTS.requireExplicitModel);
+				}
 				props.machine.resetAll();
 			}
 		}, t("settings.reset.confirm.apply")))) : null);
@@ -25842,6 +25896,7 @@ var SuperworkerUI = (function(exports) {
 			source: props.source,
 			port: props.port,
 			host: props.host,
+			readonly: props.readonly,
 			includeUpdateSettings: props.includeUpdateSettings
 		}));
 	}
@@ -25850,7 +25905,8 @@ var SuperworkerUI = (function(exports) {
 		const pref = usePanelPrefs(props.source ?? DEFAULT_SOURCE);
 		const snapshot = pref.snapshot;
 		const prefs = snapshot.prefs;
-		const machine = useMachineLayer(props.port);
+		const readonlySeat = props.readonly === true;
+		const machine = useMachineLayer(readonlySeat ? void 0 : props.port);
 		const machineReady = machine.connected && machine.load?.phase === "ok" && machine.load.reading.ok;
 		const machineEntries = machine.load?.phase === "ok" && machine.load.reading.ok ? machine.load.reading.entries : {};
 		const machineRoutes = machine.load?.phase === "ok" && machine.load.reading.ok ? machine.load.reading.routes ?? [] : [];
@@ -25861,7 +25917,7 @@ var SuperworkerUI = (function(exports) {
 		const checkUpdatesPending = pref.pending(PANEL_PREF_FIELDS.checkUpdates);
 		const updateChannelPending = pref.pending(PANEL_PREF_FIELDS.updateChannel);
 		const resetPending = machine.pending.size > 0 || disabledPluginsPending || inboundDoorPending || requireExplicitModelPending || checkUpdatesPending || updateChannelPending;
-		return import_react.createElement("div", { className: "superworker-settings-page" }, import_react.createElement(PresetModeBar, { machine }), machineReady ? import_react.createElement("div", { className: "superworker-settings-token-sticky" }, import_react.createElement(TokenFootprintBar, {
+		return import_react.createElement("div", { className: "superworker-settings-page" }, readonlySeat ? null : import_react.createElement(PresetModeBar, { machine }), machineReady ? import_react.createElement("div", { className: "superworker-settings-token-sticky" }, import_react.createElement(TokenFootprintBar, {
 			face: "superworker-settings-token",
 			bar: "superworker-settings-token-bar",
 			disabledPlugins: prefs.disabledPlugins,
@@ -25880,6 +25936,7 @@ var SuperworkerUI = (function(exports) {
 			includeUpdateSettings: props.includeUpdateSettings === true,
 			machine,
 			machineEntries,
+			readonly: readonlySeat,
 			disabledPluginsPending,
 			inboundDoorPending,
 			requireExplicitModelPending,
@@ -25900,13 +25957,14 @@ var SuperworkerUI = (function(exports) {
 	function ConfigPane(props) {
 		const { port, sessionId, workspaceRoot, initialized, active, cycles, disabledPlugins = [], width, onWidth, onWidthCommit, includeGlobal = false } = props;
 		const panelHost = props.host ?? "dsh";
+		const readonlySeat = props.readonly === true;
 		const t = useT();
 		const [scope, setScope] = import_react.useState(includeGlobal && !initialized ? "global" : "project");
 		const [picked, setPicked] = import_react.useState(null);
 		const line = picked !== null && cycles.some((one) => one.id === picked) ? picked : (cycles.find((one) => one.state === "running") ?? cycles.find((one) => one.state === "waiting") ?? cycles[cycles.length - 1])?.id ?? null;
-		const enabledScopes = includeGlobal ? initialized ? cycles.length > 0 ? ["global", ...PROJECT_SCOPES] : ["global", "project"] : ["global"] : cycles.length > 0 ? PROJECT_SCOPES : ["project"];
-		const displayedScopes = includeGlobal ? ["global", ...PROJECT_SCOPES] : enabledScopes;
-		const scopeNow = enabledScopes.includes(scope) ? scope : enabledScopes[0];
+		const enabledScopes = readonlySeat ? includeGlobal ? ["global"] : [] : includeGlobal ? initialized ? cycles.length > 0 ? ["global", ...PROJECT_SCOPES] : ["global", "project"] : ["global"] : cycles.length > 0 ? PROJECT_SCOPES : ["project"];
+		const displayedScopes = readonlySeat ? enabledScopes : includeGlobal ? ["global", ...PROJECT_SCOPES] : enabledScopes;
+		const scopeNow = enabledScopes.includes(scope) ? scope : enabledScopes[0] ?? "project";
 		const projectScope = scopeNow === "line" ? "line" : "project";
 		const { load, lineLoad, revision, pendingKeys, send, writeProject, writeLine } = useConfigLoadsWithWrite({
 			port,
@@ -25914,6 +25972,7 @@ var SuperworkerUI = (function(exports) {
 			workspaceRoot,
 			initialized,
 			active,
+			readonly: readonlySeat,
 			scope: scopeNow,
 			line,
 			onNote: props.onNote
@@ -25925,7 +25984,7 @@ var SuperworkerUI = (function(exports) {
 		const globalEntries = scopeNow === "project" ? reading?.globalEntries : void 0;
 		const routes = scopeNow === "line" ? lineReading?.routes ?? [] : reading?.routes ?? [];
 		const write = scopeNow === "line" ? writeLine : writeProject;
-		const pluginEventsTarget = initialized && sessionId.length > 0 && scopeNow !== "global" ? `${sessionId}\0${workspaceRoot}` : null;
+		const pluginEventsTarget = initialized && scopeNow !== "global" ? `${sessionId}\0${workspaceRoot}` : null;
 		const [pluginEventsState, setPluginEventsState] = import_react.useState({
 			key: null,
 			events: []
@@ -26060,7 +26119,7 @@ var SuperworkerUI = (function(exports) {
 			workspaceRoot,
 			send
 		]);
-		const showStage = scopeNow === "global" || reading !== null;
+		const showStage = scopeNow === "global" || !readonlySeat && reading !== null;
 		return import_react.createElement(PaneFrame, {
 			id: "config",
 			active,
@@ -26103,7 +26162,8 @@ var SuperworkerUI = (function(exports) {
 		}, scopeNow === "global" ? import_react.createElement("div", { className: "superworker-cfg-global" }, import_react.createElement(SettingsSection, {
 			source: props.prefs,
 			port,
-			host: panelHost
+			host: panelHost,
+			readonly: readonlySeat
 		})) : page === null ? null : import_react.createElement(import_react.Fragment, null, notice === null ? null : import_react.createElement("div", { className: "superworker-cfgnotice" }, import_react.createElement("span", null, notice.said), canComplete ? import_react.createElement("button", {
 			type: "button",
 			className: `superworker-cfgpreset${pendingKeys.has("@backfill") ? " is-pending" : ""}`,
@@ -26142,7 +26202,7 @@ var SuperworkerUI = (function(exports) {
 		}, [loop.pending, currentPrefix]);
 		const readInto = import_react.useCallback((read, land, prefix) => loop.read(read, land, prefix), [loop.read]);
 		import_react.useEffect(() => {
-			if (!initialized || !active || sessionId.length === 0 || scope === "global") return void 0;
+			if (options.readonly === true || !initialized || !active || scope === "global") return void 0;
 			return readInto(() => port.readConfig(sessionId, workspaceRoot), setLoad, configLockPrefix("project", null));
 		}, [
 			initialized,
@@ -26155,7 +26215,7 @@ var SuperworkerUI = (function(exports) {
 			readInto
 		]);
 		import_react.useEffect(() => {
-			if (!initialized || !active || sessionId.length === 0 || scope !== "line" || line === null) return void 0;
+			if (options.readonly === true || !initialized || !active || scope !== "line" || line === null) return void 0;
 			return readInto(() => port.readLineConfig(sessionId, workspaceRoot, line), (next) => setLineLoad({
 				line,
 				load: next
@@ -26340,6 +26400,23 @@ var SuperworkerUI = (function(exports) {
 					desc: "notice.ag.i3.desc"
 				}
 			]
+		},
+		codex: {
+			name: "notice.host.codex",
+			items: [
+				{
+					title: "notice.codex.launch.title",
+					desc: "notice.codex.launch.desc"
+				},
+				{
+					title: "notice.codex.workspace.title",
+					desc: "notice.codex.workspace.desc"
+				},
+				{
+					title: "notice.codex.permissions.title",
+					desc: "notice.codex.permissions.desc"
+				}
+			]
 		}
 	};
 	function HostIcon(props) {
@@ -26503,7 +26580,7 @@ var SuperworkerUI = (function(exports) {
 	//#endregion
 	//#region src/client/views/legacy.tsx
 	function LegacyNotice(props) {
-		return import_react.createElement("div", { className: "superworker-legacy" }, import_react.createElement("div", { className: "superworker-legacy-card" }, import_react.createElement("h2", { className: "superworker-legacy-title" }, props.notice.title), import_react.createElement("p", { className: "superworker-legacy-body" }, props.notice.body), import_react.createElement("button", {
+		return import_react.createElement("div", { className: "superworker-legacy" }, import_react.createElement("div", { className: "superworker-legacy-card" }, import_react.createElement("h2", { className: "superworker-legacy-title" }, props.notice.title), import_react.createElement("p", { className: "superworker-legacy-body" }, props.notice.body), props.readonly === true ? null : import_react.createElement("button", {
 			type: "button",
 			className: "superworker-btn",
 			disabled: props.busy,
@@ -26609,10 +26686,11 @@ var SuperworkerUI = (function(exports) {
 		}, import_react.createElement(InstructionBook, {
 			project: props.project,
 			showArchived: props.showArchived,
+			readonly: props.readonly === true,
 			onArchive: props.onArchive,
 			onRevive: props.onRevive,
 			onDelete: props.onDelete
-		}))), props.project === null ? null : import_react.createElement(LaunchCorner, { pinLabel: t("notes.launch.pin") }, (close, open) => import_react.createElement(InstructionForm, {
+		}))), props.project === null || props.readonly === true ? null : import_react.createElement(LaunchCorner, { pinLabel: t("notes.launch.pin") }, (close, open) => import_react.createElement(InstructionForm, {
 			cycles,
 			onAdd: props.onAdd,
 			close,
@@ -26675,6 +26753,7 @@ var SuperworkerUI = (function(exports) {
 			entry,
 			at: project.at,
 			nameOf,
+			readonly: props.readonly,
 			onArchive: props.onArchive,
 			onRevive: props.onRevive,
 			onDelete: props.onDelete
@@ -26690,7 +26769,7 @@ var SuperworkerUI = (function(exports) {
 		return import_react.createElement("article", { className: `superworker-ins${entry.inForce ? "" : " is-out"}` }, import_react.createElement("div", { className: "superworker-ins-text" }, entry.text ?? ""), entry.note === void 0 ? null : import_react.createElement("div", { className: "superworker-ins-note" }, entry.note), import_react.createElement("div", { className: "superworker-ins-foot" }, import_react.createElement("span", {
 			className: "superworker-ins-meta",
 			title: `${said} ${timeOf(t, moment, at)}`
-		}, import_react.createElement("span", { className: "superworker-tag" }, instructionScopeWord(t, entry, props.nameOf)), import_react.createElement("span", { className: "superworker-ins-mark" }, mark), day.length === 0 ? null : import_react.createElement("span", { className: "superworker-num" }, day)), import_react.createElement("span", { className: "superworker-ins-acts" }, entry.standing ? import_react.createElement("button", {
+		}, import_react.createElement("span", { className: "superworker-tag" }, instructionScopeWord(t, entry, props.nameOf)), import_react.createElement("span", { className: "superworker-ins-mark" }, mark), day.length === 0 ? null : import_react.createElement("span", { className: "superworker-num" }, day)), props.readonly ? null : import_react.createElement("span", { className: "superworker-ins-acts" }, entry.standing ? import_react.createElement("button", {
 			type: "button",
 			className: "superworker-mini",
 			title: t("notes.archive.tip"),
@@ -27109,7 +27188,7 @@ var SuperworkerUI = (function(exports) {
 			className: "superworker-spark-go",
 			title: t("spark.to.tip", { target: row.promotedTo }),
 			onClick: () => props.onOpen(target)
-		}, row.promotedTo)) : row.state === "open" ? import_react.createElement("span", { className: "superworker-spark-acts" }, import_react.createElement("button", {
+		}, row.promotedTo)) : row.state === "open" && props.readonly !== true ? import_react.createElement("span", { className: "superworker-spark-acts" }, import_react.createElement("button", {
 			type: "button",
 			className: "superworker-mini",
 			title: t("spark.done.tip"),
@@ -27128,7 +27207,7 @@ var SuperworkerUI = (function(exports) {
 		const pool = props.project.sparks;
 		const rows = visibleSparkRows(pool, props.showClosed);
 		const hidden = hiddenSparkCount(pool, props.showClosed);
-		const corner = import_react.createElement(LaunchCorner, { pinLabel: t("spark.launch.pin") }, (close, open) => import_react.createElement(SparkForm, {
+		const corner = props.readonly === true ? null : import_react.createElement(LaunchCorner, { pinLabel: t("spark.launch.pin") }, (close, open) => import_react.createElement(SparkForm, {
 			onAdd: props.onAdd,
 			close,
 			open
@@ -27183,6 +27262,7 @@ var SuperworkerUI = (function(exports) {
 			row,
 			project: props.project,
 			at: props.project.at,
+			readonly: props.readonly,
 			onDrop: props.onDrop,
 			onDone: props.onDone,
 			onOpen: props.onOpen
@@ -27213,64 +27293,53 @@ var SuperworkerUI = (function(exports) {
 	}
 	function useFrameChannel(options) {
 		const { port, sessionId, workspaceRoot, pickedNone, tab } = options;
-		const [load, setLoad] = import_react.useState({ phase: "loading" });
-		const [notes, setNotes] = import_react.useState(NO_NOTES);
-		const [birthplaces, setBirthplaces] = import_react.useState(NO_NOTES);
-		const [claims, setClaims] = import_react.useState(NO_CLAIMS);
-		const [tickets, setTickets] = import_react.useState(NO_TICKETS);
-		const [relayFaultsRaw, setRelayFaultsRaw] = import_react.useState(void 0);
-		const [nodeConfigs, setNodeConfigs] = import_react.useState(NO_NODE_CONFIGS);
-		const [alive, setAlive] = import_react.useState(null);
-		const [sessionsRead, setSessionsRead] = import_react.useState(false);
+		const source = import_react.useMemo(() => pickedNone || !sessionId && !workspaceRoot ? null : {
+			sessionId: sessionId ?? "",
+			workspaceRoot
+		}, [
+			sessionId,
+			workspaceRoot,
+			pickedNone
+		]);
+		const [held, setHeld] = import_react.useState(null);
+		const frame = held?.source === source ? held.frame : null;
+		const load = source === null ? { phase: "no-workspace" } : frame !== null && frame.reading !== null ? {
+			phase: "ok",
+			reading: frame.reading,
+			space: frame.workspaceRoot
+		} : frame?.failure !== void 0 ? {
+			phase: "failed",
+			failure: {
+				code: "transport-failed",
+				...frame.failure.detail !== void 0 ? { detail: frame.failure.detail } : {}
+			}
+		} : { phase: "loading" };
+		const sessions = frame?.sessions ?? null;
+		const sessionsRead = sessions !== null;
+		const notes = import_react.useMemo(() => sessions === null ? NO_NOTES : readSessions(sessions.notes), [sessions]);
+		const birthplaces = import_react.useMemo(() => sessions === null ? NO_NOTES : readBirthplaces(sessions.notes), [sessions]);
+		const claims = sessions?.claims ?? NO_CLAIMS;
+		const tickets = sessions?.tickets ?? NO_TICKETS;
+		const relayFaultsRaw = import_react.useMemo(() => sessions === null ? void 0 : sessions.relayFaults ?? {}, [sessions]);
+		const nodeConfigs = import_react.useMemo(() => sessions?.nodeConfigs?.length ? new Set(sessions.nodeConfigs) : NO_NODE_CONFIGS, [sessions]);
+		const alive = import_react.useMemo(() => sessions === null || sessions.alive === null ? null : new Set(sessions.alive), [sessions]);
 		const windows = options.windows ?? NO_WINDOWS;
 		const events = import_react.useSyncExternalStore(windows.subscribe, windows.getSnapshot, windows.getSnapshot);
 		const live = import_react.useSyncExternalStore(windows.subscribe, windows.getLive, windows.getLive);
-		const [at, setAt] = import_react.useState(() => new Date());
+		const at = import_react.useMemo(() => new Date(frame?.at ?? Date.now()), [frame]);
 		const [now, setNow] = import_react.useState(() => Date.now());
 		const [tick, setTick] = import_react.useState(0);
 		import_react.useEffect(() => {
-			if (sessionId === void 0 || sessionId.length === 0) {
-				setLoad({ phase: "no-session" });
-				return;
-			}
-			if (pickedNone) return void 0;
+			setHeld((previous) => previous?.source === source && previous.frame.reading !== null ? previous : null);
+			if (source === null) return;
 			let live = true;
-			setLoad((held) => held.phase === "ok" ? held : { phase: "loading" });
-			const off = port.watch(sessionId, workspaceRoot, (frame) => {
+			const off = port.watch(source.sessionId, source.workspaceRoot, (next) => {
 				if (!live) return;
-				setAt(new Date(frame.at));
-				setNow(frame.at);
-				if (frame.reading !== null) setLoad({
-					phase: "ok",
-					reading: frame.reading,
-					space: frame.workspaceRoot
+				setNow(next.at);
+				setHeld({
+					source,
+					frame: next
 				});
-				else if (frame.failure !== void 0) setLoad({
-					phase: "failed",
-					failure: {
-						code: "transport-failed",
-						...frame.failure.detail !== void 0 ? { detail: frame.failure.detail } : {}
-					}
-				});
-				if (frame.sessions === null) {
-					setNotes(NO_NOTES);
-					setBirthplaces(NO_NOTES);
-					setClaims(NO_CLAIMS);
-					setTickets(NO_TICKETS);
-					setRelayFaultsRaw(void 0);
-					setNodeConfigs(NO_NODE_CONFIGS);
-					setAlive(null);
-					setSessionsRead(false);
-					return;
-				}
-				setNotes(readSessions(frame.sessions.notes));
-				setBirthplaces(readBirthplaces(frame.sessions.notes));
-				setClaims(frame.sessions.claims);
-				setTickets(frame.sessions.tickets ?? NO_TICKETS);
-				setRelayFaultsRaw(frame.sessions.relayFaults ?? {});
-				setNodeConfigs(frame.sessions.nodeConfigs === void 0 || frame.sessions.nodeConfigs.length === 0 ? NO_NODE_CONFIGS : new Set(frame.sessions.nodeConfigs));
-				setAlive(frame.sessions.alive === null ? null : new Set(frame.sessions.alive));
-				setSessionsRead(true);
 			});
 			return () => {
 				live = false;
@@ -27278,10 +27347,8 @@ var SuperworkerUI = (function(exports) {
 			};
 		}, [
 			port,
-			sessionId,
-			workspaceRoot,
-			tick,
-			pickedNone
+			source,
+			tick
 		]);
 		const reading = load.phase === "ok" ? load.reading : null;
 		const pageSpace = load.phase === "ok" ? load.space ?? "" : "";
@@ -27593,10 +27660,10 @@ var SuperworkerUI = (function(exports) {
 		}), import_react.createElement(NoticeDoor, {
 			active: props.noticeOpen,
 			onPress: props.onToggleNotice
-		}), import_react.createElement(GuideDoor, {
+		}), props.showGuide !== false ? import_react.createElement(GuideDoor, {
 			active: props.guideOpen,
 			onPress: props.onToggleGuide
-		}), props.showSettings ? import_react.createElement(SettingsDoor, {
+		}) : null, props.showSettings ? import_react.createElement(SettingsDoor, {
 			active: props.settingsActive,
 			onPress: props.onPressSettings
 		}) : null);
@@ -27730,6 +27797,28 @@ var SuperworkerUI = (function(exports) {
 			active,
 			onApply: props.onPick
 		}));
+	}
+	function TourSceneQuota(props) {
+		const t = useT();
+		return import_react.createElement("section", {
+			className: sceneClass("superworker-tour-quota", props.state),
+			"aria-hidden": "true"
+		}, import_react.createElement("div", { className: "superworker-tour-quota-glow" }), import_react.createElement("div", { className: "superworker-tour-quota-emblem" }, import_react.createElement("svg", {
+			viewBox: "0 0 24 24",
+			width: "24",
+			height: "24",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.8",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		}, import_react.createElement("path", { d: "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" }), import_react.createElement("path", { d: "M12 9v4.2" }), import_react.createElement("circle", {
+			cx: "12",
+			cy: "16.8",
+			r: "0.7",
+			fill: "currentColor",
+			stroke: "none"
+		}))), import_react.createElement("div", { className: "superworker-tour-quota-title" }, t("tour.quota.stage.title")), import_react.createElement("p", { className: "superworker-tour-quota-sub" }, t("tour.quota.stage.sub")));
 	}
 	function TourScenePlus(props) {
 		const t = useT();
@@ -28012,7 +28101,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	//#endregion
 	//#region src/client/views/tour.tsx
-	const SCREENS = 7;
+	const SCREENS = 8;
 	function TourDialog(props) {
 		const t = useT();
 		const { canStart, busy, onStart, onSkip } = props;
@@ -28026,7 +28115,7 @@ var SuperworkerUI = (function(exports) {
 		const start = import_react.useRef(null);
 		const go = import_react.useCallback((to) => {
 			setNav((now) => {
-				const step = Math.min(Math.max(to, 0), 6);
+				const step = Math.min(Math.max(to, 0), 7);
 				if (step === now.step) return now;
 				return {
 					step,
@@ -28036,7 +28125,7 @@ var SuperworkerUI = (function(exports) {
 			});
 		}, []);
 		const first = nav.step === 0;
-		const last = nav.step === 6;
+		const last = nav.step === 7;
 		import_react.useEffect(() => {
 			next.current?.focus();
 		}, []);
@@ -28076,10 +28165,10 @@ var SuperworkerUI = (function(exports) {
 		}), import_react.createElement(TourSceneWelcome, { state: sceneState(1) }), import_react.createElement(UsageNoticeStage, {
 			host,
 			state: sceneState(2)
-		}), import_react.createElement(TourScenePlus, { state: sceneState(3) }), import_react.createElement(TourSceneCurrent, { state: sceneState(4) }), import_react.createElement(TourSceneOverview, { state: sceneState(5) }), import_react.createElement(TourSceneGo, { state: sceneState(6) }))), import_react.createElement("div", {
+		}), import_react.createElement(TourSceneQuota, { state: sceneState(3) }), import_react.createElement(TourScenePlus, { state: sceneState(4) }), import_react.createElement(TourSceneCurrent, { state: sceneState(5) }), import_react.createElement(TourSceneOverview, { state: sceneState(6) }), import_react.createElement(TourSceneGo, { state: sceneState(7) }))), import_react.createElement("div", {
 			className: "superworker-tour-copy",
 			"aria-live": "polite"
-		}, import_react.createElement("div", { className: words(0) }, import_react.createElement("h2", { id: "superworker-tour-title-0" }, t("tour.preset.title")), import_react.createElement("p", null, t("tour.preset.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.preset.hint"))), import_react.createElement("div", { className: words(1) }, import_react.createElement("h2", { id: "superworker-tour-title-1" }, t("tour.s1.title")), import_react.createElement("p", null, t("tour.s1.body1"), import_react.createElement("br", null), t("tour.s1.body2"))), import_react.createElement("div", { className: words(2) }, import_react.createElement("h2", { id: "superworker-tour-title-2" }, t("tour.notice.title")), import_react.createElement("p", null, t("notice.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.notice.hint.lead"), " ", import_react.createElement("b", null, "i"), " ", t("tour.notice.hint.tail"))), import_react.createElement("div", { className: words(3) }, import_react.createElement("h2", { id: "superworker-tour-title-3" }, t("tour.s2.title")), import_react.createElement("p", null, t("tour.s2.lead")), import_react.createElement("ul", { className: "superworker-tour-list" }, import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd" }, ROUTE_SKILL), " ", t("tour.s2.route")), import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd is-conduct" }, CONDUCT_SKILL), " ", t("tour.s2.conduct")))), import_react.createElement("div", { className: words(4) }, import_react.createElement("h2", { id: "superworker-tour-title-4" }, t("tour.s3.title")), import_react.createElement("p", null, t("tour.s3.body"))), import_react.createElement("div", { className: words(5) }, import_react.createElement("h2", { id: "superworker-tour-title-5" }, t("tour.s4.title")), import_react.createElement("p", null, t("tour.s4.body"), import_react.createElement("span", { className: "superworker-tour-nw" }, t("tour.s4.name")), t("tour.s4.tail"))), import_react.createElement("div", { className: `${words(6)} superworker-tour-words--end` }, import_react.createElement("div", { className: "superworker-tour-words-main" }, import_react.createElement("h2", { id: "superworker-tour-title-6" }, t("tour.s5.title")), import_react.createElement("p", null, t("tour.s5.body1"), import_react.createElement("br", null), t("tour.s5.body2"))), import_react.createElement("button", {
+		}, import_react.createElement("div", { className: words(0) }, import_react.createElement("h2", { id: "superworker-tour-title-0" }, t("tour.preset.title")), import_react.createElement("p", null, t("tour.preset.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.preset.hint"))), import_react.createElement("div", { className: words(1) }, import_react.createElement("h2", { id: "superworker-tour-title-1" }, t("tour.s1.title")), import_react.createElement("p", null, t("tour.s1.body1"), import_react.createElement("br", null), t("tour.s1.body2"))), import_react.createElement("div", { className: words(2) }, import_react.createElement("h2", { id: "superworker-tour-title-2" }, t("tour.notice.title")), import_react.createElement("p", null, t("notice.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.notice.hint.lead"), " ", import_react.createElement("b", null, "i"), " ", t("tour.notice.hint.tail"))), import_react.createElement("div", { className: words(3) }, import_react.createElement("h2", { id: "superworker-tour-title-3" }, t("tour.quota.title")), import_react.createElement("ul", { className: "superworker-tour-list superworker-tour-quota-list" }, import_react.createElement("li", null, t("tour.quota.b1")), import_react.createElement("li", null, t("tour.quota.b2")), import_react.createElement("li", null, t("tour.quota.b3")))), import_react.createElement("div", { className: words(4) }, import_react.createElement("h2", { id: "superworker-tour-title-4" }, t("tour.s2.title")), import_react.createElement("p", null, t("tour.s2.lead")), import_react.createElement("ul", { className: "superworker-tour-list" }, import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd" }, ROUTE_SKILL), " ", t("tour.s2.route")), import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd is-conduct" }, CONDUCT_SKILL), " ", t("tour.s2.conduct")))), import_react.createElement("div", { className: words(5) }, import_react.createElement("h2", { id: "superworker-tour-title-5" }, t("tour.s3.title")), import_react.createElement("p", null, t("tour.s3.body"))), import_react.createElement("div", { className: words(6) }, import_react.createElement("h2", { id: "superworker-tour-title-6" }, t("tour.s4.title")), import_react.createElement("p", null, t("tour.s4.body"), import_react.createElement("span", { className: "superworker-tour-nw" }, t("tour.s4.name")), t("tour.s4.tail"))), import_react.createElement("div", { className: `${words(7)} superworker-tour-words--end` }, import_react.createElement("div", { className: "superworker-tour-words-main" }, import_react.createElement("h2", { id: "superworker-tour-title-7" }, t("tour.s5.title")), import_react.createElement("p", null, t("tour.s5.body1"), import_react.createElement("br", null), t("tour.s5.body2"))), import_react.createElement("button", {
 			type: "button",
 			className: "superworker-tour-btn is-primary",
 			ref: start,
@@ -28136,7 +28225,7 @@ var SuperworkerUI = (function(exports) {
 			ref: next,
 			disabled: last,
 			onClick: () => {
-				if (nav.step + 1 === 6) start.current?.focus();
+				if (nav.step + 1 === 7) start.current?.focus();
 				go(nav.step + 1);
 			}
 		}, import_react.createElement("svg", {
@@ -28164,7 +28253,7 @@ var SuperworkerUI = (function(exports) {
 		const guideRemembers = guideMemory === "answer" && preferences.writable;
 		const [guideReady, setGuideReady] = import_react.useState(false);
 		const storedCoreVersion = guideVersionOf(stored, CORE_GUIDE_ID);
-		const guideOpen = guideDoor || guideReady && guideMemory !== "pending" && (guideMemory === "default" || storedCoreVersion < 2) && coreGuideVersion < 2;
+		const guideOpen = options.readonly !== true && (guideDoor || guideReady && guideMemory !== "pending" && (guideMemory === "default" || storedCoreVersion < 3) && coreGuideVersion < 3);
 		import_react.useEffect(() => {
 			if (storedCoreVersion >= 1) clearLegacyGuideSeen();
 			if (guideReady || guideMemory === "pending") return;
@@ -28208,11 +28297,11 @@ var SuperworkerUI = (function(exports) {
 		]);
 		const closeGuide = import_react.useCallback(() => {
 			closeDoor();
-			setCoreGuideVersion(2);
+			setCoreGuideVersion(3);
 			clearLegacyGuideSeen();
 			if (guideRemembers) keep(PANEL_PREF_FIELDS.guideVersions, {
 				...stored.guideVersions,
-				[CORE_GUIDE_ID]: 2
+				[CORE_GUIDE_ID]: 3
 			});
 		}, [
 			closeDoor,
@@ -28280,19 +28369,22 @@ var SuperworkerUI = (function(exports) {
 	];
 	function SuperworkerPanel(props) {
 		const { port, sessionId, openSession, knownSessions } = props;
+		const readonlySeat = props.readonly === true;
+		const hasSession = sessionId !== void 0 && sessionId.length > 0;
 		const t = useT();
 		const workspaceStore = props.workspaces ?? NO_WORKSPACES;
-		const items = import_react.useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getSnapshot, workspaceStore.getSnapshot).items;
+		const workspaceList = import_react.useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getSnapshot, workspaceStore.getSnapshot);
+		const items = workspaceList.items;
 		const mine = import_react.useMemo(() => workspaceOf(items, sessionId), [items, sessionId]);
 		const [pickedSpace, setPickedSpace] = import_react.useState(void 0);
 		const chosen = import_react.useMemo(() => {
-			if (pickedSpace === void 0) return mine;
 			if (pickedSpace === null) return void 0;
-			return items.find((item) => item.workspaceId === pickedSpace) ?? mine;
+			return items.find((item) => item.workspaceId === pickedSpace) ?? mine ?? items.find((item) => item.workspaceId === workspaceList.defaultWorkspaceId);
 		}, [
 			pickedSpace,
 			mine,
-			items
+			items,
+			workspaceList.defaultWorkspaceId
 		]);
 		const workspaceRoot = chosen?.path ?? "";
 		const pickedNone = pickedSpace === null && mine !== void 0;
@@ -28346,7 +28438,7 @@ var SuperworkerUI = (function(exports) {
 		const [openingNode, setOpeningNode] = import_react.useState(null);
 		const [consulting, setConsulting] = import_react.useState(false);
 		const cellGo = import_react.useMemo(() => {
-			if (openSession === void 0) return null;
+			if (readonlySeat || openSession === void 0) return null;
 			const known = knownSessions ?? NO_SESSIONS;
 			return {
 				targetOf: (node) => {
@@ -28356,19 +28448,24 @@ var SuperworkerUI = (function(exports) {
 				open: openSession
 			};
 		}, [
+			readonlySeat,
 			birthplaces,
 			notes,
 			knownSessions,
 			openSession
 		]);
 		const windowGo = import_react.useMemo(() => {
-			if (openSession === void 0) return null;
+			if (readonlySeat || openSession === void 0) return null;
 			const known = knownSessions ?? NO_SESSIONS;
 			return {
 				targetOf: (session) => session.length > 0 && known.has(session) ? session : null,
 				open: openSession
 			};
-		}, [knownSessions, openSession]);
+		}, [
+			readonlySeat,
+			knownSessions,
+			openSession
+		]);
 		const noNodes = project !== null && project.nodes.length === 0;
 		const initialized = reading !== null && reading.state === "records";
 		const emptySaid = stage.empty === null ? null : overviewEmptySaid(t, stage.empty, stage.idleInHand);
@@ -28458,6 +28555,7 @@ var SuperworkerUI = (function(exports) {
 			preferences,
 			stored,
 			prefsGiven: props.prefs !== void 0,
+			readonly: readonlySeat,
 			keep,
 			port,
 			sessionId,
@@ -28597,7 +28695,7 @@ var SuperworkerUI = (function(exports) {
 			host
 		]);
 		const noRecord = reading !== null && reading.state === "uninitialized";
-		const nothing = pickedNone ? t("panel.ungrouped-empty") : load.phase === "no-session" ? t("panel.no-session") : load.phase === "failed" ? failureWord(t, load.failure) : noRecord ? t("panel.no-record") : reading !== null && everySourceIs(reading, "unusable") ? t("panel.unreadable") : null;
+		const nothing = pickedNone ? t("panel.ungrouped-empty") : load.phase === "no-workspace" ? t("panel.no-workspace") : load.phase === "failed" ? failureWord(t, load.failure) : noRecord ? t("panel.no-record") : reading !== null && everySourceIs(reading, "unusable") ? t("panel.unreadable") : null;
 		const cockpitKind = import_react.useMemo(() => cockpitKindOf({
 			noRecord,
 			inFlight,
@@ -28629,6 +28727,7 @@ var SuperworkerUI = (function(exports) {
 		const legacy = reading !== null ? legacyNoticeWords(t, reading) : null;
 		const configAlone = props.includeGlobalSettings === true && effectiveTab === "config" && nothing !== null;
 		const configPane = import_react.createElement(ConfigPane, {
+			key: workspaceRoot || sessionId,
 			port,
 			sessionId: sessionId ?? "",
 			workspaceRoot,
@@ -28643,9 +28742,10 @@ var SuperworkerUI = (function(exports) {
 			includeGlobal: props.includeGlobalSettings === true,
 			prefs: props.prefs,
 			host,
+			readonly: readonlySeat,
 			nodeConfigs: configAlone ? void 0 : nodeConfigs,
 			nodes: configAlone ? [] : configNodes,
-			onInspectNode: openInspectorNode
+			onInspectNode: readonlySeat ? void 0 : openInspectorNode
 		});
 		const pageBox = import_react.useRef(null);
 		import_react.useLayoutEffect(() => {
@@ -28673,7 +28773,11 @@ var SuperworkerUI = (function(exports) {
 		}, import_react.createElement("header", { className: "superworker-head" }, import_react.createElement("div", { className: "superworker-head-left" }, import_react.createElement("div", { className: "superworker-head-top" }, import_react.createElement("span", { className: "superworker-brand" }, t("brand.mark")), items.length === 0 ? null : import_react.createElement(WorkspacePicker, {
 			items,
 			chosenId: chosen?.workspaceId ?? "",
-			onPick: (workspaceId) => setPickedSpace(workspaceId.length === 0 ? null : workspaceId)
+			sessionless: !hasSession,
+			onPick: (workspaceId) => {
+				setPickedSpace(workspaceId.length === 0 ? null : workspaceId);
+				workspaceStore.onPick?.(workspaceId);
+			}
 		}))), import_react.createElement("div", { className: "superworker-head-right" }, import_react.createElement(PanelDoors, {
 			updateNotice,
 			updateOpen,
@@ -28686,6 +28790,7 @@ var SuperworkerUI = (function(exports) {
 			onOpenPlugins: () => updateSource.openPlugins(),
 			noticeOpen,
 			onToggleNotice: () => pressDoor("notice"),
+			showGuide: !readonlySeat,
 			guideOpen,
 			onToggleGuide: () => pressDoor("guide"),
 			showSettings: props.includeGlobalSettings === true || (nothing === null || noRecord) && legacy === null,
@@ -28702,6 +28807,7 @@ var SuperworkerUI = (function(exports) {
 		}) : null), legacy !== null ? import_react.createElement(LegacyNotice, {
 			notice: legacy,
 			busy: consulting,
+			readonly: readonlySeat,
 			onConsult: consultMigration
 		}) : nothing === null ? import_react.createElement("div", { className: "superworker-stage" }, import_react.createElement("div", {
 			className: "superworker-frame is-fill",
@@ -28717,7 +28823,7 @@ var SuperworkerUI = (function(exports) {
 			skin: stored.mapStyle,
 			title: t("overview.idle.ready.title", { title: featuredPlan === void 0 ? "" : featuredPlan.title ?? featuredPlan.id }),
 			detail: featuredPlan === void 0 ? void 0 : readyPlanSaid(t, featuredPlan),
-			primary: {
+			primary: readonlySeat ? void 0 : {
 				label: t("overview.idle.ready.cta"),
 				glyph: "start",
 				busy: launching !== null || consulting,
@@ -28737,7 +28843,7 @@ var SuperworkerUI = (function(exports) {
 			skin: stored.mapStyle,
 			title: t("overview.idle.done.title"),
 			detail: t("overview.idle.done.body"),
-			primary: {
+			primary: readonlySeat ? void 0 : {
 				label: t("overview.idle.done.cta"),
 				glyph: "init",
 				busy: consulting,
@@ -28753,7 +28859,7 @@ var SuperworkerUI = (function(exports) {
 			mode: overviewMode,
 			onMode: pickOverviewMode,
 			mapStyle: stored.mapStyle,
-			onRetry: retry === null ? void 0 : pressRetry,
+			onRetry: readonlySeat || retry === null ? void 0 : pressRetry,
 			retryLabel: t("overview.retry"),
 			retryBusy: retrying !== null
 		}) : import_react.createElement(OverviewEmptyStage, { said: emptySaid })), import_react.createElement(BoardPane, {
@@ -28770,24 +28876,25 @@ var SuperworkerUI = (function(exports) {
 			relayFaults,
 			onRefresh: refresh,
 			openingNode,
-			onOpenNode: (nodeId, cycle) => {
+			nodeConfigs: readonlySeat ? void 0 : nodeConfigs,
+			onInspectNode: readonlySeat ? void 0 : openInspectorNode,
+			inspector: readonlySeat ? void 0 : inspector,
+			onOpenNode: readonlySeat ? void 0 : (nodeId, cycle) => {
 				if (openingNode === nodeId) return;
 				setOpeningNode(nodeId);
 				onWrite(() => port.openNodeSession(sessionId ?? "", workspaceRoot, cycle, nodeId)).finally(() => setOpeningNode(null));
 			},
 			consulting,
-			onConsultUnassigned: consultUnassigned,
+			onConsultUnassigned: readonlySeat ? void 0 : consultUnassigned,
 			onTopology: openTopology,
-			jump,
-			nodeConfigs,
-			onInspectNode: openInspectorNode,
-			inspector
+			jump
 		}), import_react.createElement(NotesPane, {
 			active: effectiveTab === "notes",
 			noNodes,
 			project,
 			showArchived: archived,
 			onShowArchived: pickArchived,
+			readonly: readonlySeat,
 			onAdd: (text, scope, cycle) => onWrite(() => port.say(sessionId ?? "", workspaceRoot, text, scope, cycle)),
 			onArchive: (id) => {
 				onWrite(() => port.write("archive", sessionId ?? "", workspaceRoot, id));
@@ -28816,6 +28923,7 @@ var SuperworkerUI = (function(exports) {
 			project,
 			showClosed: closedSparks,
 			onShowClosed: pickClosedSparks,
+			readonly: readonlySeat,
 			onAdd: (title, note) => onWrite(() => port.addSpark(sessionId ?? "", workspaceRoot, title, note)),
 			onDrop: (id) => {
 				onWrite(() => port.dropSpark(sessionId ?? "", workspaceRoot, id));
@@ -28832,14 +28940,14 @@ var SuperworkerUI = (function(exports) {
 			skin: stored.mapStyle,
 			title: t("overview.idle.welcome.title"),
 			detail: t("overview.idle.welcome.body"),
-			primary: {
+			primary: readonlySeat ? void 0 : {
 				label: t("overview.idle.welcome.cta"),
 				glyph: "init",
 				busy: consulting,
 				onPress: consultInit
 			},
 			foot: import_react.createElement("p", { className: "superworker-oidle-hint" }, t("overview.idle.welcome.hint"))
-		})) : import_react.createElement("div", { className: "superworker-none" }, import_react.createElement("p", null, nothing)), legacy === null && nothing === null && effectiveTab === "overview" ? import_react.createElement(OverviewLaunch, {
+		})) : import_react.createElement("div", { className: "superworker-none" }, import_react.createElement("p", null, nothing)), !readonlySeat && legacy === null && nothing === null && effectiveTab === "overview" ? import_react.createElement(OverviewLaunch, {
 			ready,
 			featured: featuredId,
 			hidden: celebration !== null,
