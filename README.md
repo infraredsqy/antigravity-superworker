@@ -20,7 +20,7 @@
 
 ## Status
 
-`antigravity-superworker` is in early preview (`0.2.0-alpha.1`). The `.superworker/` record format and cross-harness protocol are evolving alongside `dsh-superworker`.
+`antigravity-superworker` is in early preview (`0.2.1-rc.1`). The `.superworker/` record format and cross-harness protocol are evolving alongside `dsh-superworker`.
 
 ## Installation
 
