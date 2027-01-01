@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createModelCatalogReader, modelRoutesFromCatalog } from './model-catalog.mjs'
 import { projectKeyOf, nowSeconds } from './registry.mjs'
+import { projectFolderUri } from './sidecar-util.mjs'
 import { booleanField, createUiPrefsStore } from './ui-prefs-store.mjs'
 import { createRecordReader } from './ui-reading.mjs'
 import { createWordsFace } from './ui-words.mjs'
@@ -144,8 +145,8 @@ async function readAgProjects(dir) {
     const resources = parsed.projectResources?.resources
     if (!Array.isArray(resources)) continue
     for (const res of resources) {
-      const uri = res?.folderUri ?? res?.gitFolder?.folderUri
-      if (typeof uri !== 'string' || !uri.startsWith('file://')) continue
+      const uri = projectFolderUri(res)
+      if (!uri?.startsWith('file://')) continue
       let path
       try {
         path = fileURLToPath(uri)

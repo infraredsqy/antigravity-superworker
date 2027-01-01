@@ -43,7 +43,7 @@ test('childRoadOf falls back to cmd.exe for non-simple batch wrappers on win32',
   }
 })
 
-test('resolveProjectIdForRoot and createAgentApiExecutor.create override ANTIGRAVITY_PROJECT_ID for target workspace', async () => {
+test('resolveProjectIdForRoot recognizes plain and nested Git folders and create overrides ANTIGRAVITY_PROJECT_ID', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ag-sw-proj-'))
   const prevProjectId = process.env.ANTIGRAVITY_PROJECT_ID
   process.env.ANTIGRAVITY_PROJECT_ID = 'sidecar-pseudo-project'
@@ -59,7 +59,7 @@ test('resolveProjectIdForRoot and createAgentApiExecutor.create override ANTIGRA
     }
     await writeFile(join(projectsDir, 'parent-proj.json'), JSON.stringify({
       id: 'parent-proj',
-      projectResources: { resources: [{ gitFolder: { folderUri: toFileUri(parentWs) } }] },
+      projectResources: { resources: [{ folderUri: toFileUri(parentWs) }] },
     }), 'utf8')
     await writeFile(join(projectsDir, 'nested-proj.json'), JSON.stringify({
       id: 'nested-proj',

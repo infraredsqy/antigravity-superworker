@@ -11,6 +11,11 @@ export function nonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
+/** Antigravity stores plain folders directly and Git folders under gitFolder. */
+export function projectFolderUri(resource) {
+  return nonEmptyString(resource?.folderUri) ?? nonEmptyString(resource?.gitFolder?.folderUri)
+}
+
 /** The real pid check: a signal-less knock; `EPERM` counts as alive (a process we may not signal). */
 export function pidIsAlive(pid) {
   try {

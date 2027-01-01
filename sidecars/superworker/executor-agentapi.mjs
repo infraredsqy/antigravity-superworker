@@ -4,7 +4,7 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { AGENTAPI_FAULT_PREFIX } from './sidecar-faults.mjs'
-import { nonEmptyString } from './sidecar-util.mjs'
+import { nonEmptyString, projectFolderUri } from './sidecar-util.mjs'
 
 /**
  * The default executor: the `agentapi` CLI the Antigravity host puts on a sidecar's PATH or
@@ -217,7 +217,7 @@ function folderHolds(folder, root) {
 
 /**
  * Resolve the Antigravity project ID owning `workspaceRoot` from `~/.gemini/config/projects/*.json`
- * (deepest `gitFolder.folderUri` containing `workspaceRoot`). Returns `null` when no project matches.
+ * (deepest registered folder containing `workspaceRoot`). Returns `null` when no project matches.
  * The directory is read asynchronously — the control plane's event loop answers /health and Stop
  * callbacks while a session opens — and once per directory mtime: the claim list is cached in
  * process memory until the directory's mtime moves (a project file added or removed), so repeated
@@ -256,7 +256,7 @@ async function projectClaimsOf(projectsDir) {
   return claimed
 }
 
-/** Read and sort one projects directory's claims: deepest `gitFolder.folderUri` first. */
+/** Read and sort one projects directory's claims: deepest registered folder first. */
 async function scanProjectClaims(projectsDir) {
   const names = await readdir(projectsDir)
   const claimed = []
@@ -272,7 +272,7 @@ async function scanProjectClaims(projectsDir) {
     const resources = parsed?.projectResources?.resources
     if (!Array.isArray(resources)) continue
     for (const resource of resources) {
-      const folderUri = nonEmptyString(resource?.gitFolder?.folderUri)
+      const folderUri = projectFolderUri(resource)
       if (folderUri === null) continue
       const folder = folderKey(folderUri)
       if (folder.length > 0) claimed.push({ projectId: id, folder })

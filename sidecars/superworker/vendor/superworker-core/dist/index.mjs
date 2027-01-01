@@ -2410,14 +2410,12 @@ const CHAIN_LAYERS = [
 	"project",
 	"global"
 ];
-/** The layers a built-in setting accepts: a setting governs the whole project or the whole machine, and the two narrow layers have no reader. */
-const SETTING_LAYERS = ["project", "global"];
 /** The settings the core itself reads. Vocabulary and defaults are in the table below. The line policies live here too: a line policy is a knob the line layer takes, and `config set --cycle` is their door. */
 const BUILTIN_KNOBS = {
 	max_agents: {
 		kind: "integer",
 		default: 3,
-		layers: SETTING_LAYERS,
+		layers: ["project", "global"],
 		summary: "how many subagents one session may have in flight at once"
 	},
 	node_review_rounds: {
@@ -2441,8 +2439,12 @@ const BUILTIN_KNOBS = {
 			"reuse"
 		],
 		default: (root) => isOccupied(join(root, ".git")) ? "fork" : "off",
-		layers: SETTING_LAYERS,
-		summary: "whether a node gets a worktree of its own: fork by default in a git project, off otherwise"
+		layers: [
+			"cycle",
+			"project",
+			"global"
+		],
+		summary: "whether a node gets a worktree of its own: fork by default in a git project, off otherwise; resolves cycle > project > global > factory default"
 	},
 	[STARTER_PRESET_KNOB]: {
 		kind: "word",
@@ -3400,7 +3402,7 @@ function buildPolicyTable(wide) {
 		out[name] = {
 			kind: spec.kind === "integer" ? "integer" : spec.kind === "routes" ? "routes" : "word",
 			...spec.values === void 0 ? {} : { values: spec.values },
-			default: spec.default
+			default: typeof spec.default === "function" ? null : spec.default
 		};
 	}
 	return out;
@@ -3613,13 +3615,15 @@ function cyclePolicy(record) {
 	}
 	return out;
 }
-/** The chain readings one policy set lays on top — the width, the not-delivered verdict, the host, and the route — taken from one resolved chain. The knobs' own gates live here once (`parallel`'s floor of one, `when_shelved`'s two words, `host`'s non-empty word), so no knob is read two ways: `policySetOf` reads them all off one `resolveConfig` instead of one per knob, and the single-knob readers answer from the same table. */
+/** The chain readings one policy set lays on top — the width, the not-delivered verdict, the worktree mode, the host, and the route — taken from one resolved chain. The knobs' own gates live here once (`parallel`'s floor of one, `when_shelved`'s two words, `worktree_mode`'s vocabulary, `host`'s non-empty word), so no knob is read two ways: `policySetOf` reads them all off one `resolveConfig` instead of one per knob, and the single-knob readers answer from the same table. */
 function chainKnobsOf(readings) {
 	const width = readings["parallel"]?.value;
 	const host = readings["host"]?.value;
+	const wt = readings["worktree_mode"]?.value;
 	return {
 		parallel: typeof width === "number" && width >= 1 ? width : 1,
 		whenShelved: readings["when_shelved"]?.value === "continue" ? "continue" : "stop",
+		worktreeMode: wt === "off" || wt === "fork" || wt === "reuse" ? wt : void 0,
 		host: typeof host === "string" && host !== "" ? host : void 0,
 		model: readings["model"]?.value
 	};
@@ -3675,17 +3679,19 @@ async function cycleHost(root, options = {}) {
 		...options.node === void 0 ? {} : { node: options.node }
 	})).host;
 }
-/** One policy value on the write side: `off` / null clears the entry; the value is judged by the one gate (`parsePolicyValue`), and a value that fails it is refused. */
+/** One policy value on the write side: `null` clears the entry (and `off` clears it only when `off` is not itself a valid value in the policy's vocabulary); the value is judged by the one gate (`parsePolicyValue`), and a value that fails it is refused. */
 function policyValueForRecord(key, value) {
 	const spec = cycleGateTable()[key];
 	if (spec === void 0) throw new Error(`unknown policy ${JSON.stringify(key)}; valid keys: ${Object.keys(cycleGateTable()).join(", ")}`);
 	if (value === null) return null;
-	if (typeof value === "string" && value.trim().toLowerCase() === "off") return null;
+	const offIsValue = spec.values?.includes("off") === true;
+	if (!offIsValue && typeof value === "string" && value.trim().toLowerCase() === "off") return null;
 	const parsed = parsePolicyValue(spec.kind, value, spec.values);
 	if (parsed === void 0) {
 		if (spec.kind === "integer") throw new Error(`policy ${key} takes a positive integer (at least 1) or \`off\`, got ${JSON.stringify(value)}`);
 		if (spec.kind === "routes") throw new Error(`policy ${key} takes ${routesExpectation()} or \`off\`, got ${JSON.stringify(value)}`);
-		throw new Error(`policy ${key} must be one of ${JSON.stringify(spec.values ?? [])} or \`off\`, got ${JSON.stringify(value)}`);
+		const clearHint = offIsValue ? "null" : "`off`";
+		throw new Error(`policy ${key} must be one of ${JSON.stringify(spec.values ?? [])} or ${clearHint}, got ${JSON.stringify(value)}`);
 	}
 	return parsed;
 }
@@ -3881,6 +3887,7 @@ function createCycleContext(root, options = {}) {
 			...cyclePolicy(record),
 			when_shelved: knobs.whenShelved,
 			parallel: knobs.parallel,
+			...knobs.worktreeMode === void 0 ? {} : { worktree_mode: knobs.worktreeMode },
 			...knobs.model === null || knobs.model === void 0 ? {} : { model: knobs.model },
 			...knobs.host === void 0 ? {} : { host: knobs.host }
 		};
@@ -10003,7 +10010,7 @@ const GROUPS = {
 		"word": "config",
 		"prog": "config",
 		"summary": "this machine's and this project's settings",
-		"description": "Every setting is a knob with a kind, and one chain: this node -> this line -> this project -> this machine -> factory default. Narrower layers cover wider ones, and the same name may be stated on several layers at once: the resolution is deterministic, and `list` says which layer each value in force came from -- one layer word for a scalar, and one per host for the one host-keyed kind (`model`), because its entries can come from different layers at once; `describe <key>` says the same for one knob, and `get` prints the value alone. The table is the built-in settings plus every knob the installed plugins declare -- `list` prints it as one JSON document, and a name nobody declares is refused. Not every knob takes every layer: `max_agents` and `worktree_mode` take the two wide layers (`project`, `global`); `starter_preset` takes `global` alone; `when_shelved` and `parallel` take `cycle`, `project`, `global`; `node_review_rounds` and `on_review_limit` take all four (`node`, `cycle`, `project`, `global`); `model` takes all four (`node`, `cycle`, `project`, `global` -- unset everywhere follows the host's own default); `host` takes only the two narrow layers (`--node <id>`, `--cycle <id>`). A plugin's knob takes all four by default unless its declaration narrows it. The `model` cell is a bound selection per host: the route, with an optional thinking effort beside it (`{\"dsh\": {\"model\": \"provider/model\", \"effort\": \"high\"}}` -- `config set model <route> --host dsh --effort high` writes the same thing, and a bare route string reads as the model at its default effort). The effort is bound to its model: restating a host's model without an effort resets that host to the new model's default effort, and an effort without a model is refused -- switching models never silently carries an old effort across. The two file layers are `~/.superworker/config.json` (global: travels with the person and the machine, never generated for you) and `<project>/.superworker/config.json` (travels with the project; `init` lands the starter preset's fields there); the two narrow ones ride on the cycle record and on one node's own `config.json`. `set` stores a value and `unset` drops that one layer's entry -- a switch is turned off by setting `off`, while dropping its entry is `unset`; for a number / integer / word `off` is not a value, and `unset` is the only way off. `set` / `unset` write exactly one layer: the project layer unless --global / --cycle / --node says otherwise.",
+		"description": "Every setting is a knob with a kind, and one chain: this node -> this line -> this project -> this machine -> factory default. Narrower layers cover wider ones, and the same name may be stated on several layers at once: the resolution is deterministic, and `list` says which layer each value in force came from -- one layer word for a scalar, and one per host for the one host-keyed kind (`model`), because its entries can come from different layers at once; `describe <key>` says the same for one knob, and `get` prints the value alone. The table is the built-in settings plus every knob the installed plugins declare -- `list` prints it as one JSON document, and a name nobody declares is refused. Not every knob takes every layer: `max_agents` takes the two wide layers (`project`, `global`); `starter_preset` takes `global` alone; `when_shelved`, `parallel`, and `worktree_mode` take `cycle`, `project`, `global`; `node_review_rounds` and `on_review_limit` take all four (`node`, `cycle`, `project`, `global`); `model` takes all four (`node`, `cycle`, `project`, `global` -- unset everywhere follows the host's own default); `host` takes only the two narrow layers (`--node <id>`, `--cycle <id>`). A plugin's knob takes all four by default unless its declaration narrows it. The `model` cell is a bound selection per host: the route, with an optional thinking effort beside it (`{\"dsh\": {\"model\": \"provider/model\", \"effort\": \"high\"}}` -- `config set model <route> --host dsh --effort high` writes the same thing, and a bare route string reads as the model at its default effort). The effort is bound to its model: restating a host's model without an effort resets that host to the new model's default effort, and an effort without a model is refused -- switching models never silently carries an old effort across. The two file layers are `~/.superworker/config.json` (global: travels with the person and the machine, never generated for you) and `<project>/.superworker/config.json` (travels with the project; `init` lands the starter preset's fields there); the two narrow ones ride on the cycle record and on one node's own `config.json`. `set` stores a value and `unset` drops that one layer's entry -- a switch is turned off by setting `off`, while dropping its entry is `unset`; for a number / integer / word whose vocabulary excludes `off`, `off` is not a value, and `unset` is the only way off. `set` / `unset` write exactly one layer: the project layer unless --global / --cycle / --node says otherwise.",
 		"dest": "config_command",
 		"commands": [
 			{
@@ -14918,6 +14925,7 @@ const configDescribeVerb = run("config describe", async (call) => {
 		homeDir: io.homeDir,
 		declaredKnobs: declaredKnobSpecs(disabledFolders)
 	}).list(at) : void 0;
+	const cycleLabel = values.cycle ?? (values.node !== void 0 ? (await superworker.ledger.cycles.holder(values.node)).holders[0]?.id : void 0);
 	const lines = [];
 	for (const key of [...Object.keys(effective), ...disabledKeys]) {
 		const spec = specs[key];
@@ -14930,7 +14938,7 @@ const configDescribeVerb = run("config describe", async (call) => {
 		lines.push(!verbose || spec.summary === "" ? nameLine : `${nameLine} — ${spec.summary}`);
 		lines.push(`  ${kindText(spec)} — default: ${defaultText(spec, root)} — layers: ${acceptedLayers(spec).join(", ")}`);
 		const reading = effective[key] ?? disabledReadings?.[key];
-		lines.push(...valueLines(reading, values.cycle, values.node));
+		lines.push(...valueLines(reading, cycleLabel, values.node));
 	}
 	const guideLines = [];
 	for (const folder of folders) {
